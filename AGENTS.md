@@ -22,6 +22,7 @@ plugins/       示例插件：timestamp-ts、file-share（局域网只读共享�
 plugin-sdk/    efto.d.ts
 scripts/       构建/验证脚本（.ps1 必须保持纯 ASCII）
 docs/          architecture / plugin-development / roadmap / verification
+docs/specs/    需求规格（SDD：一份需求一份 spec，实现前须 approved）
 vendor/        rusty_v8 预编译静态库落地点（bootstrap 下载，不入库）
 ```
 
@@ -73,12 +74,94 @@ powershell -ExecutionPolicy Bypass -File scripts/verify.ps1               # 无 
 12. **主应用保持短小精悍**。启动速度、响应速度和稳定性是第一要求，任何功能设计不得以牺牲这三者为代价。
     功能设计要从第一性原理出发（这个功能解决的根本问题是什么、是否属于启动器核心职责），
     复杂功能要先判断是否更适合用插件实现，能放进插件的不塞进主应用。
+13. **功能开发先落 spec**。新功能、用户可感知的行为变更、插件 API / SDK 契约变更，必须先在
+    `docs/specs/` 下有 `approved` 的 spec 才能动手；没有 spec 就写代码的改动视为未完成。细则见下节。
+
+## Spec Driven Development（SDD）
+
+新需求与功能开发一律先写 spec，再写代码。判断口径与 Agent Notes 一致：看是否改变了用户
+可感知的事实或契约，不看改动行数。
+
+### 放在哪
+
+`docs/specs/yyyy-mm-dd-<slug>.md`，一个需求一份文件，slug 用 kebab-case。
+
+**所有 spec 一律放 `docs/specs/`**，不在仓库根另建 `specs/`、也不散落到 `docs/` 其它位置——
+需求规格与架构/验证/路线文档同处 `docs/` 下，便于一并检索。目录随第一份 spec 一并
+创建。文件头的 `Status` 是唯一生命周期状态：
+
+| Status | 含义 | 允许的动作 |
+| --- | --- | --- |
+| `draft` | 需求在收敛，方案未定 | 只补 spec、只讨论，不动代码 |
+| `approved` | 范围、边界、验收已确认 | 按 spec 实现 |
+| `done` | 验收标准逐条验过，代码已落地 | 只做维护性修订 |
+| `rejected` | 讨论后决定不做 | 保留原因，不删文件 |
+
+### 必须走 spec 的改动
+
+- 新增功能（含新增插件、新增内置工具、新增 CLI 子命令）
+- 改变用户可感知的行为：命令与参数、快捷键、设置项、界面提示、各类判定闸门
+- 插件 API 与 `plugin-sdk/efto.d.ts` 的契约变更
+
+不走 spec：修 bug、重构与简化、依赖升级、纯文档/文案、一次性排障脚本。这些仍按
+Agent Notes 约定落 note。
+
+### spec 骨架
+
+```markdown
+# <需求标题>
+
+- **Date**: yyyy-mm-dd
+- **Status**: draft | approved | done | rejected
+- **优先级**: P0 | P1 | P2 | P3
+- **相关**: 关联的 spec / 文档 / issue
+
+## 背景与问题
+要解决的根本问题，现状哪里不够用。
+
+## 目标与非目标
+做成的样子；明确划出去、本次不做的部分。
+
+## 行为约定
+用户视角的交互规则与判定顺序，逐条编号。
+
+## 边界与失败态
+不触发条件、权限不足、超时、数据缺失时分别怎么表现，不得静默成功。
+
+## 涉及文件
+列出预计要改的路径，与实现后的实际改动对齐。
+
+## 验收标准
+可验证的判据，每条都能落成测试、CLI 命令或手测步骤。
+
+## 验证
+每条验收标准对应的证据：测试名、`verify.ps1` 输出、CLI 命令与结果、手测记录。
+
+## 开放问题
+实现前必须定的选择项，附默认方案与理由。
+```
+
+### 与 todo.md、notes 的分工
+
+- `docs/todo.md` 是候选池：只回答"要不要做、优先级多少"，不承担施工规格。
+- 需求进入开发时从 todo.md 升格为 `docs/specs/` 下的一份 spec，todo.md 里该条改成一行指针。
+- spec 承担需求事实（做什么、边界在哪、怎样算完成）；`.agents/notes/` 承担施工账本
+  （为什么这么改、踩了什么坑、验到什么程度）。两者引用不复制。
+- 实现中需求变了：先改 spec，再改代码。确实要偏离 spec 的，在 note 里写明原因，或回头把
+  spec 改到与实现一致；不允许代码与 spec 长期不一致。
+
+### 开工与收尾
+
+- `draft → approved` 由用户确认，agent 不自批。存在多种合理解读时把选项摆出来（含"其他"），
+  不静默挑一个。
+- 收尾时 spec 的每条验收标准都要有对应证据并按顺序写进「验证」小节；缺证据的条目视为未完成。
+  验证手段（测试、构建、`verify.ps1`、CLI 命令）必须真的跑过，不能只声称跑过。
 
 ## Agent Notes 约定
 
 ### 一个事实只有一个家
 
-权威约定在本文件；需求事实以仓库内的 issue、设计文档与提交记录为准；`.agents/notes/` 只装
+权威约定在本文件；需求事实以 `docs/specs/` 下的 spec 与提交记录为准；`.agents/notes/` 只装
 agent 向的施工账本与踩坑判据（为什么这么改、坑在哪、验到什么程度）。短 note 引用不复制，
 账本不取代本文件的硬性规则。
 
@@ -116,6 +199,7 @@ agent 向的施工账本与踩坑判据（为什么这么改、坑在哪、验�
 
 ## 参考文档
 
+- `docs/specs/` —— 进行中与已完成的需求规格，实现前先读对应 spec
 - `docs/architecture.md` —— 分层、.lnk 解析、打分优先级、各类判定闸门、线程模型
 - `docs/plugin-development.md` —— 插件 API、TS 写法、UI 通信
 - `docs/verification.md` —— 已验证内容与"没验证过什么"
