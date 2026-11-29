@@ -27,6 +27,7 @@ pub enum BuiltinAction {
     FileBuffer,
     ColorPicker,
     StickyNote,
+    SystemStatus,
 }
 
 impl BuiltinAction {
@@ -46,6 +47,7 @@ impl BuiltinAction {
         BuiltinAction::FileBuffer,
         BuiltinAction::ColorPicker,
         BuiltinAction::StickyNote,
+        BuiltinAction::SystemStatus,
     ];
 
     /// 按 id 反查（默认面板只存 id）。
@@ -77,6 +79,7 @@ impl BuiltinAction {
             BuiltinAction::FileBuffer => "file_buffer",
             BuiltinAction::ColorPicker => "color_picker",
             BuiltinAction::StickyNote => "sticky_note",
+            BuiltinAction::SystemStatus => "system_status",
         }
     }
 
@@ -97,6 +100,7 @@ impl BuiltinAction {
             BuiltinAction::FileBuffer => "文件缓冲",
             BuiltinAction::ColorPicker => "颜色提取器",
             BuiltinAction::StickyNote => "便签纸",
+            BuiltinAction::SystemStatus => "系统状态",
         }
     }
 
@@ -176,6 +180,19 @@ impl BuiltinAction {
                 "sticky notes",
                 "note",
                 "memo",
+            ],
+            BuiltinAction::SystemStatus => &[
+                "系统状态",
+                "资源监视",
+                "资源监视器",
+                "性能",
+                "任务管理器",
+                "占用",
+                "system status",
+                "sysstat",
+                "performance",
+                "cpu",
+                "内存",
             ],
         }
     }
@@ -903,6 +920,7 @@ mod tests {
             ("锁屏", "lock_screen"),
             ("取色", "color_picker"),
             ("便签", "sticky_note"),
+            ("系统状态", "system_status"),
         ] {
             let hits = SearchService::query(q, &index, &reg, 10);
             let hit = hits

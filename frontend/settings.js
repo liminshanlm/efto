@@ -88,7 +88,8 @@
     snippets: true,
     file_buffer: true,
     color_picker: true,
-    sticky_note: true
+    sticky_note: true,
+    system_status: true
   };
   var BUILTIN_ORDER = [
     'screenshot',
@@ -99,7 +100,8 @@
     'snippets',
     'file_buffer',
     'color_picker',
-    'sticky_note'
+    'sticky_note',
+    'system_status'
   ];
   // 上一次读到的完整工具列表：保存时据此保留 app:/plugin: 条目与用户顺序
   var savedTools = [];
@@ -119,7 +121,8 @@
     snippets: ['toolSnippets', 'hkSnippets'],
     file_buffer: ['toolFileBuffer', 'hkFileBuffer'],
     color_picker: ['toolColorPicker', 'hkColorPicker'],
-    sticky_note: ['toolStickyNote', 'hkStickyNote']
+    sticky_note: ['toolStickyNote', 'hkStickyNote'],
+    system_status: ['toolSystemStatus', 'hkSystemStatus']
   };
 
   function applyPlatformCaps(info) {
@@ -256,6 +259,7 @@
     $('toolFileBuffer').checked = tools.indexOf('file_buffer') >= 0;
     $('toolColorPicker').checked = tools.indexOf('color_picker') >= 0;
     $('toolStickyNote').checked = tools.indexOf('sticky_note') >= 0;
+    $('toolSystemStatus').checked = tools.indexOf('system_status') >= 0;
     // 顺序列表必须在勾选框赋值之后算：reconcileToolOrder 依据勾选状态取舍，
     // 先算会把"还没勾上"的内置工具全删掉（实测只剩 app: 条目）。
     toolOrder = tools.slice();
@@ -304,7 +308,8 @@
     snippets: ['settings.tool.snippets.label', '片段'],
     file_buffer: ['settings.tool.fileBuffer.label', '文件缓冲'],
     color_picker: ['settings.tool.colorPicker.label', '颜色提取器'],
-    sticky_note: ['settings.tool.stickyNote.label', '便签纸']
+    sticky_note: ['settings.tool.stickyNote.label', '便签纸'],
+    system_status: ['settings.tool.systemStatus.label', '系统状态']
   };
 
   /// 把 toolOrder 对齐到"当前勾选状态"：去掉未勾选的内置工具，
@@ -1632,7 +1637,8 @@
     ['snippets', 'hkSnippets'],
     ['file_buffer', 'hkFileBuffer'],
     ['color_picker', 'hkColorPicker'],
-    ['sticky_note', 'hkStickyNote']
+    ['sticky_note', 'hkStickyNote'],
+    ['system_status', 'hkSystemStatus']
   ];
 
   // 把 KeyboardEvent 转成 Tauri global-shortcut 的写法（Ctrl+Alt+1、Alt+Space）。

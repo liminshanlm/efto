@@ -7,6 +7,7 @@
 //! - [`store`]  插件键值存储
 //! - [`usage`]  使用频次/最近使用，用于排序加权
 //! - [`config`] 设置持久化
+//! - [`sysstat`] 系统状态采集的纯数据层（换算、差分、阈值，不含平台 API）
 //!
 //! 该 crate 不依赖 tauri / v8，可以被 CLI 或测试直接驱动。
 
@@ -25,6 +26,7 @@ pub mod shortcuts;
 pub mod snippets;
 pub mod store;
 pub mod system;
+pub mod sysstat;
 pub mod usage;
 pub mod websearch;
 

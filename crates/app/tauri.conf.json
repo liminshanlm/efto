@@ -142,6 +142,25 @@
         "visible": false,
         "skipTaskbar": false,
         "focus": false
+      },
+      {
+        "label": "sysstat",
+        "title": "efto 系统状态",
+        "url": "sysstat.html",
+        "create": false,
+        "width": 780,
+        "height": 640,
+        "minWidth": 640,
+        "minHeight": 480,
+        "center": true,
+        "resizable": true,
+        "maximizable": true,
+        "minimizable": true,
+        "closable": true,
+        "decorations": true,
+        "visible": false,
+        "skipTaskbar": false,
+        "focus": false
       }
     ],
     "security": {

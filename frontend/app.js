@@ -70,7 +70,10 @@
     sticky_note:
       '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
       '<path d="M5 4.5h14v10.2L13.7 20H5V4.5Z"/>' +
-      '<path d="M19 14.7h-5.3V20"/><path d="M8 9h8M8 12.5h5"/></svg>'
+      '<path d="M19 14.7h-5.3V20"/><path d="M8 9h8M8 12.5h5"/></svg>',
+    system_status:
+      '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' +
+      '<path d="M3.5 17.5h4.2l2.6-8.4 3.1 12 2.4-7.2 1.8 3.6h3.9"/></svg>'
   };
   // 系统图标缓存：path -> data URL，null 表示这次没取到（未到上限时下次重试）
   var iconCache = {};

@@ -61,6 +61,8 @@ pub struct AppData {
     pub selection: Mutex<Option<String>>,
     /// 剪贴板图片缩略图缓存：图片路径 → data URL。
     clip_thumbs: Mutex<std::collections::HashMap<String, String>>,
+    /// 系统状态采集的上一轮基线（CPU / 进程差分用）。
+    pub sysstat: Mutex<crate::sysstat::Baseline>,
 }
 
 pub type Shared = Arc<AppData>;
@@ -146,6 +148,7 @@ impl AppData {
             file_grants: crate::fileapi::FileGrants::new(),
             selection: Mutex::new(None),
             clip_thumbs: Mutex::new(std::collections::HashMap::new()),
+            sysstat: Mutex::new(crate::sysstat::Baseline::default()),
         }
     }
 

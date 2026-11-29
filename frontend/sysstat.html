@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="window.sysstat">efto 系统状态</title>
+    <script src="theme.js"></script>
+    <script src="i18n.js"></script>
+    <link rel="stylesheet" href="sysstat.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="brand">efto</div>
+      <div class="title" data-i18n="sysstat.title">系统状态</div>
+      <div id="updated" class="updated"></div>
+      <button id="pause" class="btn" type="button" data-i18n="sysstat.pause">暂停</button>
+      <button id="close" class="close" type="button" title="关闭 (Esc)" data-i18n="sysstat.close" data-i18n-title="sysstat.closeTitle">
+        关闭
+      </button>
+    </header>
+
+    <main id="grid" class="grid">
+      <!-- CPU -->
+      <section class="card card-wide" data-card="cpu">
+        <div class="card-head">
+          <h2 data-i18n="sysstat.cpu">CPU</h2>
+          <span id="cpu-cores" class="muted"></span>
+        </div>
+        <div class="gauge">
+          <div id="cpu-bar" class="bar"><i></i></div>
+          <div id="cpu-value" class="value">—</div>
+        </div>
+        <div id="cpu-cores-grid" class="core-grid"></div>
+      </section>
+
+      <!-- 内存 -->
+      <section class="card" data-card="memory">
+        <div class="card-head">
+          <h2 data-i18n="sysstat.memory">内存</h2>
+        </div>
+        <div class="gauge">
+          <div id="mem-bar" class="bar"><i></i></div>
+          <div id="mem-value" class="value">—</div>
+        </div>
+        <div id="mem-detail" class="muted"></div>
+      </section>
+
+      <!-- 电池 -->
+      <section class="card" data-card="battery">
+        <div class="card-head">
+          <h2 data-i18n="sysstat.battery">电池</h2>
+        </div>
+        <div class="gauge">
+          <div id="bat-bar" class="bar"><i></i></div>
+          <div id="bat-value" class="value">—</div>
+        </div>
+        <div id="bat-detail" class="muted"></div>
+      </section>
+
+      <!-- GPU -->
+      <section class="card" data-card="gpu">
+        <div class="card-head">
+          <h2 data-i18n="sysstat.gpu">GPU</h2>
+        </div>
+        <div class="gauge">
+          <div id="gpu-bar" class="bar"><i></i></div>
+          <div id="gpu-value" class="value">—</div>
+        </div>
+        <ul id="gpu-list" class="list"></ul>
+      </section>
+
+      <!-- 网络 -->
+      <section class="card card-wide" data-card="network">
+        <div class="card-head">
+          <h2 data-i18n="sysstat.network">网络</h2>
+          <span id="net-route" class="tag"></span>
+        </div>
+        <ul id="net-list" class="list"></ul>
+      </section>
+
+      <!-- 磁盘 -->
+      <section class="card card-wide" data-card="disks">
+        <div class="card-head">
+          <h2 data-i18n="sysstat.disks">磁盘</h2>
+        </div>
+        <ul id="disk-list" class="list"></ul>
+      </section>
+
+      <!-- 进程 -->
+      <section class="card card-wide" data-card="processes">
+        <div class="card-head">
+          <h2 data-i18n="sysstat.processes">进程 TOP 5</h2>
+          <div class="tabs">
+            <button id="tab-cpu" class="tab is-on" type="button" data-mode="cpu" data-i18n="sysstat.byCpu">按 CPU</button>
+            <button id="tab-mem" class="tab" type="button" data-mode="mem" data-i18n="sysstat.byMem">按内存</button>
+          </div>
+        </div>
+        <ul id="proc-list" class="list"></ul>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span id="state-note" class="muted"></span>
+    </footer>
+    <script src="sysstat.js"></script>
+  </body>
+</html>

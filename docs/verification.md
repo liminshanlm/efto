@@ -2310,3 +2310,36 @@ Apache-2.0 的 NOTICE 聚合义务未被触发。
   （24 项通过，均为渲染用例，未覆盖本逻辑）。
 - **没验证**：真实窗口里的轮询、横幅与 `window.confirm`；接近 8 MiB 的文件每 2s 读取的开销；
   文件被删除时是否该给「文件已不存在」的提示（当前只静默跳过）。
+
+## 系统状态工具（2026-11-29，Windows 10 / 12 逻辑核 / 32 GB）
+
+- 环境：12 逻辑核、32 GB 内存、C: 238 GB + E: 931 GB 固定盘、无电池、2 块以太网卡
+  （10.30.71.88 在用 / 169.254.86.75 未连接）、Intel UHD 770 + Radeon RX 6500 XT。
+- 搜索：`cli search "系统状态" --json` → 唯一命中 `action:system_status`（score 890，exact）；
+  `cli search "cpu"` → 该动作排在应用条目前。`tool_keywords_are_searchable` 已加入该对应用例。
+- 采集（真机自检 `real_sample_is_plausible`）：内存总量、CPU 0–100、磁盘逐卷正数且
+  `free ≤ total`、进程 TOP 按内存降序、每个「不可用/不适用」分组必须带非空原因。
+- 界面（截图逐项核对）：CPU 12 核各自高低不同（出现过 75% 以上的警告色核）、总体 37.1%/20.9%；
+  内存 `26 GB / 32 GB` 82%；磁盘 `C: 233/238 GB · 98%`、`E: 465/931 GB · 50%`；
+  电池「未检测到电池」；GPU 19.3% 与 5 条适配器（含显存）；网络「默认路由正常」+ 两个接口；
+  进程 TOP5 按 CPU（python 8.4%）与按内存（TIMO 1.0 GB）两种排序；暂停→「继续」、继续→「暂停」、
+  关闭只隐藏（`cli ps` 只剩主窗口，进程未退出）。
+- 每核 CPU：PDH `\Processor Information(*)\% Processor Time`。**踩过的坑**：实例名是字符串序
+  （`0,10` 排在 `0,1` 之后、`0,2` 之前），不重排会画出错位柱状图；`0,_Total` 与 `_Total`
+  都要剔除。已抽成纯函数 `ordered_core_percents` 并补 3 个测试。
+- 进程名：原先 `K32GetModuleBaseNameW` 需要 `PROCESS_VM_READ`，在只申请
+  `PROCESS_QUERY_LIMITED_INFORMATION` 时几乎全部失败、名字退成 `pid N`；改用
+  `QueryFullProcessImageNameW` 后显示真实进程名。
+- 电池：「没有电池」必须先判 `BatteryFlag & 128`，否则会被 `BatteryLifePercent == 255`
+  拦成「读不到电量」——两者不是一回事，实测修过一次。
+- 前端：事件订阅必须走 `I.transformCallback` + `invoke('plugin:event|listen')`；
+  写成 `I.event.listen` 会在启动阶段抛错，整页只有空骨架（实测现象：所有数值显示 `—`）。
+- 已跑：`cargo test -p efto-core sysstat`（8 项）、`cargo test -p efto-app sysstat`（9 项）、
+  `cargo test --workspace`（127 + 275 + 48 全通过）、`scripts/verify.ps1`（ALL CHECKS PASSED）、
+  `node scripts/check-i18n.js`（513 keys）、`node scripts/check-frontend.js`、`node --check frontend/sysstat.js`。
+- **没验证**：断网后「无默认路由」的界面表现；U 盘热插拔后磁盘列表的变化（代码按
+  `DRIVE_FIXED` 过滤，移动盘不会出现）；有电池机器的电量/充电状态/剩余时间；
+  macOS 侧全部（代码同批落地但未编译未真机运行，见 `docs/macos-parity-todo.md`）。
+- **已知遗留**：GPU 适配器列表含历史驱动残留（本机 UHD 630/750/770 与两条 Radeon 550）。
+  已按描述去重并合并显存，但注册表层面区分不出「在用」的那一块——`Enum\PCI` 里连已拔掉的
+  设备实例都保留。要更准需走 DXGI 枚举（要 COM 初始化）。GPU 利用率是全局合计，不受影响。

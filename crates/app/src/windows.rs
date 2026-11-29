@@ -25,6 +25,8 @@ pub const SHORTCUTS_LABEL: &str = "shortcuts";
 pub const ACTIONS_LABEL: &str = "actions";
 /// 文件缓冲窗口。
 pub const FILES_LABEL: &str = "files";
+/// 系统状态窗口（常驻隐藏）。
+pub const SYSSTAT_LABEL: &str = "sysstat";
 /// 截图选区覆盖层（运行时创建，用完即关）。
 pub const SCREENSHOT_LABEL: &str = "screenshot";
 /// 颜色提取器覆盖层（运行时创建，用完即关）。
@@ -387,6 +389,29 @@ pub fn hide_files(app: &AppHandle) {
     });
 }
 
+/// 打开系统状态窗口；页面收到 `sysstat:show` 后开始按秒刷新。
+pub fn show_sysstat(app: &AppHandle) {
+    let inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = inner.get_webview_window(SYSSTAT_LABEL) {
+            let _ = w.show();
+            let _ = w.set_focus();
+            let _ = w.emit_to(EventTarget::window(SYSSTAT_LABEL), "sysstat:show", ());
+        } else {
+            tracing::warn!("系统状态窗口不存在");
+        }
+    });
+}
+
+pub fn hide_sysstat(app: &AppHandle) {
+    let inner = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = inner.get_webview_window(SYSSTAT_LABEL) {
+            let _ = w.hide();
+        }
+    });
+}
+
 /// 把主题模式应用到常驻窗口的原生标题栏与 WebView2 的 prefers-color-scheme。
 ///
 /// `System` 传 `None`，让窗口重新跟随系统；固定模式则强制对应明暗。
@@ -408,6 +433,7 @@ pub fn apply_theme(app: &AppHandle, mode: ThemeMode) {
             SHORTCUTS_LABEL,
             ACTIONS_LABEL,
             FILES_LABEL,
+            SYSSTAT_LABEL,
         ] {
             if let Some(w) = inner.get_webview_window(label) {
                 let _ = w.set_theme(theme);
@@ -445,6 +471,7 @@ pub fn apply_language(app: &AppHandle, lang: &str) {
             (SHORTCUTS_LABEL, "window.shortcuts"),
             (ACTIONS_LABEL, "window.actions"),
             (FILES_LABEL, "window.files"),
+            (SYSSTAT_LABEL, "window.sysstat"),
         ] {
             if let Some(w) = inner.get_webview_window(label) {
                 let _ = w.set_title(&crate::i18n::tr(&lang, key));

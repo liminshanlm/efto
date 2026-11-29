@@ -74,6 +74,15 @@ windows-sys = { version = "0.59", features = [
     # 系统命令：睡眠（SetSuspendState）与关机特权（SeShutdownPrivilege）
     "Win32_System_Power",
     "Win32_Security",
+    # 系统状态：进程枚举与内存（K32EnumProcesses / K32GetProcessMemoryInfo）、
+    # CPU 时间（GetSystemTimes）、全局内存（GlobalMemoryStatusEx）、电源（GetSystemPowerStatus）、
+    # 磁盘（GetDiskFreeSpaceExW）、网络接口与默认路由（IP Helper）
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
 ] }
 
 # macOS：NSWorkspace 取系统图标（对应 Windows 的 SHGetFileInfoW）+ 启动时切

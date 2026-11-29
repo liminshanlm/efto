@@ -31,6 +31,7 @@ mod preview;
 mod screenshot;
 mod state;
 mod system;
+mod sysstat;
 mod tile;
 mod tray;
 mod ui;
@@ -319,6 +320,8 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::shortcut_guide_data,
             commands::shortcut_guide_lookup,
             commands::hide_shortcuts,
+            commands::sysstat_snapshot,
+            commands::hide_sysstat,
             commands::model_check,
             commands::show_main,
             commands::hide_main,
@@ -383,8 +386,11 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
                 }
                 return;
             }
-            if window.label() == windows::ACTIONS_LABEL || window.label() == windows::FILES_LABEL {
-                // 通用动作与文件缓冲常驻，关闭只隐藏
+            if window.label() == windows::ACTIONS_LABEL
+                || window.label() == windows::FILES_LABEL
+                || window.label() == windows::SYSSTAT_LABEL
+            {
+                // 通用动作、文件缓冲与系统状态常驻，关闭只隐藏
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();

@@ -285,6 +285,7 @@ pub const KNOWN_TOOLS: &[&str] = &[
     "file_buffer",
     "color_picker",
     "sticky_note",
+    "system_status",
 ];
 
 /// 默认进入"常用工具"的内置工具，顺序即面板卡片顺序与默认 `Alt+1..9` 编号。

@@ -1165,7 +1165,8 @@ fn cmd_action(settings: &Settings, f: &CliFlags) -> i32 {
     };
     match name {
         "reindex" | "open_plugin_dir" | "open_data_dir" | "lock_screen" => {}
-        "settings" | "screenshot" | "clipboard" | "color_picker" | "sticky_note" | "quit" => {
+        "settings" | "screenshot" | "clipboard" | "color_picker" | "sticky_note" | "system_status"
+        | "quit" => {
             return report_error(
                 f.as_json,
                 "needs_gui",

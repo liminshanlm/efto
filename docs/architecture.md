@@ -186,8 +186,8 @@ RFC1123 与中文行的星期/月份名不用 chrono 的 `%a`/`%b`（依赖 loca
    `CopyText`/`Open` 不记（复制结果与打开文件不算"最近使用"）。
 2. `group = "tools"`：`settings.tools` 里的内置工具 id（默认 `screenshot`/`clipboard`/`lock_screen`/
    `tile_windows`/`shortcut_guide`/`snippets`/`file_buffer`，即 `config::DEFAULT_TOOLS`），
-   按 `KNOWN_TOOLS` 规整、未知 id 丢弃。`color_picker`（颜色提取器）与 `sticky_note`（便签纸）
-   在 `KNOWN_TOOLS` 内、可在设置页勾选加入，但**默认不进**常用工具。
+   按 `KNOWN_TOOLS` 规整、未知 id 丢弃。`color_picker`（颜色提取器）、`sticky_note`（便签纸）
+   与 `system_status`（系统状态）在 `KNOWN_TOOLS` 内、可在设置页勾选加入，但**默认不进**常用工具。
    设置页的工具开关写的也是同一字段，**数组顺序就是面板顺序与 Alt+1..9 编号**。
    设置页的「面板顺序」列表支持鼠标拖动排序（pointer 事件，非 HTML5 dnd ——
    WKWebView 里 dragover 不稳）；拖动结果直接改写该数组，保存时以它为准，
@@ -258,6 +258,19 @@ HTML5 dnd（WKWebView 里 `dragover` 不稳），6px 阈值区分点击与拖动
 - **便签折叠**：`note_toggle` 把窗口缩到 `NOTE_COLLAPSED_HEIGHT`（34px，只留标题栏）或还原。
   存储里的 `height` 始终是**展开态**高度：收起前先把当前几何记下来，折叠期间 `note_save`
   只更新位置/宽度、不覆盖高度；`collapsed` 落盘，重启按收起状态恢复。
+- **系统状态**：数据层在 `crates/core/src/sysstat.rs`（`SysSnapshot` 等类型、百分比与字节换算、
+  差分、健康阈值，纯函数可单测），采集在 `crates/app/src/sysstat/`（`mod.rs` 编排 + `win.rs` /
+  `macos.rs` 平台实现）。窗口 label `sysstat`，常驻隐藏，页面 `sysstat.html` 可见时每秒
+  `invoke("sysstat_snapshot")`，隐藏即停表——不启动后台线程，没有窗口就没有 CPU 占用。
+  - 差分基线（CPU 与进程 CPU 要两次采样）存在 `AppData.sysstat`，窗口反复开关不重置。
+  - **读数统一是 `Reading<T>`**：`ok` / `sampling` / `not_applicable` / `unavailable{reason}`。
+    任何一层都不许用 0 顶替缺失值；`compose` 在差分停摆时沿用上一轮结果而不是写 0。
+  - Windows：`GetSystemTimes`（总体 CPU）、PDH `\Processor Information(*)\% Processor Time`
+    （每核，实例名数字序重排后剔除 `_Total`）、`GlobalMemoryStatusEx`、`GetDiskFreeSpaceExW`、
+    `GetSystemPowerStatus`、`GetAdaptersAddresses` + `GetIpForwardTable2`、`K32EnumProcesses` +
+    `QueryFullProcessImageNameW`（进程名需要 `PROCESS_QUERY_LIMITED_INFORMATION` 就够）、
+    显示类注册表键（型号与显存）+ PDH `\GPU Engine(*)\Utilization Percentage`（求和截断到 100）。
+  - 温度的取舍：两平台都没有稳定官方接口，**本次不做**，数据模型里也不留字段。
 - **剪贴板**：`clipwatch.rs` 用 500ms 轮询（不用 `WM_CLIPBOARDUPDATE`，省一个隐藏消息窗口），
   优先级 **文件列表（CF_HDROP）> 图片 > 文本**，同一份内容只记一次。启动时先读一次当前剪贴板当基线，
   所以不会把启动前的内容当成新记录。

@@ -588,6 +588,11 @@ pub(crate) fn run_action(app: &AppHandle, data: &Shared, name: &str) -> Result<S
             windows::hide_main(app);
             Ok("已打开快捷键指南".into())
         }
+        "system_status" => {
+            windows::show_sysstat(app);
+            windows::hide_main(app);
+            Ok("已打开系统状态".into())
+        }
         "snippets" => {
             windows::show_settings(app);
             let _ = app.emit_to(
@@ -2366,6 +2371,7 @@ pub fn platform_info() -> serde_json::Value {
             "screenshot": BuiltinAction::Screenshot.supported_on_platform(),
             "tile_windows": BuiltinAction::TileWindows.supported_on_platform(),
             "shortcut_guide": BuiltinAction::ShortcutGuide.supported_on_platform(),
+            "system_status": BuiltinAction::SystemStatus.supported_on_platform(),
             "universal_actions": BuiltinAction::UniversalActions.supported_on_platform(),
             "file_buffer": BuiltinAction::FileBuffer.supported_on_platform(),
             // 终端模式要接 Terminal.app / 新建控制台窗口，非 Windows 是 v1.5
@@ -2724,6 +2730,22 @@ pub fn shortcut_guide_lookup(id: String) -> Result<Value, String> {
 #[tauri::command]
 pub fn hide_shortcuts(app: AppHandle) {
     windows::hide_shortcuts(&app);
+}
+
+/// 系统状态快照：前端在窗口可见时按秒调用。
+///
+/// 采集本身很轻（都是系统计数器读取），但仍在命令线程跑，避免阻塞主线程。
+/// 差分基线存在共享状态里，窗口放大缩小、反复开关都不会重置采样。
+#[tauri::command]
+pub fn sysstat_snapshot(data: State<'_, Shared>) -> Value {
+    let now = crate::sysstat::sample();
+    let mut base = data.sysstat.lock();
+    serde_json::to_value(crate::sysstat::compose(&mut base, now)).unwrap_or(Value::Null)
+}
+
+#[tauri::command]
+pub fn hide_sysstat(app: AppHandle) {
+    windows::hide_sysstat(&app);
 }
 
 const HELP_ZH_CN: &str = include_str!("../../../docs/help.zh-CN.md");
