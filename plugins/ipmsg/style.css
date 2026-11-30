@@ -368,6 +368,38 @@ body {
 
 .peer-tags { display: inline-flex; align-items: center; gap: 4px; }
 
+/* 离线行的「检测」按钮：平时不占位，hover/聚焦时才显形 */
+.peer-check {
+  flex: 0 0 auto;
+  width: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 10.5px;
+  line-height: 1.6;
+  white-space: nowrap;
+  opacity: 0;
+  cursor: pointer;
+  transition: width 0.14s ease, opacity 0.14s ease, padding 0.14s ease;
+}
+
+.peer:hover .peer-check,
+.peer-check:focus-visible {
+  width: auto;
+  padding: 1px 8px;
+  opacity: 1;
+}
+
+.peer-check:hover { background: var(--hover); color: var(--text); }
+.peer-check:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.peer-check:disabled { opacity: 0.5; cursor: default; }
+
+.probe-peer { margin-left: 4px; }
+
 .tag {
   padding: 1px 6px;
   border-radius: 999px;
@@ -535,6 +567,75 @@ body {
 }
 
 .msg-meta { margin-top: 3px; color: var(--text-3); font-size: 10px; }
+
+/* ---------- 文件消息 ---------- */
+
+/* 文件气泡按内容收缩，但长路径会把气泡撑到占满聊天区：
+   给一个固定上限，路径自身省略号截断。 */
+.bubble.has-file {
+  padding: 9px 10px;
+  max-width: 320px;
+}
+
+.file-msg { display: flex; flex-direction: column; gap: 8px; }
+
+.file-thumb {
+  display: block;
+  max-width: 260px;
+  max-height: 220px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--card);
+  object-fit: contain;
+  cursor: pointer;
+}
+
+.file-thumb:hover { border-color: var(--accent-line); }
+
+.msg.out .file-thumb { border-color: rgba(255, 255, 255, 0.24); }
+
+.file-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.file-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 10.5px;
+}
+
+.msg.out .file-path { color: rgba(255, 255, 255, 0.72); }
+
+.file-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.msg.out .file-actions .btn {
+  border-color: rgba(255, 255, 255, 0.3);
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.msg.out .file-actions .btn:hover { background: rgba(255, 255, 255, 0.2); }
+
+.bubble-text { white-space: pre-wrap; word-break: break-word; }
 .msg-empty {
   margin: auto;
   color: var(--text-3);

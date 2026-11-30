@@ -13,6 +13,7 @@ var http = require('node:http');
 var net = require('node:net');
 var os = require('node:os');
 var path = require('node:path');
+var execFile = require('node:child_process').execFile;
 
 var UDP_PORT = 24250;
 var TCP_PORT = 24250;
@@ -119,6 +120,42 @@ function uniquePath(dir, name) {
     dest = path.join(dir, stem + ' (' + n + ')' + ext);
   }
   return dest;
+}
+
+// 读剪贴板里的文件列表（资源管理器「复制」产生的 CF_HDROP）。
+// 图片不走这里：位图由宿主 efto.pasteImage 落盘，UI 拿到路径后直接 /sendfile。
+// 参数只走 -File，不拼进脚本文本。
+function readClipboardFiles() {
+  return new Promise(function (resolve) {
+    var script = path.join(__dirname, 'clip.ps1');
+    if (!fs.existsSync(script)) return resolve({ ok: false, error: '插件缺少 clip.ps1' });
+    var args = ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script];
+    execFile('powershell.exe', args, { timeout: 8000, windowsHide: true }, function (err, stdout, stderr) {
+      var out = String(stdout || '').trim();
+      var data = null;
+      try {
+        data = out ? JSON.parse(out) : null;
+      } catch (e) {
+        data = null;
+      }
+      if (!data) {
+        var detail = String(stderr || (err && err.message) || '').trim().slice(0, 200);
+        return resolve({ ok: false, error: '读取剪贴板失败' + (detail ? '：' + detail : '') });
+      }
+      if (data.error) return resolve({ ok: false, error: '读取剪贴板失败：' + data.error });
+      var files = Array.isArray(data.files) ? data.files.filter(function (p) {
+        return typeof p === 'string' && p;
+      }) : [];
+      // 剪贴板里的路径可能已被移走/删除，逐个确认后再交给发送流程。
+      var alive = [];
+      var missing = [];
+      for (var i = 0; i < files.length; i++) {
+        if (fileMeta(files[i]).ok) alive.push(files[i]);
+        else missing.push(files[i]);
+      }
+      resolve({ ok: true, files: alive, missing: missing });
+    });
+  });
 }
 
 // ---------------- UDP 发现 ----------------
@@ -310,6 +347,7 @@ var tcp = net.createServer(function (socket) {
           from: state.from,
           fromName: state.fromName,
           text: '收到文件：' + state.name + '（' + fmtSize(state.size) + '）\n已保存到 ' + state.dest,
+          file: { path: state.dest, name: state.name, size: state.size },
           ts: Date.now()
         });
         try {
@@ -817,6 +855,11 @@ var control = http.createServer(function (req, res) {
     }
     if (url.pathname === '/probe') {
       return probePeer(body.ip, body.port).then(function (r) {
+        sendJson(res, 200, r);
+      });
+    }
+    if (url.pathname === '/clipboard') {
+      return readClipboardFiles().then(function (r) {
         sendJson(res, 200, r);
       });
     }

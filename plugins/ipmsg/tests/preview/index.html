@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+
+<!-- ipmsg/tests/preview/index.html —— 版式预览页（不属于插件产物）。
+     用无头 Edge 加载它，可以核对真实 ui.js + style.css 的渲染结果：
+       msedge --headless=new --window-size=880,640 \
+         --screenshot=out.png --virtual-time-budget=4000 \
+         "file:///.../preview/index.html?peer=LIVE-PEER&theme=dark"
+     参数：peer = LIVE-PEER | OFFLINE-PEER；theme = dark | light；hover=1 强制显示侧栏「检测」。
+     页面里注入桩 window.efto 与 fetch，让真实 ui.js 在无宿主的情况下跑到"已连接"状态。 -->
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>局域网消息（版式预览）</title>
+  <link rel="stylesheet" href="../../style.css" />
+  <script>
+    (function () {
+      var preview = window.__PREVIEW__ = {};
+      var THUMB = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAAJUlEQVR42u3OMQEAAAgDoC251a3gLwSgOXLVAgQIECBAgAABAgQIEHAFHhoAAeaFd1cAAAAASUVORK5CYII=';
+      var now = Date.now();
+
+      var threads = {
+        'OFFLINE-PEER': {
+          name: 'offline-pc',
+          ip: '192.168.1.30',
+          messages: [{ dir: 'in', text: '这条是离线设备的历史消息', ts: now - 600000 }]
+        },
+        'LIVE-PEER': {
+          name: 'design-pc',
+          ip: '192.168.1.20',
+          messages: [
+            { dir: 'in', text: '看下这张截图能不能复现', ts: now - 420000 },
+            {
+              dir: 'in', text: '文件：bug-2026-11-30.png',
+              file: { path: 'C:\\Users\\me\\Downloads\\efto-ipmsg\\bug-2026-11-30.png', name: 'bug-2026-11-30.png', size: 482133 },
+              ts: now - 400000
+            },
+            { dir: 'out', text: '收到了，我这边也复现了。', ts: now - 300000 },
+            {
+              dir: 'out', text: '文件：pasted-image-20261130-181500-1.png',
+              file: { path: 'C:\\Users\\me\\AppData\\Local\\Temp\\efto-ipmsg\\pasted-image-20261130-181500-1.png', name: 'pasted-image-20261130-181500-1.png', size: 91822 },
+              ts: now - 200000
+            },
+            {
+              dir: 'in', text: '文件：build-log.txt',
+              file: { path: 'C:\\Users\\me\\Downloads\\efto-ipmsg\\build-log.txt', name: 'build-log.txt', size: 20480 },
+              ts: now - 100000
+            },
+            { dir: 'out', text: '这个 txt 我直接看日志就行', ts: now - 60000 }
+          ]
+        }
+      };
+
+      var status = {
+        running: true,
+        port: 24250,
+        downloads: 'C:\\Users\\me\\Downloads\\efto-ipmsg',
+        self: { id: 'me-pc', name: 'me-pc', ip: '192.168.1.10' },
+        peers: [{
+          id: 'LIVE-PEER', name: 'design-pc', ip: '192.168.1.20', addr: '192.168.1.20:24250',
+          allowed: true, outboundOk: true, pending: false, manual: false, online: true
+        }],
+        requests: [],
+        messages: [],
+        outbox: 0
+      };
+
+      window.efto = {
+        platform: 'win32',
+        isDarkMode: function () { return true; },
+        isLightMode: function () { return false; },
+        kv: {
+          get: function (k) {
+            if (k === 'threads') return Promise.resolve(threads);
+            if (k === 'trusted' || k === 'approved') return Promise.resolve(['LIVE-PEER']);
+            return Promise.resolve(null);
+          },
+          set: function () { return Promise.resolve(true); }
+        },
+        ipcMessage: function (name, data) {
+          if (name === 'init') {
+            setTimeout(function () {
+              efto._emit('svc', { state: 'ready', port: 24251, token: 'preview-token' });
+            }, 20);
+          }
+          if (name === 'thumb' && data && data.path) {
+            // 图片给缩略图，txt 给空串——顺便核对"取不到缩略图"的降级版式
+            var isImg = /\.(png|jpe?g|webp|gif|bmp)$/i.test(data.path);
+            setTimeout(function () {
+              efto._emit('thumb', { requestId: data.requestId, path: data.path, preview: isImg ? THUMB : '', error: '' });
+            }, 10);
+          }
+          return Promise.resolve({ ok: true });
+        },
+        onMessage: function (name, cb) {
+          (efto._h[name] = efto._h[name] || []).push(cb);
+          return cb;
+        },
+        _h: {},
+        _emit: function (name, data) {
+          (efto._h[name] || []).forEach(function (cb) { cb(data); });
+        },
+        copyText: function () { return true; },
+        shellShowItemInFolder: function () { return true; },
+        pickFiles: function () { return Promise.resolve([]); },
+        onFileDrop: function () {},
+        onFileDrag: function () {}
+      };
+
+      var originalFetch = window.fetch;
+      window.fetch = function (url, opts) {
+        if (String(url).indexOf('127.0.0.1') < 0) return originalFetch.apply(window, arguments);
+        var p = String(url).replace(/^https?:\/\/[^/]+/, '').split('?')[0];
+        var body = p === '/init' ? { ok: true } : status;
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: function () { return Promise.resolve(JSON.stringify(body)); }
+        });
+      };
+
+      var params = new URLSearchParams(location.search);
+      preview.peer = params.get('peer') || 'LIVE-PEER';
+      preview.theme = params.get('theme') || 'dark';
+      preview.hover = !!params.get('hover');
+    })();
+  </script>
+</head>
+
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>efto</span>
+      </div>
+      <span class="divider" aria-hidden="true"></span>
+      <span class="plugin-name">局域网消息</span>
+      <div class="top-actions">
+        <span id="selfInfo" class="self-info" hidden></span>
+        <span id="status" class="status" data-state="off"><i aria-hidden="true"></i><span id="statusText">未启动</span></span>
+      </div>
+    </header>
+
+    <div id="error" class="banner" role="alert" hidden>
+      <span id="errorText"></span>
+      <button id="retryBtn" class="btn mini" type="button" hidden>重试启动</button>
+    </div>
+
+    <main class="main">
+      <aside class="sidebar">
+        <div class="side-head">
+          <span>在线设备</span>
+          <span id="peerCount" class="count">0</span>
+        </div>
+        <form id="probeForm" class="probe" autocomplete="off">
+          <input id="probeIp" class="probe-input" type="text" inputmode="decimal" placeholder="按 IP 查询，如 192.168.1.20"
+            spellcheck="false" />
+          <button class="btn mini" type="submit">查询</button>
+        </form>
+        <p id="probeResult" class="probe-result" hidden></p>
+        <div id="requests" class="requests" hidden></div>
+        <ul id="peers" class="peers"></ul>
+        <p id="emptyPeers" class="empty-hint">同网段打开本插件的设备会出现在这里…</p>
+        <div class="side-foot"><span id="portInfo"></span></div>
+      </aside>
+
+      <section class="chat">
+        <div id="chatEmpty" class="chat-empty">
+          <div class="empty-glyph" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"
+              stroke-linejoin="round">
+              <path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9l-4 4z" />
+              <path d="M8 9h8" />
+              <path d="M8 12h5" />
+            </svg>
+          </div>
+          <p class="empty-title">从左侧选择一台设备开始聊天</p>
+          <p class="empty-sub">首次发送消息需要对方同意接收；收到的文件保存在下载目录的 efto-ipmsg 下。仅与安装了 efto 的设备互通，不兼容飞鸽/IPMSG 客户端。</p>
+        </div>
+
+        <div id="chatPane" class="chat-pane" hidden>
+          <div class="chat-head">
+            <div class="peer-title">
+              <span id="chatName"></span>
+              <span id="chatAddr" class="peer-addr"></span>
+            </div>
+            <button id="probePeerBtn" class="btn mini probe-peer" type="button" hidden>检测在线</button>
+            <span id="chatBadge" class="badge"></span>
+          </div>
+
+          <div id="messages" class="messages"></div>
+
+          <div class="composer">
+            <div id="approval" class="approval" hidden>
+              <span class="approval-text"><b id="approvalName"></b> 请求与你通信</span>
+              <span class="approval-actions">
+                <button id="approveBtn" class="btn primary" type="button">同意</button>
+                <button id="denyBtn" class="btn danger" type="button">拒绝</button>
+              </span>
+            </div>
+            <div id="composerHint" class="composer-hint" hidden></div>
+            <div id="composerRow" class="composer-row">
+              <textarea id="input" rows="2" placeholder="输入消息，Enter 发送，Shift+Enter 换行；可直接粘贴图片或文件"></textarea>
+              <button id="fileBtn" class="btn" type="button" title="发送文件">文件</button>
+              <button id="sendBtn" class="btn primary" type="button">发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+  </div>
+
+  <script src="../../ui.js"></script>
+  <script>
+    (function () {
+      document.documentElement.dataset.theme = window.__PREVIEW__.theme === 'light' ? 'light' : 'dark';
+      // 侧栏「检测」按钮靠 :hover 显形，无头截图没有鼠标；用同一组声明补一个等效类。
+      var style = document.createElement('style');
+      style.textContent = '.peer-hover-preview .peer-check { width: auto; padding: 1px 8px; opacity: 1; }';
+      document.head.appendChild(style);
+
+      // ui.js 起来后选中预览会话
+      var tries = 0;
+      var timer = setInterval(function () {
+        var li = document.querySelector('.peer[data-peer-id="' + window.__PREVIEW__.peer + '"]');
+        if (li) {
+          clearInterval(timer);
+          li.click();
+        } else if (++tries > 60) {
+          clearInterval(timer);
+        }
+      }, 50);
+
+      if (window.__PREVIEW__.hover) {
+        var h = setInterval(function () {
+          var row = document.querySelector('.peer.offline');
+          if (row) {
+            clearInterval(h);
+            row.classList.add('peer-hover-preview');
+          }
+        }, 50);
+      }
+    })();
+  </script>
+</body>
+
+</html>

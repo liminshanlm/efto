@@ -257,6 +257,12 @@ await efto.python.run({ code: 'print(1 + 1)' });
 注意这类插件**依赖本机 Node**：未安装或设置里未检测通过时，UI 必须明确提示
 "需要 Node"并给出重试入口，不能静默失败。
 
+> 剪贴板文件列表（资源管理器「复制」出来的 CF_HDROP）在 webview 里拿不到真实路径：
+> `clipboardData.files` 只给不透明对象，`efto.pasteImage` 只管位图。ipmsg 的做法是服务端
+> `execFile('powershell.exe', ['-STA', '-File', 'clip.ps1'])` 读一次剪贴板并输出一行 JSON
+> （见 `plugins/ipmsg/clip.ps1`）。脚本参数只走 `-File`，用户数据不拼进脚本文本；
+> 读不到或脚本报错必须回 `ok:false` + 原文，不许静默当"剪贴板为空"。
+
 > 旧版的宿主能力 `efto.share` 已删除；文件共享的 HTTP 服务与路径校验现在都在
 > `plugins/file-share/service.js` 里，宿主不再持有监听套接字。
 

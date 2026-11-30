@@ -25,6 +25,7 @@
   var chatNameEl = document.getElementById('chatName');
   var chatAddrEl = document.getElementById('chatAddr');
   var chatBadgeEl = document.getElementById('chatBadge');
+  var probePeerBtnEl = document.getElementById('probePeerBtn');
   var messagesEl = document.getElementById('messages');
   var approvalEl = document.getElementById('approval');
   var approvalNameEl = document.getElementById('approvalName');
@@ -60,6 +61,8 @@
   var failCount = 0;
   var toastTimer = 0;
   var lastSentText = '';
+  var thumbs = {}; // 文件路径 -> data URL（空串表示取不到）
+  var thumbPending = {};
 
   function errText(e) {
     return e && e.message ? e.message : String(e);
@@ -105,9 +108,21 @@
       for (var i = 0; i < t.messages.length; i++) {
         var m = t.messages[i];
         if (!m || (m.dir !== 'in' && m.dir !== 'out') || typeof m.text !== 'string') continue;
-        list.push({ dir: m.dir, text: m.text, ts: Number(m.ts) || 0, pending: !!m.pending });
+        var row = { dir: m.dir, text: m.text, ts: Number(m.ts) || 0, pending: !!m.pending };
+        if (m.file && typeof m.file.path === 'string' && m.file.path) {
+          row.file = {
+            path: m.file.path,
+            name: typeof m.file.name === 'string' && m.file.name ? m.file.name : '',
+            size: Number(m.file.size) || 0
+          };
+        }
+        list.push(row);
       }
-      out[id] = { name: typeof t.name === 'string' && t.name ? t.name : id, messages: list };
+      out[id] = {
+        name: typeof t.name === 'string' && t.name ? t.name : id,
+        ip: typeof t.ip === 'string' ? t.ip : '',
+        messages: list
+      };
       trimThread(out[id]);
     }
     return out;
@@ -228,7 +243,7 @@
   function ensureThread(peerId, name) {
     var t = threads[peerId];
     if (!t) {
-      t = threads[peerId] = { name: name || peerId, messages: [] };
+      t = threads[peerId] = { name: name || peerId, ip: '', messages: [] };
     } else if (name && t.name !== name) {
       t.name = name;
     }
@@ -247,6 +262,7 @@
     state.requests = Array.isArray(st.requests) ? st.requests : [];
 
     var trustChanged = false;
+    var ipChanged = false;
     var refreshed = {};
     var refreshedAny = false;
 
@@ -261,6 +277,11 @@
         trustChanged = true;
       }
       if (threads[p.id] && p.name) threads[p.id].name = p.name;
+      // 记下最后一次已知 IP：掉线后「检测在线」只能靠它。
+      if (p.ip && threads[p.id] && threads[p.id].ip !== p.ip) {
+        threads[p.id].ip = p.ip;
+        ipChanged = true;
+      }
       if (p.outboundOk && threads[p.id]) {
         var msgs = threads[p.id].messages;
         for (var k = 0; k < msgs.length; k++) {
@@ -273,7 +294,7 @@
     }
     if (trustChanged) saveTrust();
     for (var rid in refreshed) refreshedAny = true;
-    if (refreshedAny) saveThreads();
+    if (refreshedAny || ipChanged) saveThreads();
 
     var list = Array.isArray(st.messages) ? st.messages : [];
     var dirty = false;
@@ -281,7 +302,15 @@
       var m = list[j];
       if (!m || typeof m.text !== 'string') continue;
       var t = ensureThread(m.from, m.fromName);
-      t.messages.push({ dir: 'in', text: m.text, ts: Number(m.ts) || Date.now() });
+      var entry = { dir: 'in', text: m.text, ts: Number(m.ts) || Date.now() };
+      if (m.file && typeof m.file.path === 'string' && m.file.path) {
+        entry.file = {
+          path: m.file.path,
+          name: typeof m.file.name === 'string' ? m.file.name : '',
+          size: Number(m.file.size) || 0
+        };
+      }
+      t.messages.push(entry);
       trimThread(t);
       if (selected !== m.from) state.unread[m.from] = (state.unread[m.from] || 0) + 1;
       dirty = true;
@@ -322,7 +351,7 @@
       if (seen[id]) continue;
       var t = threads[id];
       var last = t.messages.length ? t.messages[t.messages.length - 1].ts : 0;
-      offline.push({ id: id, name: t.name || id, ip: '', online: false, peer: null, last: last });
+      offline.push({ id: id, name: t.name || id, ip: t.ip || '', online: false, peer: null, last: last });
     }
     offline.sort(function (a, b) { return b.last - a.last; });
     return out.concat(offline);
@@ -339,7 +368,7 @@
       };
     }
     var t = threads[peerId];
-    if (t) return { id: peerId, name: t.name || peerId, ip: '', online: false, peer: null };
+    if (t) return { id: peerId, name: t.name || peerId, ip: t.ip || '', online: false, peer: null };
     return null;
   }
 
@@ -362,7 +391,7 @@
 
     var sub = document.createElement('span');
     sub.className = 'peer-sub';
-    sub.textContent = c.online ? (c.ip || '在线') : '离线';
+    sub.textContent = c.online ? (c.ip || '在线') : (c.ip || '离线');
     main.appendChild(sub);
     li.appendChild(main);
 
@@ -384,15 +413,68 @@
     }
     li.appendChild(tags);
 
+    // 离线会话若记过最后一次 IP，给一个就地复检入口（hover 显形）。
+    // 没有 IP 的历史会话不显示——不能凭空猜地址。
+    if (!c.online && c.ip) {
+      var check = document.createElement('button');
+      check.type = 'button';
+      check.className = 'peer-check';
+      check.textContent = '检测';
+      check.title = '按 IP ' + c.ip + ' 检测是否在线';
+      check.addEventListener('click', function (id, ip) {
+        return function (ev) {
+          ev.stopPropagation();
+          probeOffline(id, ip, check);
+        };
+      }(c.id, c.ip));
+      li.appendChild(check);
+    }
+
     li.addEventListener('click', function () { select(c.id); });
     return li;
   }
 
+  // 每 800ms 一次轮询都会走到这里。整表重建会把鼠标 hover 状态清掉，
+  // 而离线行的「检测」按钮正是靠 :hover 显形——那样按钮会闪烁、点不中。
+  // 所以按行签名复用已有 DOM：签名没变就保留原节点，只调整顺序与增删。
+  var peerRows = {}; // id -> { el, sig }
+
+  function peerSig(c) {
+    var req = requestFor(c.id) ? '1' : '0';
+    var n = (state.unread || {})[c.id] || 0;
+    return [c.name, c.ip, c.online ? '1' : '0', req, n].join('|');
+  }
+
   function renderPeers() {
     refreshLive();
-    peersEl.innerHTML = '';
     var list = conversations();
-    for (var i = 0; i < list.length; i++) peersEl.appendChild(peerRow(list[i]));
+    var next = {};
+
+    for (var i = 0; i < list.length; i++) {
+      var c = list[i];
+      var sig = peerSig(c);
+      var keep = peerRows[c.id];
+      var el;
+      if (keep && keep.sig === sig) {
+        el = keep.el;
+      } else {
+        el = peerRow(c);
+        // 内容变了要换新节点：旧节点必须就地摘掉，否则同一行会在列表里留一份副本。
+        if (keep && keep.el.parentNode === peersEl) peersEl.removeChild(keep.el);
+      }
+      next[c.id] = { el: el, sig: sig };
+      // 只在位置真的不同才搬动，避免无谓的 DOM 操作打乱 hover
+      if (peersEl.children[i] !== el) {
+        peersEl.insertBefore(el, peersEl.children[i] || null);
+      }
+    }
+
+    for (var id in peerRows) {
+      if (!next[id] && peerRows[id].el.parentNode === peersEl) {
+        peersEl.removeChild(peerRows[id].el);
+      }
+    }
+    peerRows = next;
 
     peerCountEl.textContent = String(Object.keys(live).length);
     emptyPeersEl.hidden = list.length > 0;
@@ -463,8 +545,151 @@
     return p;
   }
 
+  var IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp)$/i;
+
+  function isImagePath(p) {
+    return IMAGE_EXT.test(String(p || ''));
+  }
+
+  function fmtSize(n) {
+    n = Number(n) || 0;
+    if (n < 1024) return n + ' B';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+    return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+
+  function baseName(p) {
+    var s = String(p || '');
+    var i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+    return i >= 0 ? s.slice(i + 1) : s;
+  }
+
+  // 缩略图由 main 侧 efto.imagePreview 产出（宿主读盘并缩到 640px）。
+  // 取不到就留空串，气泡退化成"只有文件名 + 操作项"。
+  function ensureThumb(path) {
+    if (!path || !isImagePath(path)) return;
+    if (typeof thumbs[path] === 'string' || thumbPending[path]) return;
+    thumbPending[path] = true;
+    var requestId = path;
+    efto.ipcMessage('thumb', { requestId: requestId, path: path }).catch(function () {
+      delete thumbPending[path];
+    });
+  }
+
+  function fileBlock(m) {
+    var box = document.createElement('div');
+    box.className = 'file-msg';
+
+    var f = m.file;
+    if (isImagePath(f.path)) {
+      var img = document.createElement('img');
+      img.className = 'file-thumb';
+      img.dataset.filePath = f.path;
+      img.alt = f.name || baseName(f.path);
+      img.title = '点击在资源管理器中定位';
+      var preview = thumbs[f.path];
+      if (typeof preview === 'string' && preview) {
+        img.src = preview;
+        img.hidden = false;
+      } else {
+        img.hidden = true;
+        ensureThumb(f.path);
+      }
+      img.addEventListener('click', function () { revealFile(f.path); });
+      box.appendChild(img);
+    }
+
+    var info = document.createElement('div');
+    info.className = 'file-info';
+
+    var nameEl = document.createElement('div');
+    nameEl.className = 'file-name';
+    nameEl.textContent = f.name || baseName(f.path);
+    nameEl.title = f.path;
+    info.appendChild(nameEl);
+
+    var pathEl = document.createElement('div');
+    pathEl.className = 'file-path';
+    pathEl.textContent = f.path + (f.size ? ' · ' + fmtSize(f.size) : '');
+    pathEl.title = f.path;
+    info.appendChild(pathEl);
+
+    var actions = document.createElement('div');
+    actions.className = 'file-actions';
+
+    var copyBtn = document.createElement('button');
+    copyBtn.type = 'button';
+    copyBtn.className = 'btn mini';
+    copyBtn.textContent = '复制路径';
+    copyBtn.addEventListener('click', function () { copyPath(f.path); });
+    actions.appendChild(copyBtn);
+
+    var openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'btn mini';
+    openBtn.textContent = '在资源管理器中打开';
+    openBtn.addEventListener('click', function () { revealFile(f.path); });
+    actions.appendChild(openBtn);
+
+    info.appendChild(actions);
+    box.appendChild(info);
+    return box;
+  }
+
+  function copyPath(path) {
+    if (!path) return;
+    try {
+      Promise.resolve(efto.copyText(path)).then(function () {
+        toast('路径已复制');
+      }, function (e) {
+        toast('复制失败：' + errText(e));
+      });
+    } catch (e) {
+      toast('复制失败：' + errText(e));
+    }
+  }
+
+  function revealFile(path) {
+    if (!path) return;
+    try {
+      Promise.resolve(efto.shellShowItemInFolder(path)).catch(function (e) {
+        toast('无法定位文件：' + errText(e));
+      });
+    } catch (e) {
+      toast('无法定位文件：' + errText(e));
+    }
+  }
+
+  // 消息区的签名：内容没变就不重绘。轮询是 800ms 一次，整段重建会把用户正在读的位置
+// 拽回底部、也会清掉正在选中的文字，所以必须按签名短路。
+  var messagesSig = '';
+  var messagesPeer = '';
+
+  function currentMessagesSig(c) {
+    var t = threads[c.id];
+    // 在线状态也要进签名：空会话里"打招呼吧"和"对方当前离线"是两句不同的提示。
+    var online = c.online ? '1' : '0';
+    if (!t || !t.messages.length) return c.id + '|0|' + online;
+    var last = t.messages[t.messages.length - 1];
+    var pend = 0;
+    for (var i = 0; i < t.messages.length; i++) if (t.messages[i].pending) pend++;
+    return [c.id, t.messages.length, last.ts, pend, online].join('|');
+  }
+
   function renderMessages(c) {
     var t = threads[c.id] || { messages: [] };
+    var sig = currentMessagesSig(c);
+    if (sig === messagesSig) return;
+
+    // 切到另一个会话时，滚动位置要跳到最新一条，而不是沿用上一个会话的偏移。
+    var sameThread = messagesPeer === c.id;
+    var atBottom = !sameThread ||
+      messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 24;
+    var keepTop = messagesEl.scrollTop;
+    messagesSig = sig;
+    messagesPeer = c.id;
+
     messagesEl.innerHTML = '';
     if (!t.messages.length) {
       messagesEl.appendChild(emptyLine(c.online
@@ -478,8 +703,15 @@
       row.className = 'msg ' + (m.dir === 'in' ? 'in' : 'out');
 
       var bubble = document.createElement('div');
-      bubble.className = 'bubble';
-      bubble.textContent = m.text;
+      bubble.className = 'bubble' + (m.file ? ' has-file' : '');
+      if (m.file) {
+        bubble.appendChild(fileBlock(m));
+      } else {
+        var text = document.createElement('div');
+        text.className = 'bubble-text';
+        text.textContent = m.text;
+        bubble.appendChild(text);
+      }
       row.appendChild(bubble);
 
       var meta = document.createElement('div');
@@ -489,7 +721,21 @@
 
       messagesEl.appendChild(row);
     }
-    messagesEl.scrollTop = messagesEl.scrollHeight;
+    if (atBottom) messagesEl.scrollTop = messagesEl.scrollHeight;
+    else messagesEl.scrollTop = keepTop;
+  }
+
+  // 缩略图回来时只把对应那张图补上，不整段重绘——否则滚动位置与文字选区都会被清掉。
+  function applyThumb(path, preview) {
+    var list = messagesEl.querySelectorAll('.file-thumb');
+    for (var i = 0; i < list.length; i++) {
+      var img = list[i];
+      if (img.dataset.filePath !== path) continue;
+      if (preview) {
+        img.src = preview;
+        img.hidden = false;
+      }
+    }
   }
 
   function renderChat() {
@@ -503,10 +749,15 @@
     chatPaneEl.hidden = false;
 
     chatNameEl.textContent = c.name;
-    chatAddrEl.textContent = c.online ? (c.ip || '') : '离线';
+    chatAddrEl.textContent = c.online ? (c.ip || '') : (c.ip ? c.ip + ' · 离线' : '离线');
     var badge = badgeOf(c);
     chatBadgeEl.textContent = badge.text;
     chatBadgeEl.className = 'badge ' + badge.cls;
+
+    // 离线且有最后一次 IP 时给一个复检入口；在线时不需要。
+    var canProbe = !c.online && !!c.ip;
+    probePeerBtnEl.hidden = !canProbe;
+    if (canProbe) probePeerBtnEl.title = '按 IP ' + c.ip + ' 检测是否在线';
 
     var pendingReq = c.peer && c.peer.pending;
     approvalEl.hidden = !pendingReq;
@@ -515,8 +766,13 @@
       approvalNameEl.textContent = c.name;
     } else {
       var hint = '';
-      if (!c.online) hint = '对方当前不在线，消息暂时发不出去。';
-      else if (!c.peer.outboundOk) hint = '首次发送需要对方同意，消息会暂存并在对方同意后自动发出。';
+      if (!c.online) {
+        hint = c.ip
+          ? '对方当前不在线，消息暂时发不出去；可点上方「检测在线」按 ' + c.ip + ' 复检。'
+          : '对方当前不在线，消息暂时发不出去。';
+      } else if (!c.peer.outboundOk) {
+        hint = '首次发送需要对方同意，消息会暂存并在对方同意后自动发出。';
+      }
       composerHintEl.textContent = hint;
       composerHintEl.hidden = !hint;
     }
@@ -621,10 +877,11 @@
     });
   }
 
-  function sendFiles(peerId, paths, index) {
+  function sendFiles(peerId, paths, index, onDone) {
     if (index >= paths.length) {
       fileBtnEl.disabled = false;
       fileBtnEl.textContent = '文件';
+      if (onDone) onDone();
       return;
     }
     var full = paths[index];
@@ -634,22 +891,198 @@
         toast('发送文件失败：' + (r.error || '未知错误'));
         fileBtnEl.disabled = false;
         fileBtnEl.textContent = '文件';
+        if (onDone) onDone();
         return;
       }
       var t = ensureThread(peerId);
-      t.messages.push({ dir: 'out', text: '文件：' + name, ts: Date.now(), pending: !!r.pending });
+      t.messages.push({
+        dir: 'out',
+        text: '文件：' + name,
+        file: { path: full, name: name, size: 0 },
+        ts: Date.now(),
+        pending: !!r.pending
+      });
       trimThread(t);
       saveThreads();
       renderChat();
       if (r.pending) toast('对方尚未同意，文件已暂存');
       poll();
-      sendFiles(peerId, paths, index + 1);
+      sendFiles(peerId, paths, index + 1, onDone);
     }).catch(function (e) {
       toast('发送文件失败：' + errText(e));
       fileBtnEl.disabled = false;
       fileBtnEl.textContent = '文件';
+      if (onDone) onDone();
     });
   }
+
+  // 离线会话按最后一次已知 IP 复检。成功时服务端会把这个 peer 重新写回 peers，
+  // 下一次 poll 就回到在线列表，因此这里只负责把结果说清楚。
+  function probeOffline(peerId, ip, btnEl) {
+    if (!connected) {
+      toast('消息服务尚未启动');
+      return;
+    }
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = '检测中…';
+    }
+    api('/probe', { ip: ip }).then(function (r) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = '检测';
+      }
+      if (!r.ok) {
+        toast(r.error || '检测失败');
+        return;
+      }
+      var p = r.peer || {};
+      var t = ensureThread(peerId);
+      if (p.name) t.name = p.name;
+      if (p.ip) t.ip = p.ip;
+      if (p.id && p.id !== peerId) {
+        // 同 IP 换了机器（或 hostname 变了）：把会话迁到新标识下，历史消息跟着走。
+        threads[p.id] = threads[p.id] || { name: t.name, ip: t.ip, messages: [] };
+        threads[p.id].messages = threads[p.id].messages.concat(t.messages);
+        threads[p.id].name = t.name;
+        threads[p.id].ip = t.ip;
+        trimThread(threads[p.id]);
+        delete threads[peerId];
+        if (selected === peerId) selected = p.id;
+        if (state.unread[peerId]) {
+          state.unread[p.id] = (state.unread[p.id] || 0) + state.unread[peerId];
+          delete state.unread[peerId];
+        }
+        peerId = p.id;
+      }
+      saveThreads();
+      toast((p.name || p.id) + ' 已在线');
+      poll();
+    }).catch(function (e) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = '检测';
+      }
+      toast('检测失败：' + errText(e));
+    });
+  }
+
+  // ---------------- 粘贴图片 / 文件 ----------------
+
+  var pasteBusy = false;
+  var pasteBusyId = '';
+  var pasteTimer = 0;
+
+  function clipboardHasFiles(dt) {
+    var types = (dt && dt.types) || [];
+    for (var i = 0; i < types.length; i++) {
+      if (types[i] === 'Files') return true;
+    }
+    return false;
+  }
+
+  function clipboardHasImage(dt) {
+    var items = (dt && dt.items) || [];
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      if (it && it.kind === 'file' && it.type && it.type.indexOf('image/') === 0) return true;
+    }
+    return false;
+  }
+
+  // 粘贴入口：位图交给宿主 efto.pasteImage 落盘，文件列表由服务端经 PowerShell 读
+  // CF_HDROP（webview 拿不到资源管理器复制出来的真实路径）。
+  function doPaste(dt) {
+    if (!selected) {
+      toast('请先选择联系人');
+      return;
+    }
+    if (!connected) {
+      toast('消息服务尚未启动');
+      return;
+    }
+    if (pasteBusy) return;
+    pasteBusy = true;
+    // main 回复丢失（插件窗口被关、宿主忙）时不能让粘贴永久卡死：超时后放行。
+    clearTimeout(pasteTimer);
+    pasteTimer = setTimeout(function () {
+      pasteBusy = false;
+      pasteBusyId = '';
+    }, 20000);
+
+    var peerId = selected;
+    var files = clipboardHasFiles(dt);
+    var image = !files && clipboardHasImage(dt);
+
+    function done() {
+      pasteBusy = false;
+      clearTimeout(pasteTimer);
+    }
+
+    if (image) {
+      var reqId = 'clip-' + Date.now();
+      pasteBusyId = reqId;
+      efto.ipcMessage('clip-image', { requestId: reqId }).catch(function (e) {
+        done();
+        toast('粘贴图片失败：' + errText(e));
+      });
+      return;
+    }
+
+    if (!files) {
+      done();
+      return;
+    }
+
+    api('/clipboard', {}).then(function (r) {
+      if (!r.ok) {
+        done();
+        toast(r.error || '读取剪贴板失败');
+        return;
+      }
+      var paths = r.files || [];
+      if (r.missing && r.missing.length) {
+        toast('剪贴板里有 ' + r.missing.length + ' 个文件已不存在，已跳过');
+      }
+      if (!paths.length) {
+        done();
+        if (!(r.missing && r.missing.length)) toast('剪贴板里没有可发送的文件');
+        return;
+      }
+      sendFiles(peerId, paths, 0, done);
+    }).catch(function (e) {
+      done();
+      toast('读取剪贴板失败：' + errText(e));
+    });
+  }
+
+  efto.onMessage('clip-image', function (data) {
+    if (!data || data.requestId !== pasteBusyId) return;
+    pasteBusyId = '';
+    pasteBusy = false;
+    clearTimeout(pasteTimer);
+    if (data.error) {
+      toast('粘贴图片失败：' + data.error);
+      return;
+    }
+    if (!data.path) {
+      toast('剪贴板里没有图片');
+      return;
+    }
+    if (!selected) {
+      toast('请先选择联系人');
+      return;
+    }
+    sendFiles(selected, [data.path], 0, function () {});
+  });
+
+  efto.onMessage('thumb', function (data) {
+    if (!data || !data.path) return;
+    delete thumbPending[data.path];
+    thumbs[data.path] = typeof data.preview === 'string' ? data.preview : '';
+    // 只把对应那张图补上，不整段重绘——轮询之外的重绘会清掉滚动位置与文字选区。
+    applyThumb(data.path, thumbs[data.path]);
+  });
 
   function sendFile() {
     if (!selected) {
@@ -713,6 +1146,20 @@
       ev.preventDefault();
       sendText();
     }
+  });
+
+  // Ctrl+V：只有剪贴板里确实是文件或位图才拦截，纯文本保留 textarea 的默认粘贴。
+  // 监听挂在输入框上而不是 document：侧栏的 IP 输入框里粘贴文件不该被当成发文件。
+  inputEl.addEventListener('paste', function (ev) {
+    var dt = ev.clipboardData;
+    if (!clipboardHasFiles(dt) && !clipboardHasImage(dt)) return;
+    ev.preventDefault();
+    doPaste(dt);
+  });
+
+  probePeerBtnEl.addEventListener('click', function () {
+    var c = selected ? conversationOf(selected) : null;
+    if (c && !c.online && c.ip) probeOffline(c.id, c.ip, null);
   });
 
   approveBtnEl.addEventListener('click', function () {

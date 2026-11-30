@@ -1848,6 +1848,112 @@ node --check plugins/ipmsg/main.js / ui.js / service.js      OK
   `efto.pickFiles()`、上方 IP 查询表单、「重试启动」按钮）。
 - 24250/24251 被其它程序占用时的报错文案与实际观感。
 
+
+### 输入框粘贴、文件消息操作项、离线按 IP 复检（2026-11-30）
+
+同一插件的增量增强，仍然**宿主零改动**。新增 `plugins/ipmsg/clip.ps1`（读剪贴板 CF_HDROP
+并输出一行 JSON），`main.js` 增加两条 UI 请求（`clip-image` 走 `efto.pasteImage` 落盘后复制成
+带时间戳的独立 PNG；`thumb` 走 `efto.imagePreview` 并缓存 data URL），`ui.js` 增加粘贴监听、
+文件气泡（缩略图 + 复制路径 + 在资源管理器中打开）、离线行/聊天头部的「检测」入口。
+
+已跑过并看到输出：
+
+```
+node --check plugins/ipmsg/{main,service,ui}.js                       OK
+node scripts/check-frontend.js                                        前端守卫检查通过
+node plugins/ipmsg/tests/run-all.js                                   6/6 文件、102 项全 PASS
+  ├── clip-test.js      7/7   readClipboardFiles 的过滤与失败态
+  ├── main-test.js     13/13  clip-image 落盘独立化 + thumb 缓存与降级
+  ├── messages-test.js 17/17  消息区签名短路、滚动位置、缩略图定点补图
+  ├── render-test.js   17/17  侧栏列表 DOM 复用（hover 不丢 / 不留重复行）
+  ├── service-test.js  15/15  真起 service.js：/clipboard、/probe、文件回执结构化
+  └── ui-test.js       33/33  粘贴判定、格式化、会话反序列化、离线 IP 取用
+cli plugins                                                          ipmsg v0.3.0，无 problems
+```
+
+覆盖到的具体判据：
+
+- **粘贴位图落盘**：连续两次 `clip-image` 得到两个不同文件，第一次的文件未被覆盖；
+  文件名形如 `pasted-image-<yyyyMMddHHmmss>-<n>.png` 且落在 `%TEMP%\efto-ipmsg`；
+  `requestId` 原样回传；`pasteImage()` 返回空串时回 `path:''` 而不报错。
+- **缩略图**：存在文件 → `data:image/...`；文件缺失 → 空串且无异常（气泡退化成只留文件名）；
+  同一路径第二次仍是同一 data URL（缓存命中）。
+- **clip.ps1 实机**：用 `Clipboard::SetFileDropList` 放两个真实文件后运行脚本，
+  输出 `{"files":["...a.txt","...b.txt"],"error":""}`，两个路径都完整返回。
+- **剪贴板过滤逻辑**：有效文件保留、失效文件进 `missing`、空剪贴板 `ok:true`+空数组、
+  脚本报错透出原文、输出非 JSON 判 `ok:false`、子进程起不来时透出 stderr、
+  非字符串路径被丢弃。全部"不许静默成功"。
+- **UI 纯逻辑**：`clipboardHasFiles` / `clipboardHasImage` 对 `Files`、`image/*`、
+  纯文本、空与 null 的判定；`fmtSize` 三级单位与非法值；`baseName` 双分隔符；
+  `parseThreads` 丢弃非法消息、保留 `file` 与 `ip`、跳过结构损坏会话；
+  `conversations` 在线优先、离线会话带最后 IP；`conversationOf` 对无 IP 会话不回退猜测。
+- **文件回执结构化**：启动真 `service.js`、模拟对端发 `file-offer` 后，`/status.messages`
+  里的回执带 `file {path,name,size}`，`path` 在下载目录内、`name`/`size` 与声明一致，
+  且原有文本仍含保存路径（不破坏旧行为）。
+- **离线复检**：对端只监听 TCP 不广播时不在 `peers`；`/probe` 后返回
+  `peer {id,name,ip,addr}` 且下一次 `/status` 里 `online:true`。
+- **脚本损坏态**：把 `clip.ps1` 写成非法内容后 `/clipboard` 明确 `ok:false` + 错误原文，
+  复原后行为恢复。
+- **侧栏 DOM 复用**：`render-test.js` 用最小 DOM 桩跑 `renderPeers`。反复轮询不重建节点
+  （hover 不丢）、内容变化只换该行且旧节点不留副本、行消失时摘除、顺序变化搬动而非重建、
+  离线行有「检测」按钮而在线行没有、无 IP 的离线行不给入口。
+- **消息区签名短路**：`messages-test.js` 用最小 DOM 桩跑 `renderMessages` / `applyThumb`。
+  内容没变时不重建消息节点（滚动位置与文字选区不被清掉）、新消息触发重绘、贴在底部时跟随到
+  最新、往上翻着看时保持阅读位置、切换会话一定重绘并滚到最新、在线/离线空会话提示各自正确、
+  缩略图回来只补对应 `<img>`（不重绘整表、空预览不写空 src）。
+- **版式（无头 Edge 渲染真实 `index.html` + `style.css` + `ui.js`，桩宿主造数据）**：
+  深色/浅色两套主题下各看过一次，覆盖在线会话（图片缩略图 + 文本文件降级 + 发送态文件气泡）、
+  离线会话（「检测在线」按钮 + 带 IP 的提示文案）、侧栏离线行的「检测」按钮。
+
+渲染核对时发现并修掉三处问题：
+
+1. `.bubble.has-file` 原先写 `max-width: 100%`，长路径把文件气泡撑到占满聊天区；
+   改为固定 `320px` 上限，路径自身省略号截断。
+2. `renderPeers()` 原先每 800ms `innerHTML = ''` 整表重建，而离线行的「检测」按钮靠
+   `:hover` 显形——整表重建会清掉 hover，按钮闪烁且点不中。改为按行签名复用 DOM 节点。
+   改完第一版漏了"换节点时摘掉旧节点"，截图里出现重复行，已补 `removeChild` 并加
+   `render-test.js` 的「不留旧副本」用例守住。
+3. `renderMessages()` 原先每次调用都整段重建并强制滚到底部：轮询每 800ms 一次，
+   正在往回翻历史、或正在选中消息里的文字时会被反复拽回底部并清掉选区。改为按签名短路
+   （会话 id + 条数 + 末条时间 + 待发条数 + 在线状态），并记住"是否贴在底部"决定是否跟随；
+   缩略图回来改用 `applyThumb` 只补对应那张图。加 `messages-test.js` 时又发现空会话的签名
+   没带在线状态，导致"对方当前离线"的提示不刷新，已补上。
+
+版式复核可复跑：`plugins/ipmsg/tests/preview/index.html` 是只给预览用的页面，注入桩
+`window.efto` 与 `fetch` 后加载**真实的** `ui.js` + `style.css`（相对路径指回插件根），
+因此看到的就是插件窗口里那套样式：
+
+```powershell
+msedge --headless=new --disable-gpu --hide-scrollbars --window-size=880,640 `
+  --screenshot=out.png --virtual-time-budget=4000 `
+  "file:///E:/workspace/efto/plugins/ipmsg/tests/preview/index.html?peer=LIVE-PEER&hover=1"
+```
+
+参数：`peer` = `LIVE-PEER` | `OFFLINE-PEER`；`theme` = `dark` | `light`；`hover=1` 强制
+显示侧栏「检测」（无头环境没有鼠标，用等效 CSS 类）。
+
+**没验证的**：
+
+- **真实 WebView2 里的 `Ctrl+V`**：沙箱禁止 Node 起子进程（`spawn EPERM`，管道与 fd 两种
+  stdio 都试过），`/clipboard` 这条在验证环境里只能验到"明确报错"，`spawn EPERM` 是环境边界
+  不是代码路径。`main-test.js` 因此用 `vm` 在隔离上下文里执行 `node -e` 的代码文本、
+  `clip-test.js` 把 `readClipboardFiles` 源码切出来只替换 `execFile`——被测的是生产代码文本，
+  被替换的只有宿主边界。需要打开插件窗口、在资源管理器复制文件后真实粘贴一次。
+- **截图粘贴的端到端观感**：`efto.pasteImage` → 复制 → `/sendfile` 全程在真窗口里没走过，
+  `pasteImage` 在桩里返回的是预置 PNG。
+- **缩略图尺寸与版式的实际视觉效果**：`imagePreview` 的 640px 缩放在真窗口里的呈现未看。
+- **离线复检成功的 GUI 表现**：点「检测」后设备从离线挪回在线列表、聊天头部徽标变化的观感；
+  对端换机器（同 IP 不同 hostname）时会话迁移逻辑只做了代码走查。
+- **侧栏「检测」按钮的真实鼠标操作**：无头截图里用等效 CSS 类验证了显形与版式，
+  但真实 `:hover` 进入/退出、以及悬停期间点中按钮的手感未用鼠标点过。
+- **消息区滚动与选区的真实手感**：`messages-test.js` 用 DOM 桩断言了 `scrollTop` 与节点引用，
+  但没有在真实滚动容器里验证"往上翻着看时来新消息不被拽回"、以及拖动选中消息文字后
+  轮询不打断选区。
+- **GUI 唤起本身受阻**：本会话里 efto 主窗口被 `Alt+Space` 唤起后 WebView2 渲染为全黑，
+  `cli launch` 对插件返回 `not_launchable`，因此宿主窗口内的插件界面未能打开；
+  版式核对改走无头 Edge 直接加载插件页面（见上）。
+- Windows 防火墙、多网卡、跨网段广播等旧有未验证项仍然未验证。
+
 ## 截图选区内拖动移动（2026-11-22）
 
 - 实现：`frontend/screenshot.js` 在没有激活标注工具时，pointerdown 落在选区（>=3px）内进入
