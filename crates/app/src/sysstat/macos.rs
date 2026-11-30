@@ -22,6 +22,7 @@ pub fn sample() -> Instant {
         cores_total: cpu_cores.len().max(1),
         cpu,
         cpu_cores,
+        cpu_core_percents: None,
         memory: memory(),
         disks: Some(disks()),
         battery: Some(battery()),
@@ -97,6 +98,8 @@ const HOST_VM_INFO64: i32 = 4;
 const HOST_PROCESSOR_INFO: i32 = 2;
 const PROCESSOR_CPU_LOAD_INFO: i32 = 2;
 const HW_PAGESIZE: i32 = 29;
+const CTL_HW: i32 = 6;
+const HW_MEMSIZE: i32 = 24;
 
 /// 每个 CPU 的累计计数（user / system / idle / nice 四元组）。
 const CPU_STATE_USER: usize = 0;
@@ -108,7 +111,7 @@ const CPU_STATE_MAX: usize = 4;
 fn total_physical_memory() -> u64 {
     let mut value: u64 = 0;
     let mut size = size_of::<u64>();
-    let name = b"hw.memsize\0";
+    let name: [i32; 2] = [CTL_HW, HW_MEMSIZE];
     // SAFETY: sysctl 签名固定，缓冲区与长度匹配
     let rc = unsafe {
         sysctl(
@@ -309,20 +312,25 @@ fn battery() -> Reading<BatteryStatus> {
     if !text.contains("InternalBattery") {
         return Reading::not_applicable("未检测到电池");
     }
+    match parse_pmset_batt(&text) {
+        Some(status) => Reading::ok(status),
+        None => Reading::unavailable("系统未报告电池电量"),
+    }
+}
+
+/// 解析 `pmset -g batt` 的电池行，形如
+/// `-InternalBattery-0 (id=20381795)\t100%; charged; 0:00 remaining present: true`。
+/// 百分比 token 带尾分号（`100%;`）；状态取第二个分号段整段匹配，
+/// 避免 `discharging` 包含 `charging` 子串的误判。
+fn parse_pmset_batt(text: &str) -> Option<BatteryStatus> {
     let percent = text
         .split_whitespace()
-        .find_map(|w| w.strip_suffix('%').and_then(|p| p.trim_end_matches(';').parse::<u8>().ok()));
-    let Some(percent) = percent else {
-        return Reading::unavailable("系统未报告电池电量");
-    };
-    let state = if text.contains("charging") {
-        BatteryState::Charging
-    } else if text.contains("charged") {
-        BatteryState::Full
-    } else if text.contains("discharging") {
-        BatteryState::Discharging
-    } else {
-        BatteryState::AcUnknown
+        .find_map(|w| w.trim_end_matches(';').strip_suffix('%').and_then(|p| p.parse::<u8>().ok()))?;
+    let state = match text.split(';').nth(1).map(str::trim).unwrap_or("") {
+        "charging" | "finishing charge" => BatteryState::Charging,
+        "charged" => BatteryState::Full,
+        "discharging" => BatteryState::Discharging,
+        _ => BatteryState::AcUnknown,
     };
     // "2:05 remaining" / "(no estimate)"
     let minutes_left = text
@@ -334,7 +342,7 @@ fn battery() -> Reading<BatteryStatus> {
             Some(h * 60 + m)
         })
         .filter(|_| state == BatteryState::Discharging);
-    Reading::ok(BatteryStatus {
+    Some(BatteryStatus {
         percent,
         state,
         minutes_left,
@@ -409,13 +417,26 @@ fn push_interface(out: &mut Vec<NetInterface>, kind: &str, device: &str) {
             }
         }
     }
+    let mut ssid = None;
+    if kind == "wifi" {
+        if let Ok(t) = run("networksetup", &["-getairportnetwork", device]) {
+            ssid = parse_airport_network(&t);
+        }
+    }
     out.push(NetInterface {
         name: device.to_string(),
         kind: kind.to_string(),
         addresses,
         up,
-        ssid: None,
+        ssid,
     });
+}
+
+/// `networksetup -getairportnetwork <dev>` → `Current Wi-Fi Network: X`；
+/// 未关联或读不到时输出别的行，按 None 处理。
+fn parse_airport_network(text: &str) -> Option<String> {
+    let name = text.trim().strip_prefix("Current Wi-Fi Network: ")?;
+    (!name.is_empty()).then(|| name.to_string())
 }
 
 // ---------------------------------------------------------------- 进程
@@ -546,5 +567,42 @@ mod tests {
         assert_eq!(parse_vram("8 GB"), Some(8 * 1024 * 1024 * 1024));
         assert_eq!(parse_vram("1536 MB"), Some(1536 * 1024 * 1024));
         assert_eq!(parse_vram("n/a"), None);
+    }
+
+    #[test]
+    fn pmset_battery_parsing() {
+        // 真机抓取的 pmset -g batt 原文（MacBook, macOS 14）
+        let charged = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=20381795)\t100%; charged; 0:00 remaining present: true";
+        let b = parse_pmset_batt(charged).unwrap();
+        assert_eq!(b.percent, 100);
+        assert_eq!(b.state, BatteryState::Full);
+        assert_eq!(b.minutes_left, None);
+
+        // "discharging" 包含 "charging" 子串，不能误判成充电
+        let discharging = "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=20381795)\t80%; discharging; 2:05 remaining present: true";
+        let b = parse_pmset_batt(discharging).unwrap();
+        assert_eq!(b.percent, 80);
+        assert_eq!(b.state, BatteryState::Discharging);
+        assert_eq!(b.minutes_left, Some(125));
+
+        let charging = "Now drawing from 'AC Power'\n -InternalBattery-0 (id=20381795)\t42%; charging; 1:20 remaining present: true";
+        let b = parse_pmset_batt(charging).unwrap();
+        assert_eq!(b.percent, 42);
+        assert_eq!(b.state, BatteryState::Charging);
+
+        assert!(parse_pmset_batt("Now drawing from 'AC Power'").is_none());
+    }
+
+    #[test]
+    fn airport_network_parsing() {
+        assert_eq!(
+            parse_airport_network("Current Wi-Fi Network: SLM_WIFI_5G\n").as_deref(),
+            Some("SLM_WIFI_5G")
+        );
+        assert_eq!(
+            parse_airport_network("You are not associated with an AirPort network.\n"),
+            None
+        );
+        assert_eq!(parse_airport_network("Current Wi-Fi Network: \n"), None);
     }
 }

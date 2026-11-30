@@ -2479,3 +2479,51 @@ Apache-2.0 的 NOTICE 聚合义务未被触发。
 - **已知遗留**：GPU 适配器列表含历史驱动残留（本机 UHD 630/750/770 与两条 Radeon 550）。
   已按描述去重并合并显存，但注册表层面区分不出「在用」的那一块——`Enum\PCI` 里连已拔掉的
   设备实例都保留。要更准需走 DXGI 枚举（要 COM 初始化）。GPU 利用率是全局合计，不受影响。
+
+## 2026-11-29/30 macOS 侧补验（系统状态工具 9 步 + hosts 提权写入）
+
+### 构建与测试基线
+
+- `macos.rs` 从未编译过，先修两个编译错误（E0063 `Instant` 缺 `cpu_core_percents`、
+  E0308 `sysctl` 误传 C 串应传 MIB `[6, 24]`），修法与 4 个缺陷见
+  `.agents/notes/implemented/bug-fix/2026-11-30-macos-sysstat-adaptation.md`。
+- `cargo build -p efto-app` 通过；`cargo test --workspace` 158 + 263 + 48 全过（2 ignored）；
+  `node plugins/markdown/tests/run-all.js` 24 项过。
+
+### hosts osascript 提权写入（⑤，真机 E2E，管理员密码由用户输入）
+
+- 提权脚本形态与 `admin_shell_script` 单测钉死的一致：
+  `do shell script "HOME='/Users/limin' '<exe>' 'hosts-apply' '<req>'" with administrator privileges`。
+- 写入（测试内容 = 原内容 + `\n# efto mac e2e write test\n`，319 B）四项证据全过：
+  ①内容比对=测试版；②inode 10541490 不变（`OpenOptions` truncate 原地写，替换式会换 inode）；
+  ③`/etc/hosts.efto.bak` == 原件；④响应 `{"ok":true,"error":"","backup":"/etc/hosts.efto.bak","bytes":319}`
+  （内置写后复验：1s settle + 读回比对通过）。
+- 还原后：最终 sha256 == 原件 `64331559…0327`、`.bak` 已删、`~/.efto/uac/` 清空。
+- 单测：`cargo test -p efto-app hosts` 10 项过（含 `write_bytes_backs_up_then_writes_in_place`、
+  `mac_admin_shell_script_quotes_paths_and_injects_home`、`mac_sh_quote_is_safe_for_shell_metacharacters`、
+  `mac_classify_osascript_failure`）。
+
+### 系统状态 9 步（⑧，`dump_sample` 真机快照对照系统工具）
+
+| 步骤 | 证据 | 结果 |
+| --- | --- | --- |
+| ① mac 编译 | 修 E0063/E0308 后 `cargo build -p efto-app` 通过 | 过 |
+| ② CPU | 同时刻 app 55.2% vs `top` 52.68% busy | 差 2.5pp ≤ 5pp，过 |
+| ③ 内存 | app 13,024,985,088 vs `vm_stat` active+wired+compressed（16K 页）12,960,579,584 | 差 0.5%，过 |
+| ④ 磁盘 | `/` label "Macintosh HD"、总量 494,384,795,648 与 `df` 精确一致，无 `/System/Volumes/*` | 过 |
+| ⑤ 电池 | 发现解析缺陷（`100%;` 剥分号顺序 + `discharging` 误判 charging 子串）→ 修复 → 复验 `{"percent":100,"state":"full"}` | 过 |
+| ⑥ 网络 | 发现 `ssid` 硬编码 `None` → 接 `networksetup -getairportnetwork` → 复验 en0 192.168.31.38 / `ssid:"SLM_WIFI_5G"` / 默认路由 true | 过 |
+| ⑦ ps 解析 | `ps_time_parsing`（`1:23.45` / `12:34:56`）+ `vram_parsing` 单测过，进程列表取值合理 | 过 |
+| ⑧ GPU | "Apple M1"、vram null 显示空而非 0（`vram_parsing` 单测 + 快照） | 过 |
+| ⑨ GPU 不可用显原因 | 前端静态核对：`gpuValue` 显 `reasonText`（sysstat.js:183）、vram 空串（:196） | 静态过，窗口实测待 |
+
+### 未验证 / 阻塞
+
+- 全部 GUI 手测（②③④⑥⑦⑧⑨ 的界面呈现、截图拖动、颜色提取、便签、Shift 预览、md 外改横幅）：
+  屏幕录制已授权，辅助功能未授权（键鼠注入被拒 -1002），且机器自动锁屏后走查暂停。
+  免按键通道已就绪：单实例二次启动唤主窗、`--open-file <path> --plugin markdown` 开插件窗，
+  JXA `NSRunningApplication` 激活可用；窗口经 CGWindowList 确认全部预建（hidden）存在。
+- ① ipmsg UDP 广播 E2E：用户决定暂不执行（避免办公网广播），保留静态证据（`node --check` 三 JS）。
+- 已知启动期现象：wry 日志有 8 条「web content process terminated」（WKWebView 内容进程创建即死），
+  窗口 UI 是否正常渲染待解锁后截屏确认；11-22 有一次主进程 EXC_BREAKPOINT/SIGTRAP 旧崩溃报告，
+  当日无新崩溃。
