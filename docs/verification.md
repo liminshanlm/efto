@@ -2527,3 +2527,27 @@ Apache-2.0 的 NOTICE 聚合义务未被触发。
 - 已知启动期现象：wry 日志有 8 条「web content process terminated」（WKWebView 内容进程创建即死），
   窗口 UI 是否正常渲染待解锁后截屏确认；11-22 有一次主进程 EXC_BREAKPOINT/SIGTRAP 旧崩溃报告，
   当日无新崩溃。
+
+## v0.1.2 发布实跑（2026-11-30）
+
+- 版本：`Cargo.toml` workspace version 与 `crates/app/tauri.conf.json` 同步到 0.1.2，
+  `Cargo.lock` 里 `efto-app` / `efto-core` / `efto-jsrt` 三处随之重写（`cargo metadata` 触发）；
+  提交 `d47b50c`，轻量 tag `v0.1.2` 打在该提交上（按约定未移动）。
+- 发版前测试（v0.1.1 教训：release 只 build 不 test）：`cargo test --workspace --no-fail-fast`
+  —— efto-app 157 passed / 1 failed、efto-core 263 passed、efto-jsrt 48 passed、doc-tests 全过。
+  唯一失败 `tile::tests::tile_then_undo_restores_geometry_or_skip`（tile.rs:1354）为**预存在问题**
+  （2026-11-30 早前已单独排查：辅助功能已授权时真移动窗口、撤销后位置不还原；与本次发版改动无关，
+  `git log` 证实未碰 tile/ax；CI runner 无辅助功能授权会 skip，不影响 gate）。
+- `release`（run `46434050298`）三个 job 全部 success，Release `efto v0.1.2` 创建成功
+  （`draft=false`、`prerelease=false`，2026-11-30T14:09:53Z），15 个资产：
+  绿色版 `efto-0.1.2-windows-x64-portable.zip` 26.24 MB、NSIS `efto_0.1.2_x64-setup.exe`
+  18.03 MB、`efto-0.1.2-macos-arm64.dmg` 24.76 MB，加 12 个插件 zip
+  （dev-tools 2.3.0、quickweb 1.1.0、timestamp-ts 3.0.0、ipmsg 0.3.0、其余 0.1.0；
+  插件版本本次未改）。`publish` 的 `tag_name` 取自 `tauri.conf.json`，与手打 tag 一致，
+  「版本单源 + tag 同名」第三次换版验证通过。
+- `ci`（run `46434038510`，同一提交 `d47b50c`）windows / macos 双端全部 success——
+  与 v0.1.1「Release 绿但 CI 红」不同，本次发版提交上 CI 同绿。
+- 本次带上的自 v0.1.1 之后的变更：系统状态工具（`c29c367`）、输入法 Shift 守卫（`8eafa8e`）、
+  ipmsg 粘贴图片/文件与离线复检（`f51b1a0`）、macOS sysstat 适配（`43d7505`）。
+- **没验证**：绿色版解压实跑、NSIS 安装与 SmartScreen、dmg 挂载与「右键打开」、Intel x64 包
+  （与 v0.1.0 / v0.1.1 相同的未验证项，本次未新增验证手段）。
