@@ -74,6 +74,7 @@ Built-in sources appear only when the input matches their rules, so they never h
 ## 5. Shift Preview
 
 - Hold `Shift` to preview the selected item; releasing does not close it, pressing `Shift` again does.
+- While typing with an IME (composing, or within 0.7s of the last keystroke) `Shift` only switches Chinese/English and does not open the preview; pause briefly and press again.
 - Supports text, images, video, web pages, PDF, local HTML, and file properties.
 - Web previews show Open / Close buttons; `Shift` also closes them.
 - Results that cannot be previewed (plugin actions, commands, web-search suggestions, copy items) show a short "cannot be previewed" hint instead of doing nothing.

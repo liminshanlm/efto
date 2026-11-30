@@ -95,6 +95,11 @@
   // 按下后先等一小会儿，确认没有别的键参与再弹预览。
   var previewTimer = null;
   var PREVIEW_HOLD_DELAY_MS = 180;
+  // 输入法活跃期：组合中，或距最近一次输入不超过 IME_GUARD_MS 时，Shift 只当输入法
+  // 切换用（微软拼音/五笔就是轻点 Shift 切中英文），既不弹预览也不关预览。
+  var imeComposing = false;
+  var imeLastInputAt = 0;
+  var IME_GUARD_MS = 700;
   // 搜索框命令执行中：Esc 优先取消命令而不是清空输入
   var commandRunning = false;
   var commandCancelled = false;
@@ -126,6 +131,14 @@
   }
 
   // ---------- Shift 预览 ----------
+  // 输入法活跃期：组合进行中，或刚打完字。此时 Shift 是输入法切换键，不能当预览开关。
+  function imeActive() {
+    return imeComposing || Date.now() - imeLastInputAt < IME_GUARD_MS;
+  }
+  function markImeInput() {
+    imeLastInputAt = Date.now();
+  }
+
   // 预览已经开着时，跟着选中项换内容；没开就不主动弹（弹由 Shift 按下负责）。
   function syncPreview() {
     if (!shiftHeld || previewSuppressed || !previewOpen) return;
@@ -1108,6 +1121,13 @@
       shiftHeld = true;
       clearTimeout(previewTimer);
       previewTimer = null;
+      // 输入法活跃期（组合中 / 刚打完字）：Shift 是输入法切换键，静默跳过本次按下。
+      // 不动预览窗口的既有状态，也不排按住计时器——本次按住期间到延迟也不弹。
+      // isComposing / keyCode 229 覆盖不走 composition 事件的输入法路径。
+      if (imeActive() || e.isComposing || e.keyCode === 229) {
+        previewSuppressed = true;
+        return;
+      }
       if (previewOpen) {
         previewOpen = false;
         // 本次按住继续按住时（比如接着按方向键）不要再自动打开
@@ -1128,6 +1148,7 @@
     }
     if (shiftHeld) {
       // Shift 和其他键一起输入：本次按住期间不弹预览，已经弹出的也收掉
+      // （输入法活跃期那次 Shift 已置 suppressed，这里保持静默，不重开）
       clearTimeout(previewTimer);
       previewTimer = null;
       previewSuppressed = true;
@@ -1223,10 +1244,24 @@
   });
 
   document.addEventListener('keyup', function (e) {
-    if (e.key === 'Shift') stopPreview();
+    // 组合过程中部分 keyup 的 key 会被改写成 "Process"，用 keyCode 兜住 Shift(16)，
+    // 否则输入法活跃期按下的 Shift 没被识别成松开，按住态会残留。
+    if (e.key === 'Shift' || e.keyCode === 16) stopPreview();
   });
 
-  q.addEventListener('input', function () {
+  // 输入法组合边界：组合进行中 Shift 一定是输入法切换键。
+  q.addEventListener('compositionstart', function () {
+    imeComposing = true;
+    markImeInput();
+  });
+  q.addEventListener('compositionend', function () {
+    imeComposing = false;
+    markImeInput();
+  });
+  // keydown 的 isComposing / keyCode 229 与 input 打点：覆盖不用 composition 事件的输入法路径。
+  q.addEventListener('input', function (e) {
+    // 组合过程中的 input 不算「上屏完成」，不打点（由 compositionend 负责）
+    if (!e.isComposing) markImeInput();
     closeFileMenu();
     clearTimeout(outputTimer);
     windowOpsActive = false;
@@ -1254,6 +1289,8 @@
       previewKey = null;
       previewOpen = false;
       previewSuppressed = false;
+      imeComposing = false;
+      imeLastInputAt = 0;
       focusInput();
       if (!q.value.trim()) search();
     });

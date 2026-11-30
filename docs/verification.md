@@ -1998,6 +1998,36 @@ node --check plugins/ipmsg/main.js / ui.js / service.js      OK
 
 已跑：`node --check frontend/app.js`。**没验证**：真实键盘手感（轻点弹出的延迟观感）。
 
+### 第四处根因：Shift 切输入法也弹预览（2026-11-30）
+
+用户反馈「搜索框里打着字，按 Shift 切输入法就跳预览」。根因不在预览逻辑，而在触发条件：
+微软拼音/五笔切中英文就是一次**轻点 Shift**，正好命中上一条修出来的「轻点也算开关」，
+前端没有任何输入法状态可判，于是必然弹窗。
+
+修复（只动 `frontend/app.js`，宿主零改动）：新增输入活跃期 `imeActive()`——组合进行中
+（`compositionstart` 到 `compositionend`，或 keydown 的 `isComposing` / `keyCode 229`），
+或距最近一次 `input` / `compositionend` 不足 `IME_GUARD_MS`（700ms）。活跃期内按 Shift
+只置 `previewSuppressed` 并返回，不排按住计时器、不调任何 `preview_*` 命令，也不动已开的预览窗；
+Shift 的 keyup 增加 `keyCode === 16` 兜底（组合中 keyup 的 `key` 会被写成 `Process`），
+`main:show` 一并复位输入活跃期状态。
+
+验证环境与判据：`cargo build -p efto-app` 重编（前端资源编进二进制，不重编跑的是旧页面，
+`fetch('app.js')` 查 `IME_GUARD_MS` 可自证），`WEBVIEW2_USER_DATA_FOLDER` 指向干净目录启动，
+CDP 派发 `Input.imeSetComposition` / `Input.insertText` / `Input.dispatchKeyEvent`；
+「是否弹出」取 `efto cli ps --json` 里的 `efto 预览` 窗口，而不是页面 `visibilityState`
+（预热建窗后它恒为 visible，用它会得到假失败）。
+
+- 9 项 CDP 用例全过：组合中轻点不弹、上屏后 250ms 内轻点不弹、静默 1.5s 后轻点弹出、
+  再轻点关闭、预览开着时继续打字不关、活跃期内轻点不关已开预览、活跃期内按住 400ms 不弹、
+  静默后按住 400ms 弹出、组合上屏并删回原文后静默 1.6s 恢复弹出。
+- 状态机桩 8 项全过（含组合结束后 300ms、连续活跃期按 Shift 等边界）。
+- `node --check frontend/app.js`、`node scripts/check-frontend.js`、`node scripts/check-i18n.js`（513 keys）通过。
+
+**没验证**：真人手感的切换延迟、macOS WKWebView 的 composition 与 keyup 行为、搜狗/QQ 拼音等第三方输入法。
+踩坑两条：本机 `%LOCALAPPDATA%\app.efto.launcher\EBWebView` 被残留进程占用时启动会报
+`0x800700AA 请求的资源在使用中`，需换 `WEBVIEW2_USER_DATA_FOLDER`；`__TAURI_INTERNALS__.invoke`
+虽可覆盖但页面里的预览页探针不可靠，别拿 mutation 计数当证据。
+
 
 ## 内置插件随包分发（2026-11-22，Apple Silicon / macOS 14.6.1）
 
