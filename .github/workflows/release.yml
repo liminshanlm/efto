@@ -53,14 +53,36 @@ jobs:
           $cfg = Get-Content crates/app/tauri.conf.json -Raw | ConvertFrom-Json
           "v=$($cfg.version)" >> $env:GITHUB_OUTPUT
 
-      # tauri build 只认 crates/app 的默认 bin（efto），控制台通道 efto-cli 要单独编。
-      # 顺序不能反：先 cargo build 出 efto-cli.exe，再让 tauri build 通过
-      # crates/app/tauri.windows.conf.json 的 bundle.resources 把它收进 NSIS 安装目录。
-      # （用平台专属配置文件而不是 --config，是因为前者是 tauri 文档写明的合并方式；
-      #   也刻意不写进 tauri.conf.json，macOS job 不打 CLI，写进去会让它找不到文件而失败。）
+      # 控制台通道 efto-cli 要单独编：tauri build 只认 default-run 的 efto。
+      # 顺序不能反，也不能把 CLI 写进入库的 tauri.windows.conf.json：
+      # tauri-build 会在**编译期**校验 bundle.resources 是否存在，而编译 efto-cli 本身
+      # 就要跑 efto-app 的 build script —— 文件常驻会变成"要编 CLI 得先有 CLI"的死锁
+      # （v0.1.3 首次发版实际报 resource path does not exist）。所以先编 CLI，再临时写配置。
       - name: Build efto-cli (console channel)
         shell: pwsh
         run: cargo build --release -p efto-app --bin efto-cli
+
+      # efto.exe 不接受命令行，脚本能力全在 efto-cli.exe 上，安装包必须成对提供。
+      # 用平台专属配置文件让 tauri 把 CLI 收进安装目录；只在 CI 临时生成，不入库。
+      - name: Add efto-cli to NSIS resources
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cli = 'target/release/efto-cli.exe'
+          if (-not (Test-Path -LiteralPath $cli)) { throw "efto-cli.exe not found: $cli" }
+          $conf = @{
+            bundle = @{
+              resources = @{
+                '../../plugins'                = 'plugins'
+                '../../LICENSE'                = 'LICENSE'
+                '../../THIRD_PARTY_LICENSES.md' = 'THIRD_PARTY_LICENSES.md'
+                '../../licenses'               = 'licenses'
+                '../../target/release/efto-cli.exe' = 'efto-cli.exe'
+              }
+            }
+          } | ConvertTo-Json -Depth 6
+          Set-Content -LiteralPath 'crates/app/tauri.windows.conf.json' -Value $conf -Encoding utf8
+          Write-Host "tauri.windows.conf.json written"
 
       - name: Build exe + NSIS installer
         shell: pwsh
