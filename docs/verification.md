@@ -2575,3 +2575,29 @@ Apache-2.0 的 NOTICE 聚合义务未被触发。
   ipmsg 粘贴图片/文件与离线复检（`f51b1a0`）、macOS sysstat 适配（`43d7505`）。
 - **没验证**：绿色版解压实跑、NSIS 安装与 SmartScreen、dmg 挂载与「右键打开」、Intel x64 包
   （与 v0.1.0 / v0.1.1 相同的未验证项，本次未新增验证手段）。
+
+## 设置页「开机启动」开关（2026-11-30）
+
+Windows 落地：HKCU\Software\Microsoft\Windows\CurrentVersion\Run 下名为 `efto` 的值，
+内容是带引号的当前 exe 路径。注册表是唯一事实来源，不进 `settings.json`，拨动即生效。
+
+**已跑过并看到输出**
+
+- `cargo test --workspace`：127 + 279 + 48 全部通过；新增 `autostart` 4 项（命令带引号、
+  平台可用性、未知值名按未开启处理、独立值名的写入/读取/删除/幂等删除往返）。
+- `cargo test -p efto-app platform_info`：断言 `features.autostart == cfg!(windows)`。
+- `node --check frontend/settings.js`、`node scripts/check-frontend.js`、
+  `node scripts/check-i18n.js`（519 keys × 2）。
+- GUI 实测（Windows 10，debug 构建，真实鼠标点击）：设置 → 常规 → 启动器出现「开机启动」，
+  勾选后注册表出现 `efto = "E:\workspace\efto\target\debug\efto.exe"`，取消后该值消失；
+  `Run` 下其它 13 个值与验证前一致；开关颜色与注册表状态同步。
+
+**没验证 / 待查**
+
+- 写入失败时的开关回滚与 toast：没构造出可控失败场景。
+- 启动路径校准：把值改成 `"D:\old\efto.exe"` 后重启，值未被改写，日志为
+  `开机启动校准失败: 写 Run 值失败: 拒绝访问。 (os error 5)`。已排除 ACL（诊断判定
+  `NOT_THIS_CLASS`）、父进程令牌继承（改用 explorer 启动同样失败）、键只读（pwsh 与 .NET
+  写同一值均成功）、模块逻辑（单测通过）。下一步查 efto 进程完整性级别与 `RegOpenKeyExW`
+  返回码。
+- 真实重启系统后是否被拉起；任务管理器「启动」页的显示与禁用态。

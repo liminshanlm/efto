@@ -125,7 +125,11 @@ Settings has eight pages:
 
 - **General**
   - Appearance: theme (system / dark / light).
-  - Launcher: global hotkey, Universal Actions hotkey and toggle, max results, hide on blur, always on top.
+  - Launcher: global hotkey, Universal Actions hotkey and toggle, max results, hide on blur, always on top, launch at login (Windows only).
+    Launch at login writes an `efto` value under `HKCU\...\CurrentVersion\Run`; no admin rights and no scheduled task are involved.
+    The switch applies immediately, no "Save" needed. If the program moves (different folder, a rebuilt debug binary), the next start
+    rewrites the value to the current `efto.exe`; a disabled entry is never turned on by that. Disabling efto on Task Manager's Startup
+    tab is a separate mechanism, so Settings still shows it as enabled.
   - Favorite tools: toggle screenshot, clipboard, lock screen, tile windows, shortcut guide, snippets, file buffer, color picker, sticky note and system status; the "Panel order" list below reorders them by dragging the handle on the left (order = panel layout and `Alt+1..9` mapping).
   - Index: entry sources, auto refresh, registry index, install-folder scan, custom folders.
   - Browser bookmarks: whether to search them.

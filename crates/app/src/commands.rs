@@ -474,6 +474,41 @@ fn current_exe() -> Result<String, String> {
         .map_err(|e| format!("取 exe 路径失败: {e}"))
 }
 
+/// 设置页「开机启动」开关的初始状态。事实来源是注册表本身，不问 `settings.json`。
+///
+/// 读注册表失败（极少见）时 `error` 带上原因，前端据此在说明行里提示，不倒推成"已开启"。
+#[tauri::command]
+pub fn autostart_status() -> serde_json::Value {
+    let exe = current_exe().ok();
+    let want = exe.as_deref().map(|e| {
+        efto_core::autostart::command_line(std::path::Path::new(e))
+    });
+    let st = efto_core::autostart::state();
+    json!({
+        "available": efto_core::autostart::available(),
+        "enabled": st.enabled,
+        // 值存在但指向别的 exe：设置页提示"下次启动会被校准"
+        "stale": st.enabled && want.is_some() && st.command.as_deref() != want.as_deref(),
+        "command": st.command,
+    })
+}
+
+/// 打开/关闭开机启动。`enabled=false` 只删 efto 自己写的 Run 值。
+#[tauri::command]
+pub fn set_autostart(enabled: bool) -> Result<serde_json::Value, String> {
+    if !efto_core::autostart::available() {
+        return Err("当前平台不支持开机启动".into());
+    }
+    if enabled {
+        let exe = current_exe()?;
+        let line = efto_core::autostart::command_line(std::path::Path::new(&exe));
+        efto_core::autostart::set_command(&line).map_err(|e| e.to_string())?;
+    } else {
+        efto_core::autostart::clear().map_err(|e| e.to_string())?;
+    }
+    Ok(autostart_status())
+}
+
 /// 把插件的扩展名注册到系统「打开方式」（HKCU，免管理员，不改默认程序）。
 #[tauri::command]
 pub fn register_file_assoc(
@@ -2379,6 +2414,8 @@ pub fn platform_info() -> serde_json::Value {
             // 「打开方式」注册走 HKCU\Software\Classes，macOS 需要另做 Info.plist /
             // LSSetDefaultRoleHandlerForContentType，当前 assoc::register 在非 Windows 明确报错
             "file_assoc": cfg!(windows),
+            // 开机启动写 HKCU\...\Run，macOS 要另做 LaunchAgent，见 docs/macos-parity-todo.md
+            "autostart": efto_core::autostart::available(),
         }
     })
 }
@@ -2855,6 +2892,11 @@ mod tests {
         // 「打开方式」注册只有 Windows 的注册表实现，其它平台不得在前端放出入口
         assert_eq!(
             v["features"]["file_assoc"].as_bool().unwrap(),
+            cfg!(windows)
+        );
+        // 开机启动同理：只有 Windows 有 HKCU Run 实现
+        assert_eq!(
+            v["features"]["autostart"].as_bool().unwrap(),
             cfg!(windows)
         );
     }

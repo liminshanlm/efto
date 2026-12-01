@@ -97,6 +97,22 @@ macOS 支持的总设计见 `docs/macos-support-plan.md`，这里只记施工约
 `platform_info` 的 `features.file_assoc` 因此只有 Windows 为 `true`，设置页据此不渲染
 「注册到「打开方式」」按钮（插件卡片的「可打开 .md」等说明仍照常展示）。
 
+### 开机启动（`core/src/autostart.rs`）
+
+设置 → 常规 → 启动器的「开机启动」开关，落在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
+下一个名为 `efto` 的值，内容是带引号的当前 `efto.exe` 完整路径（`command_line()`）。和「打开方式」同一套边界：
+只写 `HKCU`、免管理员、取消时只删自己写的值。
+
+**只有一份事实**：状态直接读注册表，不存进 `settings.json`（`Settings` 里没有这个字段），所以不存在
+"配置说开着、注册表其实没有"的漂移。设置页 `autostart_status` 读、`set_autostart` 写，拨动即生效、
+不参与页面下方的「保存」；写入失败时前端把开关拨回原状态并 toast 报错，不静默成功。
+
+`lib.rs` 的 setup 阶段调一次 `autostart::sync(当前 exe)`：值已存在且指向别的路径时改写为当前路径（换目录、
+重建 debug 版之后不至于开机指向旧文件），值不存在时**不做任何事**——跑过 debug 版不应该替用户打开它。
+
+非 Windows 平台 `available()` 为假：`platform_info.features.autostart` 只有 Windows 是 `true`，
+设置页据此整行不渲染；命令层也会明确报错。macOS 需要 LaunchAgent plist，另见 `docs/macos-parity-todo.md`。
+
 ### 两个可执行文件：`efto.exe` 与 `efto-cli.exe`
 
 `crates/app` 产出两个 bin，区别只在与控制台的绑定方式：

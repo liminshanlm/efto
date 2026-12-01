@@ -12,6 +12,7 @@
 //! 该 crate 不依赖 tauri / v8，可以被 CLI 或测试直接驱动。
 
 pub mod apps;
+pub mod autostart;
 pub mod bookmarks;
 pub mod clipboard;
 pub mod config;

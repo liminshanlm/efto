@@ -141,6 +141,12 @@
       var ua = $('uaEnabled');
       if (ua && ua.closest('.row')) ua.closest('.row').hidden = true;
     }
+    // 开机启动只有 Windows 有实现（HKCU Run）；其它平台整行不渲染，避免点了必然失败
+    var autoRow = $('autostartRow');
+    if (autoRow) {
+      autoRow.hidden = !(platformCaps.features && platformCaps.features.autostart);
+      if (!autoRow.hidden) loadAutostart();
+    }
     var shells = platformCaps.shells || [];
     var sel = $('commandShell');
     if (sel) {
@@ -295,6 +301,66 @@
 
   function dirKey(p) {
     return String(p || '').replace(/[\\/]+$/, '').toLowerCase();
+  }
+
+  // ---------- 开机启动 ----------
+  // 事实来源是注册表（HKCU Run），不经过 settings.json：这里不读 s.*，也不参与
+  // 「保存」按钮。拨动即写/删，失败把开关拨回去再 toast，不静默成功。
+  var autostartBusy = false;
+
+  function paintAutostart(st) {
+    var box = $('autostart');
+    var desc = $('autostartDesc');
+    if (!box) return;
+    box.checked = !!(st && st.enabled);
+    if (desc) {
+      desc.className = 'desc';
+      // 值指向别的 exe：如实说明，下次启动会自动校准，不用用户手动重拨
+      if (st && st.stale) {
+        desc.textContent = T('settings.autostart.stale', '已开启但指向旧位置，下次启动会自动校正为当前程序');
+      } else {
+        desc.textContent = T('settings.autostart.desc', '登录 Windows 后自动运行 efto，热键开机即可用；切换立即生效');
+      }
+    }
+  }
+
+  function loadAutostart() {
+    invoke('autostart_status')
+      .then(paintAutostart)
+      .catch(function (e) {
+        // 读不到注册表时停在"未勾选"，并把原因写在说明行，不给假状态
+        var box = $('autostart');
+        if (box) box.checked = false;
+        var desc = $('autostartDesc');
+        if (desc) {
+          desc.className = 'desc error';
+          desc.textContent = T('settings.autostart.readFailed', '读取开机启动状态失败：') + e;
+        }
+      });
+  }
+
+  function toggleAutostart() {
+    var box = $('autostart');
+    if (!box || autostartBusy) return;
+    var want = box.checked;
+    autostartBusy = true;
+    box.disabled = true;
+    invoke('set_autostart', { enabled: want })
+      .then(paintAutostart)
+      .catch(function (e) {
+        // 失败回滚到拨动前的状态
+        box.checked = !want;
+        toast(
+          (want
+            ? T('settings.autostart.enableFailed', '开启开机启动失败：')
+            : T('settings.autostart.disableFailed', '关闭开机启动失败：')) + e,
+          true
+        );
+      })
+      .then(function () {
+        autostartBusy = false;
+        box.disabled = false;
+      });
   }
 
   // ---------- 常用工具：面板顺序（拖动排序） ----------
@@ -1449,6 +1515,9 @@
       .then(function () { toast(on ? T('settings.bookmarks.on', '已开启收藏夹检索') : T('settings.bookmarks.off', '已关闭收藏夹检索')); })
       .catch(function (e) { toast(T('settings.common.saveFailed', '保存失败：') + e, true); });
   });
+
+  // 开机启动同样即时生效：注册表本身就是事实来源，不走「保存」
+  $('autostart').addEventListener('change', toggleAutostart);
 
   // 语言切换：后端会重建托盘/窗口标题并广播给其它窗口；本窗口直接重载，重新加载词典
   $('languageSelect').addEventListener('change', function () {

@@ -175,6 +175,16 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             let data: Shared = Arc::new(AppData::new(host));
             app.manage(data.clone());
 
+            // 开机启动已开启时把 Run 值校准到当前 exe：换目录/重建 debug 版之后
+            // 开机还是指向旧路径，这里修掉。未开启时不做任何事（不替用户打开）。
+            if let Ok(exe) = std::env::current_exe() {
+                match efto_core::autostart::sync(&exe) {
+                    Ok(true) => tracing::info!("开机启动已校准为当前路径: {}", exe.display()),
+                    Ok(false) => {}
+                    Err(e) => tracing::warn!("开机启动校准失败: {e}"),
+                }
+            }
+
             // 必须在 manage 之后建窗口：tauri 的内建 setup 会在用户 setup **之前**
             // 创建 tauri.conf.json 里的窗口（tauri/src/app.rs 的 `fn setup`），
             // 而 `AppData::new` 要载入/重建索引（几百毫秒）。页面脚本一加载就发
@@ -310,6 +320,8 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::open_url,
             commands::get_settings,
             commands::set_settings,
+            commands::autostart_status,
+            commands::set_autostart,
             commands::theme_mode,
             commands::ui_language,
             commands::runtime_status,

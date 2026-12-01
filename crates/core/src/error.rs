@@ -23,6 +23,9 @@ pub enum CoreError {
 
     #[error("文件关联失败: {0}")]
     Assoc(String),
+
+    #[error("开机启动失败: {0}")]
+    Autostart(String),
 }
 
 pub type Result<T> = std::result::Result<T, CoreError>;
