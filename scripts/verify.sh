@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end verification without a GUI, driving `efto cli` on macOS/Linux.
+# End-to-end verification without a GUI, driving `efto-cli` on macOS/Linux.
 #
 # 对应 Windows 侧的 scripts/verify.ps1：两侧检查清单以 docs/verification.md 为
 # 唯一事实源，改一侧必须对齐另一侧（含 expectFail 语义）。标注 [win] 的检查在
@@ -10,7 +10,7 @@
 set -uo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
-exe="${CARGO_TARGET_DIR:-$root/target}/debug/efto"
+exe="${CARGO_TARGET_DIR:-$root/target}/debug/efto-cli"
 work="$root/target/verify-tmp"
 mkdir -p "$work"
 fail=0
@@ -78,10 +78,10 @@ else
   Say 'node missing: frontend/i18n/time-probe guards SKIPPED (not counted as pass)'
 fi
 
-Check 'index built' 0 cli index
+Check 'index built' 0 index
 Step 'plugins discovered'
 f="$work/plugins.txt"
-code=$(Run "$f" cli plugins)
+code=$(Run "$f" plugins)
 plugins_out=$(cat "$f")
 echo "$plugins_out"
 if [ "$code" = "0" ] && echo "$plugins_out" | grep -q 'translate'; then
@@ -95,7 +95,7 @@ fi
 # 用插件触发词做靶子。
 Step 'search by pinyin initials (fy) should find 翻译'
 f="$work/search-pinyin.txt"
-code=$(Run "$f" cli search fy --json)
+code=$(Run "$f" search fy --json)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -q 'translate'; then
   echo '  OK'
@@ -105,7 +105,7 @@ fi
 
 Step 'search by CJK trigger word (翻译)'
 f="$work/search-cjk.txt"
-code=$(Run "$f" cli search 翻译 --json)
+code=$(Run "$f" search 翻译 --json)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -q 'translate'; then
   echo '  OK'
@@ -118,7 +118,7 @@ fi
 while IFS='|' read -r q expect hijack; do
   Step "query \"$q\""
   f="$work/calc.txt"
-  code=$(Run "$f" cli search "$q")
+  code=$(Run "$f" search "$q")
   text=$(cat "$f")
   if [ "$hijack" = "1" ]; then
     if echo "$text" | grep -qi 'calc'; then
@@ -141,13 +141,13 @@ chrome||1
 1700000000||1
 CASES
 
-Check 'plugin-run: plain JS plugin' 0 cli plugin-run verify-smoke greet hello-efto
+Check 'plugin-run: plain JS plugin' 0 plugin-run verify-smoke greet hello-efto
 
 # timestamp-ts 双向转换：带偏移的字面量必须给出固定 epoch 对（与机器时区无关），
 # 喂回 epoch 必须落回同一历日。（与 verify.ps1 同一契约）
 Step 'plugin-run: timestamp-ts time -> stamp'
 f="$work/ts-forward.txt"
-code=$(Run "$f" cli plugin-run timestamp-ts ts 2026-11-17T14:30:00+08:00)
+code=$(Run "$f" plugin-run timestamp-ts ts 2026-11-17T14:30:00+08:00)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -q '1794897000' && echo "$text" | grep -q '1794897000000'; then
   echo '  OK (SWC strip + nested require + sec/ms rows)'
@@ -158,7 +158,7 @@ fi
 
 Step 'plugin-run: timestamp-ts stamp -> time'
 f="$work/ts-reverse.txt"
-code=$(Run "$f" cli plugin-run timestamp-ts ts 1794897000)
+code=$(Run "$f" plugin-run timestamp-ts ts 1794897000)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -qE '2026-11-1[67]' && echo "$text" | grep -q 'ISO 8601'; then
   echo '  OK (local time + ISO rows)'
@@ -168,12 +168,12 @@ else
 fi
 
 # [win] hosts 插件读原生 hosts 能力（写入要 UAC 提权）——mac 上是 v1.5，SKIP
-Check 'plugin-run: hosts plugin reads native capability' 0 cli plugin-run hosts hosts hosts
+Check 'plugin-run: hosts plugin reads native capability' 0 plugin-run hosts hosts hosts
 
 # translate：空载荷给出内联提示（证明插件加载 + efto.output 通路），不碰网络
 Step 'plugin-run: translate with empty payload'
 f="$work/translate-empty.txt"
-code=$(Run "$f" cli plugin-run translate fy)
+code=$(Run "$f" plugin-run translate fy)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -qi 'hello world'; then
   echo '  OK (inline hint via efto.output)'
@@ -182,7 +182,7 @@ else
   echo "$text"
 fi
 
-Check 'plugin-run: unknown plugin must fail loudly' 1 cli plugin-run nope x y
+Check 'plugin-run: unknown plugin must fail loudly' 1 plugin-run nope x y
 
 Say 'spotlight inline source (real mdfind + Spotlight index)'
 # 检索已限定在 ~/Desktop、~/Documents、~/Downloads（见 search/spotlight.rs 模块文档），
@@ -203,7 +203,7 @@ mkdir -p "$probe_dir" 2>/dev/null && printf 'x' > "$probe_dir/$probe_name.txt" 2
 }
 if [ "$spotlight_ok" = "1" ]; then
   f="$work/mdfind.txt"
-  code=$(Run "$f" cli search "$probe_name" --kind file)
+  code=$(Run "$f" search "$probe_name" --kind file)
   text=$(cat "$f")
   if echo "$text" | grep -q '(spotlight)' && echo "$text" | grep -q "$probe_name"; then
     if echo "$text" | grep -qE '/\.Trash/|/node_modules/|/\.git/'; then
@@ -227,7 +227,7 @@ outside_name="efto-outside-probe-$$"
 if mkdir -p "$outside_dir" 2>/dev/null && printf 'x' > "$outside_dir/$outside_name.txt" 2>/dev/null; then
   sleep 2
   f="$work/mdfind-outside.txt"
-  Run "$f" cli search "$outside_name" --kind file >/dev/null
+  Run "$f" search "$outside_name" --kind file >/dev/null
   # 只看路径本身："无匹配: <查询词>" 这类提示也会包含探针名，不能拿名字当判据
   if grep -qF "$outside_dir" "$f"; then
     fail=$((fail + 1)); echo '  FAIL: file outside the scoped dirs was returned (scope leaked to full disk)'
@@ -241,7 +241,7 @@ fi
 
 Step 'macOS system settings source (x-apple.systempreferences:)'
 f="$work/syssettings.txt"
-code=$(Run "$f" cli search x-apple.systempreferences: --json)
+code=$(Run "$f" search x-apple.systempreferences: --json)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -q '"source": "settings"'; then
   echo '  OK'
@@ -250,7 +250,7 @@ else
 fi
 # 反例（硬性约定 2）：普通输入不许被劫持成设置页
 f="$work/syssettings-neg.txt"
-code=$(Run "$f" cli search 显示 --json)
+code=$(Run "$f" search 显示 --json)
 text=$(cat "$f")
 if echo "$text" | grep -q '"source": "settings"'; then
   fail=$((fail + 1)); echo '  FAIL: normal input hijacked by settings source'
@@ -259,7 +259,7 @@ else
 fi
 
 Say 'run-command: dry-run resolves a shell'
-out=$(Check 'run-command: dry-run' 0 cli run-command 'echo efto-verify' --dry-run)
+out=$(Check 'run-command: dry-run' 0 run-command 'echo efto-verify' --dry-run)
 if echo "$out" | grep -qE 'powershell|pwsh|cmd|bash|wsl|zsh|fish'; then
   echo '  OK (resolves a shell)'
 else
@@ -267,7 +267,7 @@ else
 fi
 
 Say 'run-command: echo round-trip'
-out=$(Check 'run-command: echo' 0 cli run-command 'echo efto-verify')
+out=$(Check 'run-command: echo' 0 run-command 'echo efto-verify')
 if echo "$out" | grep -q 'efto-verify'; then
   echo '  OK (stdout has the echo marker)'
 else
@@ -276,7 +276,7 @@ fi
 
 Say 'capabilities --json'
 f="$work/caps.txt"
-code=$(Run "$f" cli capabilities --json)
+code=$(Run "$f" capabilities --json)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -q '"not_found": 3' && echo "$text" | grep -q '"--dry-run"'; then
   echo '  OK (subcommands, exit codes and dry-run surface advertised)'
@@ -289,7 +289,7 @@ Say 'files --dry-run'
 probe="$work/probe.txt"
 echo probe >"$probe"
 f="$work/files.txt"
-code=$(Run "$f" cli files "$probe" --dry-run --json)
+code=$(Run "$f" files "$probe" --dry-run --json)
 text=$(cat "$f")
 if [ "$code" = "0" ] && echo "$text" | grep -q '"dry_run":true'; then
   echo '  OK (reported without opening)'
@@ -298,15 +298,15 @@ else
   echo "$text"
 fi
 
-Check 'focus: unknown pid is not-found' 1 cli focus --pid 999999 --dry-run
+Check 'focus: unknown pid is not-found' 1 focus --pid 999999 --dry-run
 
 Say 'launch + cleanup (mac: resolve + open TextEdit, then quit it)'
 # 解析检查（不启动）：--dry-run 必须报出目标而不是报错
-Check 'launch: dry-run resolves TextEdit' 0 cli launch textedit --dry-run
+Check 'launch: dry-run resolves TextEdit' 0 launch textedit --dry-run
 # 真启动一次再退出：mac 上 .app 走 `open`，pid 日志是 open 的 pid（立即退出），
 # 清理只能靠 osascript quit——与 verify.ps1 的"杀掉那一个 pid"同义。
 f="$work/launch.txt"
-code=$(Run "$f" cli launch textedit)
+code=$(Run "$f" launch textedit)
 text=$(cat "$f")
 echo "$text"
 if [ "$code" = "0" ]; then

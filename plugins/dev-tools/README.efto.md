@@ -69,6 +69,6 @@ crontab */5 * * * *
 
 ## 验证记录
 
-- `efto.exe cli plugins`：清单解析通过，109 条命令全部识别。
-- `efto.exe cli plugin-run dev-tools <触发词> <内容>`：路由解析正确（含多功能工具的 `-feature` 后缀触发词）。
+- `efto-cli plugins`：清单解析通过，109 条命令全部识别。
+- `efto-cli plugin-run dev-tools <触发词> <内容>`：路由解析正确（含多功能工具的 `-feature` 后缀触发词）。
 - 69 条工具/功能路由在无头浏览器里逐条挂载验证通过。

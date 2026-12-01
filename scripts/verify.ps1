@@ -1,4 +1,4 @@
-# End-to-end verification without a GUI, driving `efto cli`.
+# End-to-end verification without a GUI, driving `efto-cli`.
 #
 # ASCII-ONLY by convention: Windows PowerShell 5.1 decodes .ps1 as ANSI (GBK on
 # zh-CN), so non-ASCII literals silently corrupt string terminators and later
@@ -31,7 +31,7 @@ foreach ($ps in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.ps1' -File) 
 
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $env:EFTO_PLUGIN_DIRS) { $env:EFTO_PLUGIN_DIRS = (Join-Path $root 'plugins') }
-$exe = Join-Path $env:CARGO_TARGET_DIR 'debug\efto.exe'
+$exe = Join-Path $env:CARGO_TARGET_DIR 'debug\efto-cli.exe'
 $work = Join-Path $root 'target\verify-tmp'
 New-Item -ItemType Directory -Force -Path $work | Out-Null
 $fail = 0
@@ -118,8 +118,8 @@ node (Join-Path $root 'scripts\check-time-probe.js')
 if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: time probe reported a problem' -ForegroundColor Red }
 else { Write-Host '  OK' -ForegroundColor Green }
 
-Check 'index built' @('cli', 'index')
-$pluginsOut = Check 'plugins discovered' @('cli', 'plugins')
+Check 'index built' @('index')
+$pluginsOut = Check 'plugins discovered' @('plugins')
 if ($pluginsOut -notmatch 'translate') {
   $fail++
   Write-Host '  FAIL: translate plugin not discovered' -ForegroundColor Red
@@ -127,7 +127,7 @@ if ($pluginsOut -notmatch 'translate') {
 
 Write-Host '--- search by pinyin initials (jsb) should find Notepad'
 $f = Join-Path $work 'search-pinyin.txt'
-$code = Run @('cli', 'search', $jsb, '--json') $f
+$code = Run @('search', $jsb, '--json') $f
 $text = ReadOut $f
 if ($code -eq 0 -and $text -match 'otepad') {
   Write-Host '  OK' -ForegroundColor Green
@@ -136,7 +136,7 @@ if ($code -eq 0 -and $text -match 'otepad') {
   Write-Host "  FAIL (exit $code, matched=$($text -match 'otepad'))" -ForegroundColor Red
 }
 
-Check 'search by Chinese app name' @('cli', 'search', ('"' + $notepad + '"'))
+Check 'search by Chinese app name' @('search', ('"' + $notepad + '"'))
 
 # Built-in calculator: expressions must produce a result row, and ordinary
 # app names must NOT be hijacked by it.
@@ -149,7 +149,7 @@ foreach ($case in @(
     @{ q = '1700000000'; expect = ''; hijack = $true }
 )) {
   $f = Join-Path $work 'calc.txt'
-  $code = Run @('cli', 'search', ('"' + $case.q + '"')) $f
+  $code = Run @('search', ('"' + $case.q + '"')) $f
   $text = ReadOut $f
   Write-Host "--- query ""$($case.q)"""
   if ($case.hijack) {
@@ -168,14 +168,14 @@ foreach ($case in @(
   }
 }
 
-Check 'plugin-run: plain JS plugin' @('cli', 'plugin-run', 'verify-smoke', 'greet', 'hello-efto')
+Check 'plugin-run: plain JS plugin' @('plugin-run', 'verify-smoke', 'greet', 'hello-efto')
 
 # timestamp-ts is a bidirectional converter now. A literal that carries its own offset
 # must produce a fixed epoch pair (timezone-independent), and feeding that epoch back
 # must land on the same calendar day again.
 Write-Host '--- plugin-run: timestamp-ts time -> stamp' -ForegroundColor Cyan
 $f = Join-Path $work 'ts-forward.txt'
-$code = Run @('cli', 'plugin-run', 'timestamp-ts', 'ts', '2026-11-17T14:30:00+08:00') $f
+$code = Run @('plugin-run', 'timestamp-ts', 'ts', '2026-11-17T14:30:00+08:00') $f
 $text = ReadOut $f
 if ($code -eq 0 -and $text -match '"1794897000"' -and $text -match '"1794897000000"') {
   Write-Host '  OK (SWC strip + nested require + sec/ms rows)' -ForegroundColor Green
@@ -187,7 +187,7 @@ if ($code -eq 0 -and $text -match '"1794897000"' -and $text -match '"17948970000
 
 Write-Host '--- plugin-run: timestamp-ts stamp -> time' -ForegroundColor Cyan
 $f = Join-Path $work 'ts-reverse.txt'
-$code = Run @('cli', 'plugin-run', 'timestamp-ts', 'ts', '1794897000') $f
+$code = Run @('plugin-run', 'timestamp-ts', 'ts', '1794897000') $f
 $text = ReadOut $f
 if ($code -eq 0 -and $text -match '2026-11-1[67]' -and $text -match 'ISO 8601') {
   Write-Host '  OK (local time + ISO rows)' -ForegroundColor Green
@@ -196,12 +196,12 @@ if ($code -eq 0 -and $text -match '2026-11-1[67]' -and $text -match 'ISO 8601') 
   Write-Host '  FAIL: expected a 2026-11-1x local time and an ISO 8601 row' -ForegroundColor Red
   Write-Host (([string]$text).Trim())
 }
-Check 'plugin-run: hosts plugin reads native capability' @('cli', 'plugin-run', 'hosts', 'hosts', 'hosts')
+Check 'plugin-run: hosts plugin reads native capability' @('plugin-run', 'hosts', 'hosts', 'hosts')
 # translate: empty payload must give an inline hint (proves plugin loads + efto.output
 # works) without touching the network -- real translation needs a model in settings.
 Write-Host '--- plugin-run: translate with empty payload' -ForegroundColor Cyan
 $f = Join-Path $work 'translate-empty.txt'
-$code = Run @('cli', 'plugin-run', 'translate', 'fy') $f
+$code = Run @('plugin-run', 'translate', 'fy') $f
 $text = ReadOut $f
 if ($code -eq 0 -and $text -match 'hello world') {
   Write-Host '  OK (inline hint via efto.output)' -ForegroundColor Green
@@ -210,7 +210,7 @@ if ($code -eq 0 -and $text -match 'hello world') {
   Write-Host '  FAIL: expected the inline "input text" hint' -ForegroundColor Red
   Write-Host (([string]$text).Trim())
 }
-Check 'plugin-run: unknown plugin must fail loudly' @('cli', 'plugin-run', 'nope', 'x', 'y') $true
+Check 'plugin-run: unknown plugin must fail loudly' @('plugin-run', 'nope', 'x', 'y') $true
 
 # everything: pure JS logic (CSV parsing, noise filter, es arg building) runs
 # against a captured real es sample, and checks every capability name the plugin calls
@@ -221,7 +221,7 @@ Check 'plugin-run: unknown plugin must fail loudly' @('cli', 'plugin-run', 'nope
 # SKIP (with the reason), never a pass.
 Write-Host '==> everything inline source (real es.exe + Everything index)'
 $f = Join-Path $work 'es.txt'
-$code = Run @('cli', 'search', '"ext:exe"', '--kind', 'file') $f
+$code = Run @('search', '"ext:exe"', '--kind', 'file') $f
 $text = ReadOut $f
 if ($text -match '\(everything\)') {
   if ($text -match 'RECYCLE') {
@@ -240,12 +240,12 @@ if ($text -match '\(everything\)') {
 # run-command: the search-box command source must have an equivalent scriptable
 # entry so agents can exercise it without the GUI.
 Write-Host '==> run-command: dry-run resolves a shell'
-$out = Check 'run-command: dry-run' @('cli', 'run-command', 'echo efto-verify', '--dry-run')
+$out = Check 'run-command: dry-run' @('run-command', 'echo efto-verify', '--dry-run')
 if ($out -notmatch 'powershell|pwsh|cmd|bash|wsl|zsh|fish') {
   $fail++; Write-Host '  FAIL: dry-run output does not look like a shell command' -ForegroundColor Red
 }
 Write-Host '==> run-command: echo round-trip'
-$out = Check 'run-command: echo' @('cli', 'run-command', 'echo efto-verify')
+$out = Check 'run-command: echo' @('run-command', 'echo efto-verify')
 if ($out -notmatch 'efto-verify') {
   $fail++; Write-Host '  FAIL: stdout missing the echo marker' -ForegroundColor Red
 }
@@ -254,7 +254,7 @@ if ($out -notmatch 'efto-verify') {
 # advertised exit codes or the dry-run surface drift, agents break silently.
 Write-Host '==> capabilities --json'
 $f = Join-Path $work 'caps.txt'
-$code = Run @('cli', 'capabilities', '--json') $f
+$code = Run @('capabilities', '--json') $f
 $text = ReadOut $f
 if ($code -eq 0 -and $text -match '"not_found": 3' -and $text -match '"--dry-run"') {
   Write-Host '  OK (subcommands, exit codes and dry-run surface advertised)' -ForegroundColor Green
@@ -269,7 +269,7 @@ Write-Host '==> files --dry-run'
 $probe = Join-Path $work 'probe.txt'
 Set-Content -LiteralPath $probe -Value 'probe' -Encoding ASCII
 $f = Join-Path $work 'files.txt'
-$code = Run @('cli', 'files', ('"' + $probe + '"'), '--dry-run', '--json') $f
+$code = Run @('files', ('"' + $probe + '"'), '--dry-run', '--json') $f
 $text = ReadOut $f
 if ($code -eq 0 -and $text -match '"dry_run":true') {
   Write-Host '  OK (reported without opening)' -ForegroundColor Green
@@ -280,7 +280,7 @@ if ($code -eq 0 -and $text -match '"dry_run":true') {
 }
 
 # A PID that cannot exist must be "not found" (3), never a silent success.
-Check 'focus: unknown pid is not-found' @('cli', 'focus', '--pid', '999999', '--dry-run') $true
+Check 'focus: unknown pid is not-found' @('focus', '--pid', '999999', '--dry-run') $true
 
 Write-Host '==> launch + cleanup (starts Notepad, stops that exact PID)'
 # Start-Process with file redirection instead of cmd /c:
@@ -291,7 +291,7 @@ $outFile = Join-Path $work 'launch.txt'
 $errFile = Join-Path $work 'launch.err.txt'
 $prev = $env:RUST_LOG
 $env:RUST_LOG = 'info'
-$proc = Start-Process -FilePath $exe -ArgumentList @('cli', 'launch', $jsb) `
+$proc = Start-Process -FilePath $exe -ArgumentList @('launch', $jsb) `
   -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
 $null = $proc.WaitForExit(30000)
 $code = if ($proc.HasExited) { $proc.ExitCode } else { -1 }

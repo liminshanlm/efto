@@ -97,6 +97,29 @@ macOS 支持的总设计见 `docs/macos-support-plan.md`，这里只记施工约
 `platform_info` 的 `features.file_assoc` 因此只有 Windows 为 `true`，设置页据此不渲染
 「注册到「打开方式」」按钮（插件卡片的「可打开 .md」等说明仍照常展示）。
 
+### 两个可执行文件：`efto.exe` 与 `efto-cli.exe`
+
+`crates/app` 产出两个 bin，区别只在与控制台的绑定方式：
+
+| 产物 | 子系统 | 入口 | 职责 |
+| --- | --- | --- | --- |
+| `efto.exe` | GUI（`#![windows_subsystem = "windows"]`） | `src/main.rs` | 桌面主程序：托盘、热键、窗口、`--open-file`、hosts 的 UAC 提权助手 |
+| `efto-cli.exe` | 控制台 | `src/bin/efto-cli.rs` | 脚本通道：`cli.rs` 的全部子命令，stdout/stderr 与退出码照常 |
+
+**为什么拆**：早先为了一个 exe 兼顾两种身份，桌面主程序保持控制台子系统、再用
+`GetConsoleProcessList` 判断"这个控制台是不是我们自己的"然后 `ShowWindow(SW_HIDE)`。
+隐藏窗口不等于脱附控制台：控制台子系统进程在它的控制台被关闭时收到 `CTRL_CLOSE_EVENT`，
+默认处理就是结束进程——用户看到的就是"手动关掉命令行窗口，主程序也退出"。
+拆成 GUI 子系统后进程根本不持有控制台，这条路径不存在。
+
+**分工边界**：
+
+- `efto.exe` 收到 `cli` 子命令时**明确失败**（stderr 一行指路、退出码 2），不转发、不静默起 GUI。
+- 两份实现共享同一个 `cli::main` 与 `hosts::apply_main`，不存在两套校验。
+- 插件 API、`efto://` 协议、宿主 IPC 命令名都不受影响：它们只在 GUI 进程里。
+
+详见 `docs/specs/2026-12-01-gui-subsystem-split-cli-exe.md`。
+
 ### `.lnk` 解析（`apps/lnk.rs`）
 
 自己实现 MS-SHLLINK 二进制解析，不走 COM：不需要 STA/COM 初始化，索引可以并行、也不需要消息泵。

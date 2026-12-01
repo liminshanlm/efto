@@ -94,7 +94,7 @@ efto 是一个 Windows 桌面启动器（macOS 支持进行中：CLI 与搜索/�
 - **操作窗口**：选中后先展开二级菜单——网格平铺（平铺窗口）、最小化其他窗口（保留搜索框下方那个）、最小化全部窗口、左/右半屏、还原上次平铺。网格平铺只处理搜索框所在显示器；最小化作用于所有显示器；最小化窗口跳过，efto 自身窗口、桌面与任务栏不参与。单项热键仍直接网格平铺，不弹菜单。
 - **快捷键指南**：记住唤起搜索框前的应用，打开独立窗口列出它的快捷键；可下拉切换应用、输入筛选，`Esc` 关闭。内置覆盖 Windows、Office、浏览器、VS Code、Photoshop、Figma、IDEA 与 Trae；未收录的应用回退到 Windows 通用快捷键。
   - 用户可用 `~/.efto/shortcuts/<exe>.json` 覆盖或补充内置数据：同名分组按 `keys` 合并（用户优先），新分组直接追加；单个文件损坏只影响它自己。
-  - CLI 可以按同一格式导入：`efto.exe cli import-shortcuts --file <路径> --json`（省略 `--file` 时从 stdin 读，`--dry-run` 只报告不写盘）。
+  - CLI 可以按同一格式导入：`efto-cli import-shortcuts --file <路径> --json`（省略 `--file` 时从 stdin 读，`--dry-run` 只报告不写盘）。
 - **片段**：在 设置 → 片段 维护关键词与正文，正文支持 `{date}`/`{time}`/`{datetime}`。搜索框输入完整关键词后回车，展开结果会复制并粘贴回唤起前的窗口；不做系统级逐字自动替换。
 - **文件缓冲**：对多个文件执行批量操作。文件结果上按 `Ctrl+Enter` 或从动作菜单选“加入文件缓冲”，再从默认面板打开“文件缓冲”窗口，可复制到剪贴板、复制到…、移动到…、删除到回收站或清空。
 - **颜色提取器**：唤起时冻结当前屏幕，移动光标在放大镜里查看光标处像素的 HEX/RGB，单击或 `Enter` 把 HEX 复制到剪贴板，`Esc` 取消。动画/视频里的颜色以冻结帧为准。默认**不**加入常用工具，可在 设置 → 常用工具 勾选。
@@ -151,17 +151,19 @@ efto 是一个 Windows 桌面启动器（macOS 支持进行中：CLI 与搜索/�
 
 ## 10. CLI 通道
 
-无需 GUI 即可脚本化调用，适合 agent 与自动化：
+无需 GUI 即可脚本化调用，适合 agent 与自动化。CLI 由与 `efto.exe` 同目录的
+`efto-cli.exe` 提供（控制台程序）：桌面主程序是 GUI 程序、不附带控制台窗口，
+所以命令行能力单独一个 exe；参数直接是子命令，不需要再写 `cli`：
 
 ```powershell
-efto.exe cli index --json
-efto.exe cli search "chrome" --limit 5 --json
-efto.exe cli launch --id <hit-id>
-efto.exe cli plugins --json
-efto.exe cli plugin-run <plugin-id> --wait-ms 3000 --json
-efto.exe cli run-command "git status" --json
-efto.exe cli import-shortcuts --file shortcuts.json --json
-efto.exe cli capabilities --json
+efto-cli index --json
+efto-cli search "chrome" --limit 5 --json
+efto-cli launch --id <hit-id>
+efto-cli plugins --json
+efto-cli plugin-run <plugin-id> --wait-ms 3000 --json
+efto-cli run-command "git status" --json
+efto-cli import-shortcuts --file shortcuts.json --json
+efto-cli capabilities --json
 ```
 
 - 退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 未找到。
@@ -219,6 +221,6 @@ efto.exe cli capabilities --json
 命令行等价入口：
 
 ```powershell
-efto.exe cli run-command "ipconfig" --json
-efto.exe cli run-command "ipconfig" --dry-run
+efto-cli run-command "ipconfig" --json
+efto-cli run-command "ipconfig" --dry-run
 ```

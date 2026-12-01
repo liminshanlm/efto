@@ -2,7 +2,7 @@
 //
 // 为什么要有这个文件：单元测试里 "Rust 解析 -> Rust 期望值" 是自证，
 // 时区/历法算错的时候两边会一起错。这里换成 Node 的 Date（走操作系统时区库）
-// 独立算一遍 epoch，再和 release/debug 二进制 `cli search` 的真实输出对齐：
+// 独立算一遍 epoch，再和 release/debug 二进制 `search` 的真实输出对齐：
 //   1) 秒级、毫秒级两个数值必须与 Node 算的一致；
 //   2) Rust 展示的墙上时间、星期必须与 Node 从同一个 epoch 反解出来的一致；
 //   3) 显式时区（Z / +08:00）用 Date.parse 直接比对；
@@ -10,15 +10,15 @@
 //   5) 计算器让位/不让位两条都要验：2026-11-16 出时间行且不出 1,999，
 //      11-16 仍然归计算器（时间解析器不该抢减法）。
 //
-// 用法：node scripts/check-time-probe.js [path\to\efto.exe]
+// 用法：node scripts/check-time-probe.js [path\to\efto-cli.exe]
 'use strict';
 
 const { execFileSync } = require('child_process');
 const path = require('path');
 
 const root = path.resolve(__dirname, '..');
-// Windows 产物叫 efto.exe，macOS/Linux 叫 efto（对齐 scripts/verify.sh 与 verify.ps1）
-const exeName = process.platform === 'win32' ? 'efto.exe' : 'efto';
+// Windows 产物叫 efto-cli.exe，macOS/Linux 叫 efto-cli（对齐 verify.sh 与 verify.ps1）
+const exeName = process.platform === 'win32' ? 'efto-cli.exe' : 'efto-cli';
 const exe =
   process.argv[2] ||
   process.env.EFTO_EXE ||
@@ -32,7 +32,7 @@ const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '�
 function search(query) {
   let out = '';
   try {
-    out = execFileSync(exe, ['cli', 'search', query, '--json'], {
+    out = execFileSync(exe, ['search', query, '--json'], {
       encoding: 'utf8',
       maxBuffer: 8 << 20,
       // RUST_LOG 的日志走 stdout，会把 JSON 挤掉；探查时静音
@@ -48,7 +48,7 @@ function search(query) {
   try {
     return JSON.parse(out.slice(start, end + 1));
   } catch (e) {
-    throw new Error(`无法解析 cli search 输出（${e.message}）:\n${out.slice(0, 400)}`);
+    throw new Error(`无法解析 search 输出（${e.message}）:\n${out.slice(0, 400)}`);
   }
 }
 

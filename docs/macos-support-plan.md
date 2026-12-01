@@ -193,7 +193,7 @@ hosts 插件标记 `["windows"]`。
    照 `win_settings` 先例写「不该触发」反例。
 8. `cli` 主链路 mac 端到端。
 
-**退出判据**：`efto cli` 主链路 mac 可用，`verify.sh` 全绿；Windows 侧 `verify.ps1` 无回归。
+**退出判据**：`efto-cli` 主链路 mac 可用，`verify.sh` 全绿；Windows 侧 `verify.ps1` 无回归。
 **文档（硬性约定 9）**：`architecture.md` 补平台层小节；`plugin-development.md` 写
 exec/shell 与插件清单 `platforms` 差异；`roadmap.md` 挂本计划；`verification.md` 记实测。
 

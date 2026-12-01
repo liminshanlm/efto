@@ -29,9 +29,9 @@ Body / Auth；底部显示响应状态、耗时、大小与响应头，响应体
 
 ```powershell
 $env:EFTO_PLUGIN_DIRS = "e:\workspace\efto\plugins"
-.\target\debug\efto.exe cli plugin-run api-manager api "list" --wait-ms 2000 --json
-.\target\debug\efto.exe cli plugin-run api-manager api "send Get Todo" --wait-ms 20000 --json
-.\target\debug\efto.exe cli plugin-run api-manager api "run GET https://example.com" --wait-ms 20000 --json
+.\target\debug\efto-cli plugin-run api-manager api "list" --wait-ms 2000 --json
+.\target\debug\efto-cli plugin-run api-manager api "send Get Todo" --wait-ms 20000 --json
+.\target\debug\efto-cli plugin-run api-manager api "run GET https://example.com" --wait-ms 20000 --json
 ```
 
 常用文本命令：
@@ -91,7 +91,7 @@ PowerShell 5.1 会把参数里的 `"` 当成参数引号吃掉，含空格的 JS
 把 JSON 命令写进文件，用 `--json-file` 读取最稳：
 
 ```powershell
-.\target\debug\efto.exe cli plugin-run api-manager api "--json-file D:\cmd.json" --wait-ms 2000 --json
+.\target\debug\efto-cli plugin-run api-manager api "--json-file D:\cmd.json" --wait-ms 2000 --json
 ```
 
 不经过 PowerShell（例如 `cmd /c`）时才可以直接内联 JSON。

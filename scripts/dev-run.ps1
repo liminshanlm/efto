@@ -11,9 +11,11 @@ if (-not $env:EFTO_PLUGIN_DIRS) {
 if (-not $env:RUST_LOG) { $env:RUST_LOG = 'info' }
 
 Write-Host "plugin dirs: $env:EFTO_PLUGIN_DIRS"
+# Two binaries: no args starts the desktop app (GUI subsystem, no console window);
+# args go to efto-cli (console subsystem), which is now the only scripted channel.
 if ($AppArgs.Count -gt 0) {
-  & cargo run -p efto-app -- $AppArgs
+  & cargo run -p efto-app --bin efto-cli -- @AppArgs
 } else {
-  & cargo run -p efto-app
+  & cargo run -p efto-app --bin efto
 }
 exit $LASTEXITCODE

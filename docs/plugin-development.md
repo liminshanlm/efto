@@ -481,9 +481,9 @@ exports.onPluginEnter = (info: { payload?: unknown }) => {
 
 ```powershell
 $env:EFTO_PLUGIN_DIRS = "D:\my-plugins"
-.\target\debug\efto.exe cli plugins                       # 看发现了什么、清单有什么问题
-.\target\debug\efto.exe cli plugin-run my-plugin my-keyword "负载内容"
-.\target\debug\efto.exe cli search chrome                 # 顺带验证索引
+.\target\debug\efto-cli plugins                       # 看发现了什么、清单有什么问题
+.\target\debug\efto-cli plugin-run my-plugin my-keyword "负载内容"
+.\target\debug\efto-cli search chrome                 # 顺带验证索引
 ```
 `plugin-run` 会启动插件后端、投递一次 `onPluginEnter`、等待 400ms 收集事件，然后打印能力调用回显
 （`[notify]` / `[copy]` / `[ui-msg:xxx]`）与错误，非零退出码表示有 `Error` 事件——可直接接进 CI。
@@ -527,7 +527,7 @@ $env:RUST_LOG = "debug"; ..\..\scripts\dev-run.ps1
 - **停用 = 不加载**：立即释放该插件已启动的 isolate，从搜索、触发词、`efto://` 唤起入口
   全部消失；目录和清单原样保留，不会删除文件，随时可以再启用。
 - **启用 = 重新加载**：重新发现该插件并恢复搜索；运行时按需启动（下次唤起时才建 isolate）。
-- CLI 同源：`efto cli search` / `cli plugin-run` 也会跳过停用的插件，
+- CLI 同源：`efto-cli search` / `efto-cli plugin-run` 也会跳过停用的插件，
   `cli plugins --json` 里带 `enabled` 字段。
 
 

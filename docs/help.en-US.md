@@ -97,7 +97,7 @@ The default panel (empty input) contains "Recent" and "Favorite tools":
 - **Window actions**: selecting it opens a submenu — grid tiling (Tile windows), minimize other windows (keeping the one under the search box), minimize all windows, left/right half, and undo the last tiling. Grid tiling only touches the search box's monitor; minimizing applies to all monitors; minimized windows are skipped, and efto, the desktop, and the taskbar never participate. Per-tool hotkeys still tile directly without opening the menu.
 - **Shortcut guide**: remembers the app that was in front before efto opened, then lists its shortcuts in a separate window. Switch apps from the dropdown, filter inside the window, press `Esc` to close. Built-in coverage includes Windows, Office, browsers, VS Code, Photoshop, Figma, IDEA, and Trae; apps that are not covered fall back to Windows shortcuts.
   - Override or extend the built-in data with `~/.efto/shortcuts/<exe>.json`: groups with the same name merge by `keys` (user data wins), new groups are appended, and a broken file only affects itself.
-  - The CLI can import the same format: `efto.exe cli import-shortcuts --file <path> --json` (reads stdin when `--file` is omitted; `--dry-run` reports without writing).
+  - The CLI can import the same format: `efto-cli import-shortcuts --file <path> --json` (reads stdin when `--file` is omitted; `--dry-run` reports without writing).
 - **Snippets**: maintain keywords and bodies in Settings → Snippets; bodies support `{date}`/`{time}`/`{datetime}`. Type the exact keyword and press Enter: the expanded text is copied and pasted back into the previous window. There is no system-wide per-keystroke expansion.
 - **File buffer**: batch operations for multiple files. Press `Ctrl+Enter` on a file result or choose "Add to file buffer" in its action menu, then open "File buffer" from the default panel to copy to clipboard, copy to…, move to…, delete to Recycle Bin, or clear.
 - **Color picker**: freezes the current screen when opened, shows the pixel under the cursor in a magnifier with HEX/RGB, and copies HEX on click or `Enter`; `Esc` cancels. Animated/video colors are read from the frozen frame. Not in Quick Tools by default; enable it in Settings → Quick Tools.
@@ -153,17 +153,20 @@ Right-click (or left-click) the tray icon:
 
 ## 10. CLI
 
-Call efto without the GUI, for scripts and agents:
+Call efto without the GUI, for scripts and agents. The CLI lives in `efto-cli.exe`, a console
+program sitting next to `efto.exe`: the desktop app itself is a GUI binary with no console
+window, so the command line is a separate executable. Arguments are the subcommand directly —
+no extra `cli`:
 
 ```powershell
-efto.exe cli index --json
-efto.exe cli search "chrome" --limit 5 --json
-efto.exe cli launch --id <hit-id>
-efto.exe cli plugins --json
-efto.exe cli plugin-run <plugin-id> --wait-ms 3000 --json
-efto.exe cli run-command "git status" --json
-efto.exe cli import-shortcuts --file shortcuts.json --json
-efto.exe cli capabilities --json
+efto-cli index --json
+efto-cli search "chrome" --limit 5 --json
+efto-cli launch --id <hit-id>
+efto-cli plugins --json
+efto-cli plugin-run <plugin-id> --wait-ms 3000 --json
+efto-cli run-command "git status" --json
+efto-cli import-shortcuts --file shortcuts.json --json
+efto-cli capabilities --json
 ```
 
 - Exit codes: `0` ok, `1` execution failed, `2` bad arguments, `3` not found.
@@ -221,6 +224,6 @@ Type the command prefix (default `>`) in the search box:
 Equivalent CLI:
 
 ```powershell
-efto.exe cli run-command "ipconfig" --json
-efto.exe cli run-command "ipconfig" --dry-run
+efto-cli run-command "ipconfig" --json
+efto-cli run-command "ipconfig" --dry-run
 ```

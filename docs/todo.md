@@ -56,7 +56,7 @@
 - 输出解码沿用 `exec::decode_os_bytes`（Windows 控制台代码页可能是 GBK）；PowerShell 侧显式把输出编码设为 UTF-8，避免中文乱码。
 - 超时、stdout/stderr 截断复用现有 `spawn_and_collect` 的上限；长命令引导用户切到终端模式。
 - 结果渲染复用现有下拉结构；若现有 `HitPayload` 不够表达"命令输出行"，再新增 `ItemKind::Command` / 输出行类型，不要污染应用条目。
-- CLI 增补脚本化入口（供 `verify.ps1` 与 agent 使用），例如 `efto.exe cli run-command "git status" --json`，支持 `--dry-run` 与 `--timeout`。
+- CLI 增补脚本化入口（供 `verify.ps1` 与 agent 使用），例如 `efto-cli run-command "git status" --json`，支持 `--dry-run` 与 `--timeout`。
 - 安全边界：命令只由用户主动输入触发，不暴露给插件；日志不记录命令正文中的敏感参数；`custom` 模式必须要求路径存在且可执行。
 
 ### 涉及文件
@@ -393,7 +393,7 @@
 - 显示器与 DPI：用 `MonitorFromWindow` + `GetMonitorInfoW` 取工作区，按物理像素计算；efto 进程自身需 Per-Monitor DPI 感知（现有 Tauri 配置已满足则直接复用）。
 - 虚拟桌面：首版用 cloaked 过滤掉其他桌面的窗口，不引入 `IVirtualDesktopManager` COM 依赖。
 - 失败处理：对每个窗口单独记录 `SetWindowPos` 结果；UWP/受限窗口失败不中断整批。
-- CLI：`efto.exe cli tile-windows --dry-run --json` 输出候选窗口与计算出的目标矩形，便于脚本验证与排障。
+- CLI：`efto-cli tile-windows --dry-run --json` 输出候选窗口与计算出的目标矩形，便于脚本验证与排障。
 
 ### 涉及文件
 

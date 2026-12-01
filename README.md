@@ -231,30 +231,33 @@ Item-by-item checklist (whichever item is wrong points at that module):
 | Clicking outside hides the window | `hide_on_blur` | Turn it off in Settings to reproduce and compare |
 | The tray menu appears | `tray.rs` | The icon may be tucked into the notification-area overflow — expand it first |
 | The plugin UI page renders content | `efto://` protocol + injected SDK | Look for `Asset ... not found` or a protocol 403/404 in the log |
-| **No black console window covers the desktop** | `windows_subsystem` + `AttachConsole` | Fixed in this round; if it reproduces, the build didn't take effect |
+| **No black console window covers the desktop** | GUI subsystem: `#![windows_subsystem = "windows"]` in `main.rs` | The desktop binary has no console at all; if a console shows up, you're running the wrong exe |
 
 If the hotkey is taken (WeChat / QQ / an IME can also grab Alt+Space): change `hotkey` in `~/.efto/settings.json` and restart.
 Hotkey rebinding only runs at startup and in `set_settings`, so runtime edits need a restart.
 
-## Using it without the GUI: the cli channel
+## Using it without the GUI: the efto-cli channel
 
-The same binary exposes a `cli` subcommand for scripted verification, CI, and plugin authors testing their own main logic:
+`cargo build -p efto-app` produces two executables: `efto.exe` (the desktop app, GUI subsystem,
+never opens a console window) and `efto-cli.exe` (console subsystem, the scripted channel used
+by CI, `scripts/verify.ps1`, and plugin authors testing their own main logic). Arguments are the
+subcommand directly — `efto.exe cli ...` is rejected with a pointer to `efto-cli.exe`.
 
 ```powershell
 $env:EFTO_PLUGIN_DIRS = "E:\workspace\efto\plugins"
-.\target\debug\efto.exe cli index                      # rebuild the index + stats (--json for machine-readable output)
-.\target\debug\efto.exe cli search chrome              # add --json for structured results
-.\target\debug\efto.exe cli search chrome --limit 5 --kind app --exact   # limit count/kind/exact match
-.\target\debug\efto.exe cli launch 记事本 --dry-run      # resolve the hit, report only, launch nothing
-.\target\debug\efto.exe cli launch --id "<id from search>"              # launch by id, convenient for agents
-.\target\debug\efto.exe cli apps --limit 20 --json     # enumerate indexed apps
-.\target\debug\efto.exe cli plugins                    # discovered plugins, entry points, problems
-.\target\debug\efto.exe cli plugin-run timestamp-ts ts 1700000000   # actually run a plugin once
-.\target\debug\efto.exe cli files "D:\报告.docx" --reveal            # reveal in Explorer
-.\target\debug\efto.exe cli action reindex             # host actions (reindex/open_plugin_dir/open_data_dir/lock_screen)
-.\target\debug\efto.exe cli ps --json                  # visible top-level windows (pid/hwnd/process/title)
-.\target\debug\efto.exe cli focus --pid 1234           # bring a window to the foreground (or match a title keyword)
-.\target\debug\efto.exe cli capabilities --json        # capability inventory: subcommands, flags, exit codes, file-search status
+.\target\debug\efto-cli index                      # rebuild the index + stats (--json for machine-readable output)
+.\target\debug\efto-cli search chrome              # add --json for structured results
+.\target\debug\efto-cli search chrome --limit 5 --kind app --exact   # limit count/kind/exact match
+.\target\debug\efto-cli launch 记事本 --dry-run      # resolve the hit, report only, launch nothing
+.\target\debug\efto-cli launch --id "<id from search>"              # launch by id, convenient for agents
+.\target\debug\efto-cli apps --limit 20 --json     # enumerate indexed apps
+.\target\debug\efto-cli plugins                    # discovered plugins, entry points, problems
+.\target\debug\efto-cli plugin-run timestamp-ts ts 1700000000   # actually run a plugin once
+.\target\debug\efto-cli files "D:\报告.docx" --reveal            # reveal in Explorer
+.\target\debug\efto-cli action reindex             # host actions (reindex/open_plugin_dir/open_data_dir/lock_screen)
+.\target\debug\efto-cli ps --json                  # visible top-level windows (pid/hwnd/process/title)
+.\target\debug\efto-cli focus --pid 1234           # bring a window to the foreground (or match a title keyword)
+.\target\debug\efto-cli capabilities --json        # capability inventory: subcommands, flags, exit codes, file-search status
 pwsh scripts/verify.ps1                                # the end-to-end combination of the above
 ```
 

@@ -1,4 +1,4 @@
-//! 无 GUI 的 CLI 通道：`efto cli <子命令>`。
+//! 无 GUI 的 CLI 通道：`efto-cli <子命令>`（由 `efto-cli.exe` 承载）。
 //!
 //! 两个目的：
 //! 1. 让插件与应用索引能在没有窗口、没有 WebView 的情况下被端到端验证（CI/回归）；
@@ -464,7 +464,7 @@ pub fn main(args: &[String]) -> i32 {
         return 2;
     };
     if sub == "version" || sub == "--version" || sub == "-V" {
-        println!("efto {}", env!("CARGO_PKG_VERSION"));
+        println!("efto-cli {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
     if sub == "help" || sub == "--help" || sub == "-h" {
@@ -508,7 +508,7 @@ pub fn main(args: &[String]) -> i32 {
     }
 }
 
-const USAGE: &str = r#"用法: efto cli <子命令> [参数]
+const USAGE: &str = r#"用法: efto-cli <子命令> [参数]   （efto-cli.exe；桌面主程序 efto.exe 不接受命令行）
 
   search <关键词> [--json] [--limit N] [--kind app,plugin,...] [--exact]
                                 搜索应用/插件/书签/文件，打印命中项；--exact 只留完全同名
@@ -1473,7 +1473,7 @@ fn cmd_capabilities(settings: &Settings, f: &CliFlags) -> i32 {
         println!("{}", serde_json::to_string_pretty(&caps).unwrap());
         return 0;
     }
-    println!("efto {} CLI", env!("CARGO_PKG_VERSION"));
+    println!("efto-cli {}", env!("CARGO_PKG_VERSION"));
     println!("子命令: search launch apps index plugins plugin-run run-command files action ps focus tile-windows import-shortcuts capabilities version help");
     println!("退出码: 0 成功 / 1 执行失败 / 2 用法错误 / 3 查无结果");
     println!("文件检索: {}（{}）", es.state, es.message);

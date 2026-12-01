@@ -13,7 +13,7 @@
 | UWP / `App Paths` | 未索引 | 补 `shell:AppsFolder` 枚举与 `HKLM\...\App Paths`，让 `code`/`wt` 这类命令名可直接命中 |
 | 窗口位置记忆 | 每次居中 | 记录上次显示位置/多显示器选择 |
 | 全局快捷键可配 UI | 只能在设置页改（立即生效） | 已提供设置窗口；后续补录制式快捷键输入 |
-| 崩溃隔离 | 插件死循环会占住自己线程 | `IsolateHandle::terminate_execution` + 3s 无响应看门狗、能力调用超时、`efto cli plugin-run --timeout` |
+| 崩溃隔离 | 插件死循环会占住自己线程 | `IsolateHandle::terminate_execution` + 3s 无响应看门狗、能力调用超时、`efto-cli plugin-run --timeout` |
 
 ## P1 · 插件生态对齐
 

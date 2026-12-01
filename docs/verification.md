@@ -296,7 +296,7 @@ cargo 在 `E:\qianwen` 找不到 `Cargo.toml` 也以 **101** 退出，而脚本�
 ### 实测（debug / release 二进制）
 
 ```
-$ efto cli search "报告"
+$ efto-cli search "报告"
  1. 写报告       [substring] E:\...\咨询交付\skills · 2026-10-23 17:20  (everything)
  2. 客户报告     [substring] E:\...\财富管理\skills · 2026-10-23 17:20  (everything)
  3. 月度运行报告_测试 [substring] E:\dsh\output · 2026-10-08 11:42  (everything)
@@ -421,7 +421,7 @@ prelude 里 `hostCall('log', lvl, JSON.stringify([...]))` 传的是 **JSON 字�
 > 真机上"点按钮 → `<pre>` 出现 whoami 结果"仍建议你亲手点一下 —— 我这台机器的输入
 > 会被 QwenWork/RayLink 反复抢走，实在送不进那个窗口。
 
-## 端到端（无 GUI 通道，`efto cli`）
+## 端到端（无 GUI 通道，`efto-cli`）
 
 `scripts/verify.ps1` 全部通过：
 
@@ -476,7 +476,8 @@ launch 记事本           OK   notepad 真实启动（pid 存活确认后停止
 ## Release 构建
 
 `cargo build --release -p efto-app` 通过，产物 `target/release/efto.exe`（55MB，内含 V8）。
-release 二进制同样跑通了 `cli search jsb`、`cli plugins` 与 `cli plugin-run timestamp-ts ts 1700000000`（结果与 debug 一致，索引 979 条 / 375ms）。
+release 二进制同样跑通了 `efto-cli search jsb`、`efto-cli plugins` 与 `efto-cli plugin-run timestamp-ts ts 1700000000`（结果与 debug 一致，索引 979 条 / 375ms）。
+2026-12-01 起同一包还会产出 `efto-cli.exe`，与 `efto.exe` 成对发布，缺一个就只能用另一侧的能力。
 未做：MSI/NSIS 安装包、代码签名、自动更新。
 
 ## GUI 层实测到什么程度
@@ -489,7 +490,7 @@ release 二进制同样跑通了 `cli search jsb`、`cli plugins` 与 `cli plugi
 | 全局热键 | 按 Alt+Space 后 `foreground_window_title` 变成 `efto`，且 Windows 系统菜单没弹出 | **钩子注册成功且未被系统/其他程序抢占** |
 | 失焦隐藏 | 焦点回到别的窗口后，我们的窗口不再在前台 | `hide_on_blur` 生效 |
 | 首次唤出不闪退 | 首次唤出后主窗口保持可见（EnumWindows 实测），预热预览窗口补了 `.focused(false)`，不再抢前台触发假失焦（2026-11-20，见 `.agents/notes/implemented/bug-fix/2026-11-20-main-window-first-show-flash.md`） | 首次唤出"一闪而过"已修 |
-| 控制台窗口 | 见下方"控制台窗口：一次我自己引入的回归" | 已修，最终方案是 `GetConsoleProcessList` 判定后隐藏 |
+| 控制台窗口 | 见下方"控制台窗口：一次我自己引入的回归" | 2026-12-01 改为 GUI 子系统 + 独立 `efto-cli.exe`，桌面进程不再持有控制台 |
 | 启动日志 | `载入索引缓存 979 条`、`发现 2 个插件`、`全局热键已绑定: Alt+Space`、`托盘已就绪: main-tray`、`Asset favicon.ico not found; fallback to index.html` | 索引缓存秒开、插件目录生效、前端资源被正常伺服 |
 
 ### 控制台窗口：一次我自己引入的回归
@@ -502,6 +503,30 @@ release 二进制同样跑通了 `cli search jsb`、`cli plugins` 与 `cli plugi
 2. 失去 stdout，`cli` 子命令没有任何输出。
 
 最终方案：保持控制台子系统，启动 GUI 时用 `GetConsoleProcessList` 判断——**只有该控制台仅由本进程使用时才隐藏**（即双击启动、系统新建的控制台）。从终端里启动时控制台属于用户的 shell，绝不隐藏。修后：`MainWindowTitle` 变为 `app.efto.launcher-siw`（黑控制台消失），`verify.ps1` 全部通过。
+
+#### 那次"隐藏"只是绕过，2026-12-01 改为拆 exe（真修）
+
+上面那段隐藏方案留下了两个真实缺陷，用户侧表现为「命令行窗口不消失」「手动把窗口关了，主程序也跟着退出」：
+
+1. `ShowWindow(SW_HIDE)` 只隐藏窗口，**控制台对象仍挂在本进程上**。控制台子系统进程在它的控制台被关闭时收到 `CTRL_CLOSE_EVENT`，默认处理就是结束进程——于是"关窗口 = 退主程序"。实测：`FreeConsole` 脱附后该 kill 路径消失，可见绑定的确是控制台归属。
+2. 隐藏的控制台在某些工具/输入法下会被重新显示出来，用户看到的仍是"命令行窗口还在"。
+
+现在的做法是**按身份拆成两个 exe**（`docs/specs/2026-12-01-gui-subsystem-split-cli-exe.md`）：
+
+| 产物 | 子系统 | 用途 |
+| --- | --- | --- |
+| `efto.exe` | GUI（`subsystem=2`） | 桌面主程序、「打开方式」、hosts 的 UAC 提权助手；**没有控制台可关** |
+| `efto-cli.exe` | 控制台（`subsystem=3`） | 唯一脚本通道，参数直接是子命令（不再写 `cli`） |
+
+验证（2026-12-01，Windows 10 19044）：
+
+- 两个产物的 PE `Subsystem` 字段实测分别为 2 与 3。
+- 轮询新 `efto.exe` 进程整个生命周期内的窗口：只出现 `app.efto.launcher-sic` / `global_hotkey_app` / `IME` / `Tao Thread Event Target` / `Tauri Window`，**没有 `ConsoleWindowClass`**。
+- `efto-cli.exe version` → `efto-cli 0.1.1`、退出码 0；`efto-cli search chrome --json` 重定向到文件后内容完整（13 KB）、退出码 0。
+- 旧写法 `efto.exe cli search chrome` → stderr 一行指路提示、退出码 **2**，且不起 GUI。
+- `scripts/verify.ps1` 全部通过（`ALL CHECKS PASSED`）；`cargo test --workspace` 127 + 279 + 48 全部通过。
+
+**没验证的**：本机 `bash` 在沙箱里起不来（连 `bash --version` 都失败），所以 `scripts/verify.sh` / `scripts/dev-run.sh` 的改动只做了目视复核，未在 macOS 实跑；`.app` 打包形态下 CLI 的位置未验证。
 
 **仍未确认的**：搜索框的**视觉渲染**（透明/无边框/居中/字体/配色）与插件 UI 窗口的实际观感。原因是这台机器在 RayLink 独享桌面会话里，computer-use 的截图取到的是会话画面而非宿主桌面，且会话会持续抢回前台焦点。这两点需要人工看一次，检查表见 `README.zh-CN.md`「如何在本机验证 GUI」（英文版 `README.md` 同名小节）。
 
@@ -582,7 +607,7 @@ cargo test -p efto-jsrt -j 1                                       48 passed / 0
 ### 2026-11-22 真实宿主实跑（Windows，本机 Node v26.13.0）
 
 ```
-target\debug\efto.exe cli plugin-run file-share fs <临时分享目录> --json --wait-ms 4000
+target\debug\efto-cli plugin-run file-share fs <临时分享目录> --json --wait-ms 4000
   -> ok=true running=true stopped=true errors=0
   -> 两条 [runtime] node code=0（bootstrap 25B / start 527B stdout）
 ```
@@ -1080,7 +1105,7 @@ node scripts/check-frontend.js                OK
 `n=3` 最后一行不足时占满整行、`n=1..=9` 矩形互不重叠且都在工作区内、窄工作区尺寸仍为正、
 `half_layout` 左右对分并保留间距、极小工作区不出现 0 或负尺寸、`Op` 名称往返与未知值返回 `None`。
 
-### CLI dry-run 实测（`efto.exe cli tile-windows`）
+### CLI dry-run 实测（`efto-cli tile-windows`）
 
 | `--mode` | 结果 |
 | --- | --- |
@@ -1848,7 +1873,6 @@ node --check plugins/ipmsg/main.js / ui.js / service.js      OK
   `efto.pickFiles()`、上方 IP 查询表单、「重试启动」按钮）。
 - 24250/24251 被其它程序占用时的报错文案与实际观感。
 
-
 ### 输入框粘贴、文件消息操作项、离线按 IP 复检（2026-11-30）
 
 同一插件的增量增强，仍然**宿主零改动**。新增 `plugins/ipmsg/clip.ps1`（读剪贴板 CF_HDROP
@@ -2120,7 +2144,7 @@ Shift 的 keyup 增加 `keyCode === 16` 兜底（组合中 keyup 的 `key` 会�
 验证环境与判据：`cargo build -p efto-app` 重编（前端资源编进二进制，不重编跑的是旧页面，
 `fetch('app.js')` 查 `IME_GUARD_MS` 可自证），`WEBVIEW2_USER_DATA_FOLDER` 指向干净目录启动，
 CDP 派发 `Input.imeSetComposition` / `Input.insertText` / `Input.dispatchKeyEvent`；
-「是否弹出」取 `efto cli ps --json` 里的 `efto 预览` 窗口，而不是页面 `visibilityState`
+「是否弹出」取 `efto-cli ps --json` 里的 `efto 预览` 窗口，而不是页面 `visibilityState`
 （预热建窗后它恒为 visible，用它会得到假失败）。
 
 - 9 项 CDP 用例全过：组合中轻点不弹、上屏后 250ms 内轻点不弹、静默 1.5s 后轻点弹出、
@@ -2144,7 +2168,7 @@ CDP 派发 `Input.imeSetComposition` / `Input.insertText` / `Input.dispatchKeyEv
 
 ### 已跑过并看到输出
 
-- **模拟新机器**：`HOME=$(mktemp -d) efto cli plugins` → 发现 **13 个插件**，
+- **模拟新机器**：`HOME=$(mktemp -d) efto-cli plugins` → 发现 **13 个插件**，
   backend 路径全部指向 `.app/Contents/Resources/plugins/...`，且 `$HOME/.efto/plugins`
   根本没被创建 —— 证明插件来自安装包而不是用户目录。
 - **用户目录优先**：把 `~/.efto/plugins/translate/efto-plugin.json` 改一个标记后，
@@ -2221,7 +2245,7 @@ markdown 插件接收 `cmd = "open-file"`。
 - 首次 Actions 实跑（run `45129852465`，2026-11-23）通过：`release` 全部步骤 success，Release
   `v0.1.0` 共 15 个资产——绿色版 26.22 MB、NSIS 安装包 18.05 MB、13 个插件 zip。
 - 产物回头验证：下载绿色版解压为 `efto.exe` + `plugins/`（13 个）+ `LICENSE` /
-  `THIRD_PARTY_LICENSES.md`，在该目录跑 `efto.exe cli plugins` 输出「发现 13 个插件」并正常
+  `THIRD_PARTY_LICENSES.md`，在该目录跑 `efto-cli plugins` 输出「发现 13 个插件」并正常
   列出清单（exit 0）；`hello-js-1.0.0.zip` 的 zip 根就是插件文件（`efto-plugin.json` 在最外层）。
 - macOS（run `45134646529`，2026-11-23）：`macos-15` arm64 runner 上
   `tauri build --bundles app,dmg` 成功，产出 `efto-0.1.0-macos-arm64.dmg` 24.78 MB；

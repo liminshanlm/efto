@@ -79,7 +79,7 @@ Shift 预览在 2026-11-23 的三次修复里确立了「轻点 Shift 也是一�
 验证环境：Windows 10（微软拼音），重编 `cargo build -p efto-app` 后以
 `WEBVIEW2_USER_DATA_FOLDER` 指向干净目录启动 `target\debug\efto.exe`，
 用 CDP（`Input.imeSetComposition` / `Input.insertText` / `Input.dispatchKeyEvent`，走真实输入管线）
-派发按键；「是否弹出预览」的判据取宿主可见窗口列表（`efto cli ps --json` 里 `efto.exe` 的
+派发按键；「是否弹出预览」的判据取宿主可见窗口列表（`efto-cli ps --json` 里 `efto.exe` 的
 `efto 预览` 窗口），不用页面内 `visibilityState`（预热建窗后它一直是 visible，不可信）。
 
 | # | 验收标准 | 证据 |

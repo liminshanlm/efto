@@ -40,7 +40,7 @@ powershell -ExecutionPolicy Bypass -File scripts/dev-run.ps1              # 起 
 powershell -ExecutionPolicy Bypass -File scripts/verify.ps1               # 无 GUI 端到端（cli 通道）
 ```
 
-- `scripts/verify.ps1` 驱动 `efto.exe cli`（index / search / launch / plugins / plugin-run），
+- `scripts/verify.ps1` 驱动 `efto-cli.exe`（index / search / launch / plugins / plugin-run），
   并跑前端与时间探针检查。
 - 单模块可单独测：`scripts/cargo.ps1 -Cmd "test -p efto-jsrt"`（会真的起 V8）。
 - 无 UI 的脚本化验证优先走 `cli` 子命令，不新开 GUI 自动化。

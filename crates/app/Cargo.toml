@@ -9,11 +9,17 @@ description = "efto 桌面主程序：全局热键、托盘、搜索窗口、插
 name = "efto_app"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
-# 包名是 efto-app（cargo -p 用它），但对外可执行文件叫 efto.exe。
-# 不改的话产物会是 efto-app.exe；scripts/verify.ps1 与文档里的示例都按 efto.exe 写。
+# 包名是 efto-app（cargo -p 用它），对外其实是两个 exe：
+# - `efto.exe`：桌面主程序，GUI 子系统，双击/开机自启都不带控制台窗口（见 src/main.rs）；
+# - `efto-cli.exe`：脚本化通道，控制台子系统，输出与退出码照常可重定向（见 src/bin/efto-cli.rs）。
+# 不写 name 会得到 efto-app.exe / efto-cli.exe 之外的默认名，文档与脚本都对不上。
 [[bin]]
 name = "efto"
 path = "src/main.rs"
+
+[[bin]]
+name = "efto-cli"
+path = "src/bin/efto-cli.rs"
 
 [dependencies]
 efto-core.workspace = true

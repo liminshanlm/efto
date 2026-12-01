@@ -1,33 +1,13 @@
-//! efto 入口。
+//! efto 桌面主程序入口（GUI 子系统）。
 //!
-//! 为什么不用 `windows_subsystem = "windows"`（实测踩过两次）：
-//! 1. 从 cmd/PowerShell 启动 GUI 子系统的 exe 时，调用方**不会等待**，
-//!    `exe cli ... > file` 立刻返回且文件是空的——CLI 验证通道直接失效；
-//! 2. 失去 stdout，`cli` 子命令没有任何输出。
+//! 这个 exe 只做 GUI：`#![windows_subsystem = "windows"]` 保证双击、开机自启、
+//! 「打开方式」拉起时都不会附带任何控制台窗口，用户也就不会遇到"关掉黑窗口把
+//! 主程序一起带走"的陷阱。
 //!
-//! 所以保持控制台子系统，只在"这个控制台是我们自己新建的"时把它隐藏：
-//! 用 GetConsoleProcessList 判断，只有本进程一个使用者时才隐藏——
-//! 从终端里启动时控制台属于用户的 shell，绝不能动。
+//! 代价是**没有 stdout**：脚本化能力全部搬到 `efto-cli.exe`（同目录，
+//! 控制台子系统），`efto.exe cli ...` 不再被接受，也不再转发。
 
-#[cfg(windows)]
-fn hide_own_console() {
-    use windows_sys::Win32::System::Console::{GetConsoleProcessList, GetConsoleWindow};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-
-    let hwnd = unsafe { GetConsoleWindow() };
-    if hwnd.is_null() {
-        return; // 没有控制台（例如已被重定向到文件），无需处理
-    }
-    let mut pids = [0u32; 8];
-    let count = unsafe { GetConsoleProcessList(&mut pids[0], pids.len() as u32) };
-    if count <= 1 {
-        // 只有我们挂在控制台上 => 这是双击启动时系统新建的控制台，藏掉
-        unsafe { ShowWindow(hwnd, SW_HIDE) };
-    }
-}
-
-#[cfg(not(windows))]
-fn hide_own_console() {}
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 /// 把「允许设置前台窗口」的权限交给当前实例。
 ///
@@ -48,24 +28,25 @@ fn allow_foreground() {}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    // 旧的 `efto.exe cli ...` 已随控制台通道迁到 efto-cli.exe：这里明确失败，
+    // 不能"忽略参数直接起 GUI"——脚本会既不报错也拿不到输出，比报错更难查。
+    // GUI 子系统没有 stdout，所以提示往 stderr 写，退出码用 2（用法错误）。
+    if args.get(1).map(|s| s.as_str()) == Some("cli") {
+        eprintln!("efto.exe 不再提供命令行通道；请改用同目录的 efto-cli.exe，例如: efto-cli search chrome --json");
+        std::process::exit(2);
+    }
     // UAC 提权助手：由 hosts 保存流程拉起，写完后立即退出，不进入 GUI。
+    // 它自己就是 GUI 子系统进程，UAC 弹框不会附带控制台窗口。
     if args.get(1).map(|s| s.as_str()) == Some(efto_app::hosts::APPLY_ARG) {
         std::process::exit(efto_app::hosts::apply_main(
             args.get(2).map(|s| s.as_str()).unwrap_or(""),
         ));
     }
-    if args.get(1).map(|s| s.as_str()) == Some("cli") {
-        // CLI 通道保持控制台可见，输出照常走 stdout
-        // 传 args[2..]：cli::main 的第一个参数应该是子命令本身
-        std::process::exit(efto_app::cli::main(&args[2..]));
-    }
     // 资源管理器「打开方式」：`efto.exe --open-file "<路径>" [--plugin <id>]`
     if let Some((path, plugin)) = efto_app::parse_open_file(&args) {
-        hide_own_console();
         allow_foreground();
         efto_app::run_with_file(path, plugin);
         return;
     }
-    hide_own_console();
     efto_app::run();
 }

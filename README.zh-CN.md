@@ -227,29 +227,31 @@ $env:EFTO_PLUGIN_DIRS = "E:\workspace\efto\plugins"   # 想用仓库里的示例
 | 点窗口外自动隐藏 | `hide_on_blur` | 设置里关掉可复现对比 |
 | 托盘菜单出现 | `tray.rs` | 图标在通知区域折叠里，先展开 |
 | 插件 UI 页面显示内容 | `efto://` 协议 + 注入 SDK | 日志里找 `Asset ... not found` 或协议 403/404 |
-| **没有黑色控制台窗口盖在桌面上** | `windows_subsystem` + `AttachConsole` | 这是本轮刚修的，若复现说明构建没生效 |
+| **没有黑色控制台窗口盖在桌面上** | GUI 子系统：`main.rs` 的 `#![windows_subsystem = "windows"]` | 桌面主程序根本没有控制台；若仍出现，说明跑的不是 `efto.exe` |
 
 热键被占用时（微信/QQ/输入法也可能抢 Alt+Space）：改 `~/.efto/settings.json` 里的 `hotkey`，重启程序即可（运行期改需要重启，热键重绑只在启动与 `set_settings` 时执行）。
 
-## 不启动 GUI 也能用：cli 通道
+## 不启动 GUI 也能用：efto-cli 通道
 
-同一个二进制带一个 `cli` 子命令，用于脚本化验证、CI，以及插件作者测自己的 main 逻辑：
+`cargo build -p efto-app` 产出两个可执行文件：`efto.exe`（桌面主程序，GUI 子系统，任何时候都不会冒出
+控制台窗口）与 `efto-cli.exe`（控制台子系统，脚本化通道，供 CI、`scripts/verify.ps1` 与插件作者自测）。
+参数直接是子命令；`efto.exe cli ...` 会被拒绝并指路到 `efto-cli.exe`。
 
 ```powershell
 $env:EFTO_PLUGIN_DIRS = "E:\workspace\efto\plugins"
-.\target\debug\efto.exe cli index                      # 重建索引 + 统计（--json 出机器可读结果）
-.\target\debug\efto.exe cli search chrome              # 加 --json 出结构化结果
-.\target\debug\efto.exe cli search chrome --limit 5 --kind app --exact   # 限定条数/类型/完全匹配
-.\target\debug\efto.exe cli launch 记事本 --dry-run     # 搜索命中，只报告不启动
-.\target\debug\efto.exe cli launch --id "<search 结果里的 id>"           # 按 id 启动，适合 agent
-.\target\debug\efto.exe cli apps --limit 20 --json     # 枚举索引内的应用
-.\target\debug\efto.exe cli plugins                    # 已发现插件、入口、问题
-.\target\debug\efto.exe cli plugin-run timestamp-ts ts 1700000000   # 真跑一次插件
-.\target\debug\efto.exe cli files "D:\报告.docx" --reveal            # 在资源管理器里定位
-.\target\debug\efto.exe cli action reindex             # 宿主动作（reindex/open_plugin_dir/open_data_dir/lock_screen）
-.\target\debug\efto.exe cli ps --json                  # 可见顶层窗口（pid/hwnd/进程/标题）
-.\target\debug\efto.exe cli focus --pid 1234           # 把窗口切到前台（也可给标题关键词）
-.\target\debug\efto.exe cli capabilities --json        # 能力清单：子命令、flag、退出码、文件检索状态
+.\target\debug\efto-cli index                      # 重建索引 + 统计（--json 出机器可读结果）
+.\target\debug\efto-cli search chrome              # 加 --json 出结构化结果
+.\target\debug\efto-cli search chrome --limit 5 --kind app --exact   # 限定条数/类型/完全匹配
+.\target\debug\efto-cli launch 记事本 --dry-run     # 搜索命中，只报告不启动
+.\target\debug\efto-cli launch --id "<search 结果里的 id>"           # 按 id 启动，适合 agent
+.\target\debug\efto-cli apps --limit 20 --json     # 枚举索引内的应用
+.\target\debug\efto-cli plugins                    # 已发现插件、入口、问题
+.\target\debug\efto-cli plugin-run timestamp-ts ts 1700000000   # 真跑一次插件
+.\target\debug\efto-cli files "D:\报告.docx" --reveal            # 在资源管理器里定位
+.\target\debug\efto-cli action reindex             # 宿主动作（reindex/open_plugin_dir/open_data_dir/lock_screen）
+.\target\debug\efto-cli ps --json                  # 可见顶层窗口（pid/hwnd/进程/标题）
+.\target\debug\efto-cli focus --pid 1234           # 把窗口切到前台（也可给标题关键词）
+.\target\debug\efto-cli capabilities --json        # 能力清单：子命令、flag、退出码、文件检索状态
 pwsh scripts/verify.ps1                                # 上面的端到端组合
 ```
 
