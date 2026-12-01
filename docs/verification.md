@@ -2601,3 +2601,29 @@ Windows 落地：HKCU\Software\Microsoft\Windows\CurrentVersion\Run 下名为 `e
   写同一值均成功）、模块逻辑（单测通过）。下一步查 efto 进程完整性级别与 `RegOpenKeyExW`
   返回码。
 - 真实重启系统后是否被拉起；任务管理器「启动」页的显示与禁用态。
+
+## v0.1.3：发布产物带上 efto-cli（2026-12-01）
+
+v0.1.2 及之前的绿色版与 NSIS 只含 `efto.exe`。0.1.3 起 `efto.exe` 是 GUI 子系统、
+不再接受 `cli` 子命令，脚本能力全在 `efto-cli.exe` 上，所以**发布包必须成对提供**，否则下载的人
+拿不到任何命令行能力。改动：
+
+- `.github/workflows/release.yml` 的 `windows-x64` job 新增 `Build efto-cli (console channel)`
+  步骤（`cargo build --release -p efto-app --bin efto-cli`），排在 `tauri build` **之前**；
+  绿色版 zip 显式拷入 `efto-cli.exe`，找不到就 `throw`（不允许静默发出缺 CLI 的包）。
+- 新增 `crates/app/tauri.windows.conf.json`，用平台专属配置的 `bundle.resources` 把
+  `target/release/efto-cli.exe` 收进 NSIS 安装目录。刻意不写进 `tauri.conf.json`：
+  macOS job 不打 CLI，写进基础配置会让 mac 侧因找不到文件而构建失败。
+
+**验证到什么程度**：
+
+- 本地已跑：`cargo build --release -p efto-app --bin efto-cli` 成功，
+  `target/release/efto-cli.exe` 51,065,344 字节；`tauri.windows.conf.json` JSON 可解析，
+  `../../target/release/efto-cli.exe` 相对 `crates/app/` 解析到真实文件。
+- **没验证**：本机 `npx @tauri-apps/cli build` 无法运行（沙箱环境 `DSH_DESKTOP_NODE_EXECUTABLE`
+  缺失、找不到 bundled node），所以 `tauri.windows.conf.json` 的合并是否生效、NSIS 里是否真带上
+  `efto-cli.exe`，只能由 CI 实跑证明。若合并未生效，`tauri build` 会因 resources 里列出的文件
+  被解析但未被使用而给出警告——首个 v0.1.3 运行结果需人工核对安装包内容。
+- 体积影响：两个 exe 各自静态链接 V8，绿色版从约 26 MB 增至约 52 MB。
+
+**本次未修**：macOS `.app` 仍只含 `efto`，CLI 是否随包未定（见 `docs/macos-parity-todo.md`）。
