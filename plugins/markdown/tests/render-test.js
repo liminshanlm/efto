@@ -74,5 +74,19 @@ ok('图片', html.includes('<img src="https://example.com/a.png" alt="图"'), ht
 // 10. 空输入不报错
 ok('空输入返回空串', render('') === '' && render(null) === '');
 
+// 11. lineMap：默认输出不带 data-line（既有调用方零影响），开启后每个顶层块带源码行号
+const SRC = '# A\n\n段落一\n\n- x\n- y\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n> 引用\n\n```js\nvar a = 1;\n```\n\n---';
+ok('默认不带 data-line', render(SRC).indexOf('data-line') < 0, render(SRC));
+
+const mapped = md.renderMarkdown(SRC, { lineMap: true });
+const rows = [];
+mapped.replace(/<(p|h[1-6]|ul|ol|table|blockquote|pre|hr) data-line="(\d+)"/g, function (_, tag, line) {
+  rows.push(tag + ':' + line);
+});
+ok('lineMap 覆盖全部顶层块',
+  rows.join(',') === 'h1:1,p:3,ul:5,table:8,blockquote:12,pre:14,hr:18', rows.join(','));
+ok('lineMap 不改变块顺序与内容',
+  render(SRC).replace(/ data-line="\d+"/g, '') === mapped.replace(/ data-line="\d+"/g, ''));
+
 console.log('\n' + pass + ' 项通过');
 if (process.exitCode) console.error('有用例失败');

@@ -5,6 +5,7 @@
   'use strict';
 
   var MD = (typeof MarkdownRender !== 'undefined' && MarkdownRender) || null;
+  var HL = (typeof MarkdownHighlight !== 'undefined' && MarkdownHighlight) || null;
   var host = (typeof efto !== 'undefined' && efto) ? efto : null;
 
   var docNameEl = document.getElementById('docName');
@@ -14,6 +15,7 @@
   var workspaceEl = document.getElementById('workspace');
   var editorPaneEl = document.getElementById('editorPane');
   var editorEl = document.getElementById('editor');
+  var highlightEl = document.getElementById('highlight');
   var previewWrapEl = document.getElementById('previewWrap');
   var previewEl = document.getElementById('preview');
   var emptyEl = document.getElementById('empty');
@@ -32,6 +34,9 @@
   var extTextEl = document.getElementById('extText');
   var extReloadBtn = document.getElementById('extReload');
   var extIgnoreBtn = document.getElementById('extIgnore');
+  var tocRailEl = document.getElementById('tocRail');
+  var tocBtnEl = document.getElementById('tocBtn');
+  var tocPanelEl = document.getElementById('tocPanel');
 
   var state = {
     mode: 'preview',
@@ -108,7 +113,248 @@
       toast('render.js 缺失或语法错误，无法渲染', true);
       return;
     }
-    previewEl.innerHTML = state.text.trim() ? MD.renderMarkdown(state.text) : '';
+    previewEl.innerHTML = state.text.trim()
+      ? MD.renderMarkdown(state.text, { lineMap: true })
+      : '';
+    layoutCache.blocks = null;
+    rebuildToc();
+  }
+
+  // ---------- 源码高亮 ----------
+
+  // 高亮层逐行渲染成块：既能给每行着色，也能量出每行在编辑器里的真实偏移（折行也算准）
+  function paintHighlight() {
+    if (!HL || !highlightEl) return;
+    try {
+      var src = editorEl.value;
+      var rows = HL.highlightLines(src);
+      var html = '';
+      for (var i = 0; i < rows.length; i++) {
+        // 空行给一个零宽空格，否则块高度会塌掉、行号对不齐
+        html += '<span class="cline" data-line="' + (i + 1) + '">' + (rows[i] || '\u200b') + '</span>';
+      }
+      // textarea 会把末尾换行算成一行空行，补一行保持两层高度一致
+      if (src && /\n$/.test(src)) html += '<span class="cline" data-line="' + (rows.length + 1) + '">\u200b</span>';
+      highlightEl.innerHTML = html;
+      highlightEl.scrollTop = editorEl.scrollTop;
+      highlightEl.scrollLeft = editorEl.scrollLeft;
+      layoutCache.lines = null;
+    } catch (e) {
+      // 着色失败不影响编辑，保留 textarea 的可用性
+      highlightEl.textContent = editorEl.value;
+      layoutCache.lines = null;
+    }
+  }
+
+  // ---------- 左右滚动联动（仅编辑模式） ----------
+
+  var layoutCache = { lines: null, blocks: null, lineCount: 0, at: 0 };
+  // 程序化滚动时记下期望值，另一侧收到同样的滚动不再回推，避免两侧互相拉扯
+  var expect = { editor: null, preview: null };
+
+  function invalidateLayout() {
+    layoutCache.lines = null;
+    layoutCache.blocks = null;
+  }
+
+  // 元素相对滚动容器的内容坐标：rect 差值 + 当前 scrollTop，避免依赖 offsetParent 链
+  function contentOffset(el, scroller) {
+    return el.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  }
+
+  // 每行在编辑器里的内容坐标，按首行归零——「第 1 行」就对应 scrollTop = 0，
+// 免得多出来的上内边距把两侧位置顶偏。
+  function lineTops() {
+    if (layoutCache.lines) return layoutCache.lines;
+    var rows = highlightEl ? highlightEl.querySelectorAll('.cline') : [];
+    var tops = [];
+    var base = rows.length ? contentOffset(rows[0], editorEl) : 0;
+    for (var i = 0; i < rows.length; i++) {
+      tops.push({
+        top: contentOffset(rows[i], editorEl) - base,
+        h: rows[i].getBoundingClientRect().height
+      });
+    }
+    layoutCache.lines = tops;
+    layoutCache.lineCount = tops.length;
+    return tops;
+  }
+
+  // 预览里每个带 data-line 的块的内容坐标，同样按首块归零
+  function blockTops() {
+    if (layoutCache.blocks) return layoutCache.blocks;
+    var els = previewEl.querySelectorAll('[data-line]');
+    var list = [];
+    var base = els.length ? contentOffset(els[0], previewWrapEl) : 0;
+    for (var i = 0; i < els.length; i++) {
+      list.push({
+        line: +els[i].getAttribute('data-line'),
+        top: contentOffset(els[i], previewWrapEl) - base,
+        h: els[i].getBoundingClientRect().height
+      });
+    }
+    layoutCache.blocks = list;
+    return list;
+  }
+
+  // 编辑器滚动位置 -> 源码行坐标（0 基，带行内比例）
+  function editorToLine() {
+    var tops = lineTops();
+    if (!tops.length) return 0;
+    var y = editorEl.scrollTop;
+    // 二分找最后一行 top <= y
+    var lo = 0;
+    var hi = tops.length - 1;
+    while (lo < hi) {
+      var mid = (lo + hi + 1) >> 1;
+      if (tops[mid].top <= y) lo = mid;
+      else hi = mid - 1;
+    }
+    var t = tops[lo];
+    var ratio = t.h > 0 ? Math.min(1, Math.max(0, (y - t.top) / t.h)) : 0;
+    return lo + ratio;
+  }
+
+  // 源码行坐标 -> 预览的滚动值
+  function lineToPreviewScroll(pos) {
+    var blocks = blockTops();
+    if (!blocks.length) return null;
+    var i = 0;
+    while (i + 1 < blocks.length && blocks[i + 1].line - 1 <= pos) i++;
+    var cur = blocks[i];
+    var next = blocks[i + 1];
+    if (!next) return cur.top;
+    var span = next.line - cur.line;
+    var ratio = span > 0 ? Math.min(1, Math.max(0, (pos - (cur.line - 1)) / span)) : 0;
+    return cur.top + ratio * (next.top - cur.top);
+  }
+
+  // 预览滚动位置 -> 源码行坐标
+  function previewToLine() {
+    var blocks = blockTops();
+    if (!blocks.length) return 0;
+    var y = previewWrapEl.scrollTop;
+    var i = 0;
+    while (i + 1 < blocks.length && blocks[i + 1].top <= y) i++;
+    var cur = blocks[i];
+    var next = blocks[i + 1];
+    if (!next) return cur.line - 1;
+    var span = next.top - cur.top;
+    var ratio = span > 0 ? Math.min(1, Math.max(0, (y - cur.top) / span)) : 0;
+    return cur.line - 1 + ratio * (next.line - cur.line);
+  }
+
+  // 源码行坐标 -> 编辑器滚动值
+  function lineToEditorScroll(pos) {
+    var tops = lineTops();
+    if (!tops.length) return null;
+    var idx = Math.floor(pos);
+    if (idx >= tops.length) return editorEl.scrollHeight;
+    var t = tops[idx];
+    return t.top + (pos - idx) * t.h;
+  }
+
+  function clampScroll(el, v) {
+    var max = el.scrollHeight - el.clientHeight;
+    return Math.max(0, Math.min(max, Math.round(v)));
+  }
+
+  function syncable() {
+    return state.mode === 'split' && !previewWrapEl.hidden && !editorPaneEl.hidden;
+  }
+
+  // 从编辑器推到预览
+  function pushToPreview() {
+    if (!syncable()) return;
+    var target = lineToPreviewScroll(editorToLine());
+    if (target == null) return;
+    var v = clampScroll(previewWrapEl, target);
+    if (v === previewWrapEl.scrollTop) return;
+    expect.preview = v;
+    previewWrapEl.scrollTop = v;
+  }
+
+  // 从预览推到编辑器
+  function pushToEditor() {
+    if (!syncable()) return;
+    var target = lineToEditorScroll(previewToLine());
+    if (target == null) return;
+    var v = clampScroll(editorEl, target);
+    if (v === editorEl.scrollTop) return;
+    expect.editor = v;
+    editorEl.scrollTop = v;
+    syncHighlightScroll();
+  }
+
+  function syncHighlightScroll() {
+    if (!highlightEl) return;
+    highlightEl.scrollTop = editorEl.scrollTop;
+    highlightEl.scrollLeft = editorEl.scrollLeft;
+  }
+
+  // ---------- 目录 ----------
+
+  function tocHeadings() {
+    return previewEl.querySelectorAll('h1, h2, h3, h4');
+  }
+
+  function setTocOpen(open) {
+    tocPanelEl.hidden = !open;
+    tocRailEl.className = 'toc-rail' + (open ? ' open' : '');
+    tocBtnEl.setAttribute('aria-expanded', open ? 'true' : 'false');
+  }
+
+  function hideToc() {
+    setTocOpen(false);
+    tocRailEl.hidden = true;
+  }
+
+  // 图标贴在版心右边缘上（一半在版心内、一半探到留白里），
+  // right = 留白宽度 - 半个图标；窗口缩放、split 分栏、版心变宽都要重算。
+  function layoutToc() {
+    if (tocRailEl.hidden) return;
+    var wrap = previewWrapEl.getBoundingClientRect();
+    var paper = previewEl.getBoundingClientRect();
+    var gap = paper.width ? wrap.right - paper.right : 0;
+    tocRailEl.style.right = Math.max(0, Math.round(gap - 16)) + 'px';
+  }
+
+  // 渲染后重建：条目顺序就是 DOM 顺序，层级用左缩进体现
+  function rebuildToc() {
+    var heads = tocHeadings();
+    if (!heads.length || previewWrapEl.hidden) {
+      tocPanelEl.textContent = '';
+      hideToc();
+      return;
+    }
+    // 结构没变时保留展开状态，避免编辑时面板一闪一闪
+    var wasOpen = tocPanelEl.hidden === false;
+    tocPanelEl.textContent = '';
+    for (var i = 0; i < heads.length; i++) {
+      var lv = +heads[i].tagName.charAt(1);
+      var item = document.createElement('button');
+      item.type = 'button';
+      item.className = 'toc-item lv-' + lv;
+      item.style.paddingLeft = 8 + (lv - 1) * 12 + 'px';
+      item.textContent = heads[i].textContent.trim() || '（无标题）';
+      item.title = item.textContent;
+      item.setAttribute('data-toc', String(i));
+      tocPanelEl.appendChild(item);
+    }
+    tocRailEl.hidden = false;
+    setTocOpen(wasOpen);
+    layoutToc();
+  }
+
+  function jumpToHeading(index) {
+    var h = tocHeadings()[index];
+    if (!h) return;
+    var offset =
+      h.getBoundingClientRect().top -
+      previewWrapEl.getBoundingClientRect().top +
+      previewWrapEl.scrollTop -
+      12;
+    previewWrapEl.scrollTop = offset > 0 ? offset : 0;
   }
 
   function updateEmpty() {
@@ -117,7 +363,11 @@
 
   function schedulePreview() {
     clearTimeout(schedulePreview._t);
-    schedulePreview._t = setTimeout(renderPreview, 120);
+    schedulePreview._t = setTimeout(function () {
+      renderPreview();
+      // 输入触发的重渲染会把预览拉回顶部，这里按源码当前行重新对齐
+      pushToPreview();
+    }, 120);
   }
 
   function switchMode(next) {
@@ -139,10 +389,18 @@
 
     if (showEditor) {
       editorEl.value = state.text;
+      paintHighlight();
       editorEl.focus();
+      // 切模式不该把文档拽到末尾：显式把两侧滚回顶部再重算对齐
+      editorEl.scrollTop = 0;
+      syncHighlightScroll();
+      previewWrapEl.scrollTop = 0;
     }
     if (showPreview) renderPreview();
+    else hideToc();
     updateEmpty();
+    // 切进编辑模式：把预览对齐到源码当前所在位置
+    if (next === 'split') pushToPreview();
   }
 
   function applyDoc(path, content, dirty, bytes) {
@@ -152,6 +410,7 @@
     state.lastDisk = state.text;
     state.bytes = typeof bytes === 'number' ? bytes : 0;
     editorEl.value = state.text;
+    paintHighlight();
     setDirty(!!dirty);
     updatePath();
     updateMeta();
@@ -419,6 +678,7 @@
     state.text = editorEl.value;
     setDirty(true);
     updateMeta();
+    paintHighlight();
     if (state.mode === 'split') schedulePreview();
   }
 
@@ -513,8 +773,32 @@
     state.text = editorEl.value;
     setDirty(true);
     updateMeta();
+    paintHighlight();
     if (state.mode === 'split') schedulePreview();
   });
+
+  editorEl.addEventListener('scroll', function () {
+    syncHighlightScroll();
+    // 程序化滚动（由预览推过来）不再回推，避免两侧拉扯
+    if (expect.editor != null && Math.abs(editorEl.scrollTop - expect.editor) <= 1) {
+      expect.editor = null;
+      return;
+    }
+    expect.editor = null;
+    pushToPreview();
+  });
+
+  previewWrapEl.addEventListener('scroll', function () {
+    if (expect.preview != null && Math.abs(previewWrapEl.scrollTop - expect.preview) <= 1) {
+      expect.preview = null;
+      return;
+    }
+    expect.preview = null;
+    pushToEditor();
+  });
+
+  // 尺寸变化后行高/块高都会变，缓存必须作废
+  window.addEventListener('resize', invalidateLayout);
 
   editorEl.addEventListener('keydown', function (e) {
     if (e.ctrlKey && (e.key === 's' || e.key === 'S')) {
@@ -531,6 +815,28 @@
   emptyNew.addEventListener('click', newDoc);
   extReloadBtn.addEventListener('click', reloadFromDisk);
   extIgnoreBtn.addEventListener('click', hideExtBanner);
+
+  // 目录：移入展开、移出收起；点图标切换；Esc 收起
+  tocRailEl.addEventListener('mouseenter', function () { setTocOpen(true); });
+  tocRailEl.addEventListener('mouseleave', function () { setTocOpen(false); });
+  tocBtnEl.addEventListener('click', function () {
+    setTocOpen(tocPanelEl.hidden);
+  });
+  tocPanelEl.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('[data-toc]') : null;
+    if (!btn) return;
+    jumpToHeading(+btn.getAttribute('data-toc'));
+    setTocOpen(false);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !tocPanelEl.hidden) setTocOpen(false);
+  });
+
+  // 窗口缩放 / 分栏变化后图标要重新贴回版心边缘
+  window.addEventListener('resize', layoutToc);
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(layoutToc).observe(previewWrapEl);
+  }
 
   // 预览里的链接：外链交给系统浏览器，相对路径明确告知打不开
   previewEl.addEventListener('click', function (e) {

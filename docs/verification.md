@@ -2649,3 +2649,106 @@ v0.1.2 及之前的绿色版与 NSIS 只含 `efto.exe`。0.1.3 起 `efto.exe` �
 体积影响：两个 exe 各自静态链接 V8，绿色版从约 26 MB 增至约 52 MB。
 
 **本次未修**：macOS `.app` 仍只含 `efto`，CLI 是否随包未定（见 `docs/macos-parity-todo.md`）。
+
+## Markdown 文档模式随窗口重排 + 侧边悬浮目录（2026-12-05）
+
+改动：`plugins/markdown` 文档模式正文随窗口宽度重排（clamp 内边距、长内容一律折行、不出横向
+滚动条），并新增预览栏右边缘的目录图标（悬停展开 h1–h4，点条目跳转）。详见
+`docs/specs/2026-12-05-markdown-responsive-and-toc.md`。
+
+已跑：
+
+- `node --check plugins/markdown/main.js`、`ui.js`、`render.js` 通过；
+  `node plugins/markdown/tests/run-all.js`：24 项通过（`render.js` 未改动）。
+- 无头 Edge 探针（临时页放 `.agent-tmp/`，跑完已删）加载与插件同源的静态副本，测试文档含
+  长 URL、60 字符无空格串、长行内代码、5 列宽表格、109 字符代码行。窗口 640 / 1280 / 1920 /
+  2560 四种宽度下（`--window-size`，实测 innerWidth 616 / 1256 / 1896 / 2536）：
+  `documentElement.scrollWidth == clientWidth`、`#previewWrap` 同宽、`.paper` 后代无越界、
+  `pre` / `table` / `code` 的 `scrollWidth <= clientWidth`；版心宽度 542 / 1105 / 1400 / 1400
+  （可用宽度的 88%，宽到 1520px 以上固定 1400px 封顶）；切到 `data-mode="split"` 后右栏
+  （宽 308 / 628 / 948 / 1268）同样全部通过。
+- 同一次探针：6 个标题生成 6 个条目，顺序与 `h1/lv-1 → h4/lv-4 → h2` 层级一致；点「小节 A」后
+  `#previewWrap.scrollTop = 685`（616 宽）/ 478 / 478 / 478，目标标题距预览区顶部 18 / 44px
+  （文档末尾余量不足时滚到底为止）；点击后面板收起；`@media print` 里 `.toc-rail` 为
+  `display: none`（读 CSSOM 断言，需 `--allow-file-access-from-files`）；无标题文档
+  `#tocRail.hidden === true`、条目 0。
+- 目录图标贴边（innerWidth 616 / 756 / 1256 / 1896 / 2536 五档）：按钮右边界减文档右边界
+  恒为 **16px**（按钮左半边压住版心边线），且按钮完整落在预览栏内；按钮垂直中心与预览区
+  中心偏差 0px；面板展开后右边缘在版心内（1280 宽时 1156 ≤ 1180）。切到 split 后同为 16px。
+- 真 efto webview 实测（1400×900 与 660×800 两种窗口）：图标贴在白色文档卡片的右边缘上，
+  窄窗时随版心一起内收，不贴到窗口滚动条边上。
+- 真 efto webview（`target/release/efto.exe --open-file <md> --plugin markdown`，插件目录
+  用 `EFTO_PLUGIN_DIRS` 指向工作区 `plugins/`，否则会用到 exe 同级的旧副本）：796px 窗口下
+  目录图标在右边缘，UIA `Expand` 展开出 4 条，`Invoke`「代码」后代码块滚到可视区；
+  用 `MoveWindow` 压到 520px 宽后，表格单元格与长链接折行，无横向滚动条；
+  放大到 1900×1000 后版心跟到 1400px（截图 `.screenshots/markdown-wide-1920.png`、
+  `markdown-wide-2560.png`）。
+- 注意：改完 CSS 后 WebView2 会继续用磁盘缓存里的旧 `style.css`（`Cache-Control: no-cache`
+  对自定义协议不完全生效），表现为"改了没反应"。实跑前要清
+  `%LOCALAPPDATA%\app.efto.launcher\EBWebView\Default\Cache` 或整页强刷。
+- `node scripts/check-i18n.js`（519 keys）、`node scripts/check-frontend.js` 通过。
+
+没验证：
+
+- 打印预览的实际分页效果（只断言了 `@media print` 隐藏目录）。
+- macOS WKWebView 的悬停展开与 `clamp()` 的 `vw` 表现（见 `docs/macos-parity-todo.md`）。
+- 目录的键盘路径只做了静态核对（按钮可聚焦、`Esc` 收起），未用真实按键走一遍。
+
+## Markdown 源码语法高亮（2026-12-05）
+
+改动：`plugins/markdown` 的编辑模式左栏与源码模式，按 Markdown 语法给源码着色——结构标记
+（`#`、`-`、`>`、`|`、围栏、任务框）用弱化标记色，标题文字、强调文字、行内代码、
+链接地址各自一色。做法是「透明 textarea + 下层高亮层」，见
+`docs/specs/2026-12-05-markdown-source-highlight.md`。
+
+已跑：
+
+- `node --check plugins/markdown/{highlight,ui,render,main}.js` 通过；
+  `node plugins/markdown/tests/run-all.js`：2/2 个测试文件通过
+  （`render-test.js` 24 项 + `highlight-test.js` 27 项）。
+- `highlight-test.js`：输出只含 `span` 标签；`<script>` 被转义；13 组输入（含未闭合标记、
+  空地址图片、空文档、原始 HTML）去掉标签后与原文逐字符一致。
+- 无头 Edge 探针：源码模式与编辑模式下两层 `getBoundingClientRect()` 完全重合，
+  字体/字号/行高/内边距/`tab-size`/`white-space` 逐项相等；textarea
+  `color = rgba(0,0,0,0)`、`caret-color = rgb(238,241,247)`；229 字符文档生成 35 个令牌。
+  折行一致：900px 与 620px 宽下含 300 字符长串 + 30 行标记的文档，两层 `scrollHeight`
+  均为 965 / 989；清空后令牌 0；`scrollTop = 120` 时高亮层同步 120。
+- 真 efto webview（release 二进制 + `EFTO_PLUGIN_DIRS` + 清 WebView2 缓存）目视核对源码模式
+  与编辑模式左栏着色正常（截图 `.screenshots/markdown-highlight-900.png`）。
+
+踩到并修掉的两个坑：
+
+- **`<pre>` 不会像 textarea 那样把末尾换行算作一行空行**。首版两层 `scrollHeight`
+  相差一行（965 vs 940），滚到底时高亮与文字错位；`paintHighlight()` 在末尾换行时补一行后一致。
+- **探针页里点「新建文档」会弹 `window.confirm`**，无头浏览器把它当阻塞对话框，整轮探针
+  超时挂住；改为只改 `textarea.value` 触发 `input`，绕开确认框。
+
+没验证：输入法组词过程中的同步；超大文件（>2000 行）的重绘耗时。
+
+## Markdown 编辑模式左右滚动联动（2026-12-05）
+
+改动：编辑模式下左侧源码与右侧预览双向联动——按「源码行 ↔ 渲染块」映射换算位置，
+不是按滚动比例。`renderMarkdown(src, { lineMap: true })` 给顶层块加 `data-line`，
+高亮层逐行包 `.cline` 以便量出每行（含折行）的真实偏移。见
+`docs/specs/2026-12-05-markdown-scroll-sync.md`。
+
+已跑：
+
+- `node --check` 四份 JS 通过；`node plugins/markdown/tests/run-all.js`：2/2 个测试文件
+  （27 + 27 项）通过。`render-test.js` 新增：默认输出不含 `data-line`；开启后 7 个顶层块
+  行号为 `h1:1,p:3,ul:5,table:8,blockquote:12,pre:14,hr:18`；去掉属性后与默认输出逐字符相等。
+- 无头 Edge 探针（159 行 / 80 块，1400px 与 900px 两种宽度）：编辑器滚到中部 -> 预览跟到
+  `wrapTop 2370`、可见块行号 69；预览滚回 0 -> 编辑器回 0；预览滚到 60% -> 编辑器 `taTop 2629`；
+  同一位置来回滚 5 次位置序列完全一致（`[2370 x5]`）；输入触发防抖重渲染后仍停在 2370。
+- 真 efto 窗口（1200×900）目视：切进编辑模式后两侧都从文档开头对齐，向下滚左侧源码到
+  「附录 / 小节 A–D」时右侧预览停在同一批标题。
+
+踩到并修掉的两个坑：
+
+- **两层各自带上内边距**（编辑器 22px、预览上内边距 + `.paper` 内边距），直接用
+  `offsetTop` 会让「第 1 行」对应不到 `scrollTop = 0`，预览滚到顶时编辑器还停在 22px。
+  改为用 `getBoundingClientRect` 差值 + 当前 `scrollTop` 求内容坐标，并按首行/首块归零。
+- **`switchMode` 里给 textarea 赋值再 `focus()` 会把光标放到文末**，两侧一起被拽到
+  文档末尾。切模式时显式把两侧 `scrollTop` 归零再重算对齐。
+
+没验证：极长文档（>5000 行）首次建表的耗时；预览里图片异步加载改变块高度后的重对齐。

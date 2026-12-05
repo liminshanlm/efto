@@ -141,10 +141,15 @@
     return { html: '<' + tag + '>' + items.join('') + '</' + tag + '>', next: i };
   }
 
-  function render(src) {
+  function render(src, opts) {
+    var map = !!(opts && opts.lineMap);
     var lines = String(src == null ? '' : src).replace(/\r\n?/g, '\n').split('\n');
     var out = [];
     var i = 0;
+    // lineMap：给每个顶层块标上它在源码里的起始行号（1 起），供编辑模式左右滚动联动换算
+    function push(html, start) {
+      out.push(map ? html.replace(/^<([a-z0-9]+)/, '<$1 data-line="' + (start + 1) + '"') : html);
+    }
     while (i < lines.length) {
       var line = lines[i];
       if (!line.trim()) {
@@ -154,6 +159,7 @@
 
       var fence = /^ {0,3}```\s*([^\s`]*)\s*$/.exec(line);
       if (fence) {
+        var start = i;
         var lang = fence[1];
         var buf = [];
         i++;
@@ -163,12 +169,12 @@
         }
         i++; // 跳过结束围栏；缺失时按“延伸到文末”收尾（与常见实现一致）
         var cls = lang ? ' class="language-' + esc(lang) + '"' : '';
-        out.push('<pre><code' + cls + '>' + esc(buf.join('\n')) + '</code></pre>');
+        push('<pre><code' + cls + '>' + esc(buf.join('\n')) + '</code></pre>', start);
         continue;
       }
 
       if (isHr(line)) {
-        out.push('<hr>');
+        push('<hr>', i);
         i++;
         continue;
       }
@@ -176,18 +182,19 @@
       var h = /^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
       if (h) {
         var lv = h[1].length;
-        out.push('<h' + lv + '>' + inline(h[2]) + '</h' + lv + '>');
+        push('<' + 'h' + lv + '>' + inline(h[2]) + '</h' + lv + '>', i);
         i++;
         continue;
       }
 
       if (/^ {0,3}>/.test(line)) {
+        var qStart = i;
         var quote = [];
         while (i < lines.length && /^ {0,3}>/.test(lines[i])) {
           quote.push(lines[i].replace(/^ {0,3}> ?/, ''));
           i++;
         }
-        out.push('<blockquote>' + render(quote.join('\n')) + '</blockquote>');
+        push('<blockquote>' + render(quote.join('\n')) + '</blockquote>', qStart);
         continue;
       }
 
@@ -196,19 +203,22 @@
         i + 1 < lines.length &&
         isTableSep(lines[i + 1])
       ) {
+        var tStart = i;
         var table = parseTable(lines, i);
-        out.push(table.html);
+        push(table.html, tStart);
         i = table.next;
         continue;
       }
 
       if (isList(line)) {
+        var lStart = i;
         var list = parseList(lines, i);
-        out.push(list.html);
+        push(list.html, lStart);
         i = list.next;
         continue;
       }
 
+      var pStart = i;
       var para = [];
       while (i < lines.length && lines[i].trim() && !isBlockStart(lines[i])) {
         para.push(lines[i].trim());
@@ -219,7 +229,7 @@
         para.push(lines[i].trim());
         i++;
       }
-      out.push('<p>' + inline(para.join('\n')).replace(/\n/g, '<br>') + '</p>');
+      push('<p>' + inline(para.join('\n')).replace(/\n/g, '<br>') + '</p>', pStart);
     }
     return out.join('\n');
   }

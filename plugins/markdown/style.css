@@ -135,6 +135,12 @@ body {
 
 html[data-theme="light"] .seg-item.on { background: #fff; }
 
+/* 浅色主题下的高亮令牌 */
+html[data-theme="light"] .tok-heading { color: #2f5fcc; }
+html[data-theme="light"] .tok-code { color: #1f9d63; }
+html[data-theme="light"] .tok-block { color: #1f9d63; }
+html[data-theme="light"] .tok-fence { color: #8aa0cc; }
+
 .top-actions {
   display: flex;
   align-items: center;
@@ -227,13 +233,16 @@ html[data-theme="light"] .seg-item.on { background: #fff; }
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: 26px 30px 44px;
+  /* 窗口变窄时先收内边距，版心才拿得到宽度 */
+  padding: clamp(12px, 3vw, 26px) clamp(6px, 2.2vw, 30px) 44px;
 }
 
 .paper {
-  max-width: 780px;
+  /* 跟着窗口放大：宽屏吃满九成上下可用宽度，再宽也留 1400px 上限 */
+  width: 92%;
+  max-width: 1400px;
   margin: 0 auto;
-  padding: 52px 60px 64px;
+  padding: 52px clamp(20px, 4vw, 72px) 64px;
   background: var(--paper);
   border: 1px solid var(--border);
   border-radius: 10px;
@@ -241,31 +250,77 @@ html[data-theme="light"] .seg-item.on { background: #fff; }
   user-select: text;
 }
 
+/* 源码高亮：透明 textarea 叠在着色层上面，两层字体与内边距必须完全一致 */
+.editor-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.editor-highlight,
 .editor {
-  display: block;
-  width: 100%;
-  height: 100%;
   margin: 0;
   padding: 30px 40px 60px;
   border: 0;
-  outline: none;
-  resize: none;
-  background: var(--bg);
-  color: var(--text);
   font: 13.5px/1.8 "Cascadia Code", "Consolas", "Microsoft YaHei UI", monospace;
   tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.editor-highlight {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  color: var(--text-2);
+  background: var(--bg);
+}
+
+/* 逐行包成块：行高与 textarea 一致，空行给零宽空格撑住 */
+.cline { display: block; }
+
+.editor {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+  resize: none;
+  background: transparent;
+  /* 文字交给下层着色层显示，只保留光标与选区 */
+  color: transparent;
+  caret-color: var(--text);
   user-select: text;
 }
 
 .editor::placeholder { color: var(--text-3); }
+.editor::selection { background: var(--accent-soft); }
+
+/* 高亮令牌 */
+.tok-mark { color: var(--text-3); }
+.tok-heading { color: var(--accent-hover); font-weight: 600; }
+.tok-strong { color: var(--text); font-weight: 650; }
+.tok-em { color: var(--text); font-style: italic; }
+.tok-del { color: var(--text-3); text-decoration: line-through; }
+.tok-code { color: var(--ok); }
+.tok-block { color: var(--ok); }
+.tok-link { color: var(--accent); text-decoration: underline; }
+.tok-fence { color: var(--accent-line); }
+.tok-lang { color: var(--text-3); }
 
 /* 编辑模式：左源码右预览 */
 .workspace[data-mode="split"] .preview-wrap {
   border-left: 1px solid var(--border);
-  padding: 18px 22px 32px;
+  padding: 18px clamp(8px, 1.6vw, 22px) 32px;
 }
 
-.workspace[data-mode="split"] .paper { padding: 28px 30px 40px; }
+.workspace[data-mode="split"] .paper { padding: 28px clamp(16px, 2.6vw, 30px) 40px; }
+.workspace[data-mode="split"] .editor-highlight,
 .workspace[data-mode="split"] .editor { padding: 22px 24px 48px; }
 
 /* ---------- 空状态 ---------- */
@@ -437,6 +492,7 @@ html[data-theme="light"] .seg-item.on { background: #fff; }
   line-height: 1.85;
   color: var(--text);
   word-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 .markdown-body > :first-child { margin-top: 0; }
@@ -495,7 +551,9 @@ html[data-theme="light"] .seg-item.on { background: #fff; }
 .markdown-body pre {
   margin: 1em 0;
   padding: 14px 18px;
-  overflow-x: auto;
+  /* 长行在窗口内折行，不出现横向滚动条 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
   border-radius: 9px;
   background: var(--code-bg);
   border: 1px solid var(--border);
@@ -503,14 +561,107 @@ html[data-theme="light"] .seg-item.on { background: #fff; }
 
 .markdown-body pre code { padding: 0; background: transparent; font-size: 12.5px; line-height: 1.7; }
 
-.markdown-body table { width: 100%; margin: 1em 0; border-collapse: collapse; font-size: 0.94em; }
+.markdown-body table {
+  width: 100%;
+  max-width: 100%;
+  margin: 1em 0;
+  border-collapse: collapse;
+  font-size: 0.94em;
+}
+
 .markdown-body th,
-.markdown-body td { padding: 7px 12px; border: 1px solid var(--border-strong); }
+.markdown-body td {
+  padding: 7px 12px;
+  border: 1px solid var(--border-strong);
+  /* 窄窗口下单元格内文字折行，单行变高而不是撑宽 */
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
 .markdown-body th { background: var(--code-bg); font-weight: 600; }
 
 .markdown-body hr { margin: 1.8em 0; border: 0; border-top: 1px solid var(--border-strong); }
 
 .markdown-body img { max-width: 100%; border-radius: 8px; }
+
+/* ---------- 目录 ---------- */
+
+/* 贴在文档（.paper）右边缘，垂直居中；right 由 ui.js 的 layoutToc 按版心位置改写 */
+.toc-rail {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  transform: translateY(-50%);
+  z-index: 10;
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  padding: 6px 0 6px 6px;
+}
+
+.toc-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--card);
+  color: var(--text-3);
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.toc-btn svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.toc-btn:hover,
+.toc-rail.open .toc-btn { background: var(--hover); color: var(--text); }
+.toc-btn:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+
+.toc-panel {
+  width: 260px;
+  max-width: calc(100vw - 24px);
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  margin-right: 8px;
+  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--card);
+  box-shadow: var(--shadow);
+}
+
+.toc-item {
+  display: block;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.toc-item:hover { background: var(--hover); color: var(--text); }
+.toc-item:focus-visible { outline: none; box-shadow: 0 0 0 2px var(--accent-soft); }
+.toc-item.lv-1 { color: var(--text); font-weight: 600; }
 
 /* ---------- 打印 ---------- */
 
@@ -518,7 +669,7 @@ html[data-theme="light"] .seg-item.on { background: #fff; }
   @page { margin: 18mm 16mm; }
 
   html, body { height: auto; overflow: visible; background: #fff; color: #111; }
-  .topbar, .toolbar, .foot, .empty, .drop-mask, .toast, .editor-pane { display: none !important; }
+  .topbar, .toolbar, .foot, .empty, .drop-mask, .toast, .editor-wrap, .toc-rail { display: none !important; }
   .app, .workspace, .preview-wrap { display: block; height: auto; min-height: 0; overflow: visible; }
   .preview-wrap { padding: 0; }
   .paper {

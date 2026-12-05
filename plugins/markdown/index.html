@@ -98,8 +98,11 @@
 
     <main id="workspace" class="workspace" data-mode="preview">
       <div id="editorPane" class="editor-pane" hidden>
-        <textarea id="editor" class="editor" spellcheck="false"
-          placeholder="在这里写 Markdown，Ctrl+S 保存，Ctrl+E 切换模式"></textarea>
+        <div class="editor-wrap">
+          <pre id="highlight" class="editor-highlight" aria-hidden="true"></pre>
+          <textarea id="editor" class="editor" spellcheck="false"
+            placeholder="在这里写 Markdown，Ctrl+S 保存，Ctrl+E 切换模式"></textarea>
+        </div>
       </div>
 
       <div id="previewWrap" class="preview-wrap">
@@ -114,6 +117,17 @@
             <button id="emptyNew" class="btn" type="button">新建文档</button>
           </div>
         </div>
+      </div>
+
+      <div id="tocRail" class="toc-rail" hidden>
+        <button id="tocBtn" class="toc-btn" type="button" title="目录" aria-label="文档目录"
+          aria-expanded="false" aria-controls="tocPanel">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.5 6h2M4.5 12h2M4.5 18h2" />
+            <path d="M9.5 6H20M9.5 12H20M9.5 18H20" />
+          </svg>
+        </button>
+        <nav id="tocPanel" class="toc-panel" aria-label="文档目录" hidden></nav>
       </div>
 
       <div id="dropMask" class="drop-mask" hidden>
@@ -132,6 +146,7 @@
   </div>
 
   <script src="render.js"></script>
+  <script src="highlight.js"></script>
   <script src="ui.js"></script>
 </body>
 
