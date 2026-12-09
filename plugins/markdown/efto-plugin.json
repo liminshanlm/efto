@@ -1,8 +1,8 @@
 {
   "name": "markdown",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": { "efto": ">=0.1.0" },
-  "description": "Markdown 预览与编辑：文档/源码双模式、打开与拖入文件、保存、导出 HTML 与打印",
+  "description": "Markdown 预览与编辑：文档/源码双模式、随窗口重排、侧边目录、源码语法高亮、编辑与预览滚动联动；打开与拖入文件、保存、导出 HTML 与打印",
   "main": "main.js",
   "index": "index.html",
   "logo": "logo.png",
