@@ -137,9 +137,20 @@ mod imp {
     }
 
     /// 发送 Ctrl+<vk>。
+    ///
+    /// 发送前先补发一组修饰键的 keyup：热键触发时用户手指可能还按着 Alt（通用动作
+    /// `Ctrl+Alt+Space`、划词翻译 `Ctrl+Alt+T` 都是三键组合），此时注入的 Ctrl+C 会
+    /// 变成 Ctrl+Alt+C，目标应用根本不复制——表现出来就是"没抓到选中文本"。
+    /// 只释放不补按：用户松手时的真实 keyup 是空操作，反而不会留下卡住的修饰键。
     pub fn send_chord(vk: u16) {
         const VK_CONTROL: u16 = 0x11;
+        const VK_MENU: u16 = 0x12;
+        const VK_SHIFT: u16 = 0x10;
+        const VK_LWIN: u16 = 0x5B;
         let inputs = [
+            key(VK_MENU, true),
+            key(VK_SHIFT, true),
+            key(VK_LWIN, true),
             key(VK_CONTROL, false),
             key(vk, false),
             key(vk, true),
@@ -324,6 +335,10 @@ mod imp {
     }
 
     /// 向系统事件流发一次 Cmd+<key>（按下+抬起各一个事件）。
+    ///
+    /// flags 里只带 Cmd：热键触发时用户可能还按着 Option（划词翻译 `Ctrl+Alt+T`
+    /// 在 mac 上对应 Cmd+Option+T），把 Option 一起带进事件会让目标应用收到
+    /// Cmd+Option+C 而根本不复制——表现出来就是"没抓到选中文本"。
     fn post_cmd_key(key: CGKeyCode) -> Result<(), String> {
         for key_down in [true, false] {
             let Some(ev) = CGEvent::new_keyboard_event(None, key, key_down) else {

@@ -234,11 +234,12 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
                 open_file_from_args(&handle, &path, plugin.as_deref());
             }
             tracing::info!(
-                "就绪：应用 {} 个，插件 {} 个，热键 {}，通用动作 {}",
+                "就绪：应用 {} 个，插件 {} 个，热键 {}，通用动作 {}，划词翻译 {}",
                 data.index.read().len(),
                 data.registry.read().len(),
                 hotkey::current().unwrap_or_default(),
-                hotkey::current_ua().unwrap_or_else(|| "未启用".into())
+                hotkey::current_ua().unwrap_or_else(|| "未启用".into()),
+                hotkey::current_st().unwrap_or_else(|| "未启用".into())
             );
             Ok(())
         })

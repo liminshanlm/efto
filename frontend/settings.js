@@ -273,6 +273,7 @@
     renderToolOrder();
     $('uaEnabled').checked = s.universal_actions_enabled !== false;
     $('uaHotkey').value = s.universal_actions_hotkey || 'Ctrl+Alt+Space';
+    $('stHotkey').value = s.selection_translate_hotkey || '';
     engines = (s.web_searches || []).slice();
     renderEngines();
     renderEngineSelect(s.web_search_engine || '');
@@ -621,7 +622,8 @@
           command_timeout_secs: Number($('commandTimeout').value) || 10,
           command_run_mode: commandModeValue(),
           universal_actions_enabled: $('uaEnabled').checked,
-          universal_actions_hotkey: $('uaHotkey').value.trim()
+          universal_actions_hotkey: $('uaHotkey').value.trim(),
+          selection_translate_hotkey: $('stHotkey').value.trim()
         };
         return invoke('set_settings', { patch: patch });
       })
@@ -1751,6 +1753,9 @@
   }
 
   HOTKEY_TOOLS.forEach(function (pair) { bindHotkeyCapture(pair[1]); });
+  // 通用动作热键与划词翻译热键同样是"按键捕获"输入框
+  bindHotkeyCapture('uaHotkey');
+  bindHotkeyCapture('stHotkey');
 
   function saveHotkeys() {
     var hint = $('hotkeysHint');
@@ -1790,10 +1795,13 @@
         loadFileSearch();
         loadPlugins();
         loadPermissions();
-        // 热键占位符是展示文案，按平台装饰（录入/存储仍是 Tauri 语法）
+        // 热键占位符是展示文案，按平台装饰（录入/存储仍是 Tauri 语法）。
+        // 三个热键输入框的 id 前缀不同，用一份显式列表而不是 id^="hk" 前缀选择器。
         if (window.eftoI18n && window.eftoI18n.decorateKeys) {
           var dk = window.eftoI18n.decorateKeys;
-          document.querySelectorAll('input[id^="hk"]').forEach(function (el) {
+          var keyInputs = document.querySelectorAll(
+            'input[id^="hk"], #uaHotkey, #stHotkey');
+          keyInputs.forEach(function (el) {
             if (el.placeholder) el.placeholder = dk(el.placeholder);
           });
         }

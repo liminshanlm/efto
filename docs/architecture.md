@@ -355,6 +355,19 @@ HTML5 dnd（WKWebView 里 `dragover` 不稳），6px 阈值区分点击与拖动
   "翻译"与"AI 追问"：翻译按内置动作调用无 UI 后端插件（`efto.output` 结果内联到主窗口），
   AI 插件自行打开 UI 并通过 `onPluginEnter` 的 payload 预填选中文本；执行前复核模型与插件，
   菜单过期时返回明确错误而不是静默失败。
+- **划词翻译热键**：第三个全局热键（Windows 默认 `Ctrl+Alt+T`、macOS 默认 `CmdOrCtrl+Alt+T`
+  即 Command+Option+T；设置 → 启动器 可改，留空即不绑定）
+  触发 `universal::translate_selection`，走与通用动作相同的抓取方式（记住前台窗口 → `SendInput`
+  发 `Ctrl+C` → 读剪贴板），但**不弹动作菜单**：抓到文本后拼成 `翻译 <文本>`，经
+  `windows::show_main_prefill` 显示主窗口并推 `main:prefill` 事件，页面写入输入框、
+  发起一次搜索并在唯一命中是插件行时自动执行，结果内联在搜索框下方。
+  **先查权限再抓取**：缺辅助功能权限（macOS）时按 `PrefillIssue::NoPermission` 直接失败，
+  不进入抓取流程——否则"剪贴板没变"会把"没授权"谎报成"没选中"。
+  抓取前后各读一次剪贴板，文本没变就视为"没抓到选区"（`PrefillIssue::NoSelection`，
+  `Ctrl+C` 无选区时多数应用不改剪贴板），此时只填触发词并提示，**不**拿旧剪贴板充作选区；
+  超过 8192 字符截断并补省略号。
+  该热键与唤起热键/通用动作热键冲突时由 `Settings::normalize_selection_translate` 退到默认值、
+  再退备用键位，仍冲突则置空；单项热键与它冲突的直接丢弃。
 - **单项热键**：`settings.tool_hotkeys` 把工具 id 映射到 Tauri 加速键，默认 `Ctrl+Alt+1..7`
   依次对应 `config::DEFAULT_TOOLS`（颜色提取器/便签纸不默认占用热键）；默认值挂在 `Settings::default()` 上（`#[serde(default)]` 只补缺失字段），
   设置页清空后保存的是显式空表，不会被重新补回，否则"解绑"永远无效。

@@ -5,12 +5,14 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use serde_json::json;
 use tauri::{AppHandle, Emitter, EventTarget, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use efto_core::config::ThemeMode;
 
 use crate::preview::PreviewPayload;
 use crate::state::Shared;
+use crate::universal::PrefillIssue;
 
 pub const MAIN_LABEL: &str = "main";
 /// 设置窗口（tauri.conf.json 里常驻隐藏，打开时 show）。
@@ -266,6 +268,34 @@ pub fn show_main_quiet(app: &AppHandle) {
                 let _ = w.show();
             }
             let _ = w.set_focus();
+        }
+    });
+}
+
+/// 显示主窗口并把一段预填内容交给页面（划词翻译：抓到的选中文本）。
+///
+/// 不发 `main:show`：页面的 `main:show` 处理器会清空输入并重新搜索，
+/// 与"预填 + 执行"冲突。预填内容走独立事件，由页面自己写入输入框后执行。
+/// `issue` 非空时页面不自动执行，并按原因给提示（`no_selection` / `no_permission`）。
+pub fn show_main_prefill(app: &AppHandle, query: &str, issue: Option<PrefillIssue>) {
+    if screenshot_session_active(app) || color_picker_overlay_open(app) {
+        return;
+    }
+    let inner = app.clone();
+    let query = query.to_string();
+    let reason = issue.map(|i| i.as_str());
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = inner.get_webview_window(MAIN_LABEL) {
+            restore_after_park(&w);
+            let _ = w.show();
+            let _ = w.set_focus();
+            let _ = w.emit_to(
+                EventTarget::window(MAIN_LABEL),
+                "main:prefill",
+                json!({ "query": query, "reason": reason }),
+            );
+        } else {
+            tracing::warn!("主窗口不存在，无法预填");
         }
     });
 }

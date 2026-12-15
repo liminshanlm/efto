@@ -17,6 +17,8 @@ use crate::windows;
 static CURRENT: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
 /// 当前生效的通用动作热键；未启用/未注册为 `None`。
 static CURRENT_UA: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
+/// 当前生效的划词翻译热键；未绑定/未注册为 `None`。
+static CURRENT_ST: Lazy<Mutex<Option<String>>> = Lazy::new(|| Mutex::new(None));
 /// 当前生效的单项热键：(热键, 工具 id)。
 static CURRENT_ITEMS: Lazy<Mutex<Vec<(String, String)>>> = Lazy::new(|| Mutex::new(Vec::new()));
 
@@ -28,6 +30,10 @@ pub fn current_ua() -> Option<String> {
     CURRENT_UA.lock().ok().and_then(|g| g.clone())
 }
 
+pub fn current_st() -> Option<String> {
+    CURRENT_ST.lock().ok().and_then(|g| g.clone())
+}
+
 pub fn current_items() -> Vec<(String, String)> {
     CURRENT_ITEMS
         .lock()
@@ -36,7 +42,7 @@ pub fn current_items() -> Vec<(String, String)> {
 }
 
 pub fn rebind(app: &AppHandle) -> Result<(), String> {
-    let (want, ua, items) = {
+    let (want, ua, st, items) = {
         let shared = app.state::<Shared>();
         let s = shared.settings.lock();
         // 通用动作在部分平台未实现（见 BuiltinAction::supported_on_platform）：
@@ -48,14 +54,28 @@ pub fn rebind(app: &AppHandle) -> Result<(), String> {
         } else {
             None
         };
+        let st = {
+            // 划词翻译同样依赖"发 Ctrl+C + 读剪贴板"，平台不支持时不注册
+            let keys = s.selection_translate_hotkey.trim().to_string();
+            if keys.is_empty()
+                || !efto_core::search::BuiltinAction::UniversalActions.supported_on_platform()
+            {
+                None
+            } else {
+                Some(keys)
+            }
+        };
         let items: Vec<(String, String)> = s
             .tool_hotkeys
             .iter()
             .map(|(tool, keys)| (keys.clone(), tool.clone()))
             .collect();
-        (s.hotkey.clone(), ua, items)
+        (s.hotkey.clone(), ua, st, items)
     };
-    if current().as_deref() == Some(want.as_str()) && current_ua() == ua && current_items() == items
+    if current().as_deref() == Some(want.as_str())
+        && current_ua() == ua
+        && current_st() == st
+        && current_items() == items
     {
         return Ok(());
     }
@@ -64,18 +84,44 @@ pub fn rebind(app: &AppHandle) -> Result<(), String> {
     if let Ok(mut g) = CURRENT.lock() {
         *g = Some(want.clone());
     }
-    if let Some(ua) = ua {
+    let ua_bound = if let Some(ua) = ua {
         if ua.eq_ignore_ascii_case(&want) {
             tracing::warn!("通用动作热键与唤起热键相同（{ua}），跳过注册");
+            None
         } else {
             // 第二个热键注册失败不影响唤起热键：记日志，设置页仍能正常保存。
             match register_universal_actions(app, &ua) {
                 Ok(()) => {
                     if let Ok(mut g) = CURRENT_UA.lock() {
-                        *g = Some(ua);
+                        *g = Some(ua.clone());
+                    }
+                    Some(ua)
+                }
+                Err(e) => {
+                    tracing::error!("通用动作热键注册失败: {e}");
+                    None
+                }
+            }
+        }
+    } else {
+        None
+    };
+    if let Some(st) = st {
+        // 归一化已保证三者互不相同；这里只挡"手改 settings.json 后注册不上"的直接冲突。
+        let clash = st.eq_ignore_ascii_case(&want)
+            || ua_bound
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(&st));
+        if clash {
+            tracing::warn!("划词翻译热键与其它热键相同（{st}），跳过注册");
+        } else {
+            match register_selection_translate(app, &st) {
+                Ok(()) => {
+                    if let Ok(mut g) = CURRENT_ST.lock() {
+                        *g = Some(st);
                     }
                 }
-                Err(e) => tracing::error!("通用动作热键注册失败: {e}"),
+                Err(e) => tracing::error!("划词翻译热键注册失败: {e}"),
             }
         }
     }
@@ -125,6 +171,22 @@ fn register_universal_actions(app: &AppHandle, accel: &str) -> Result<(), String
     Ok(())
 }
 
+/// 划词翻译热键：抓前台选中文本并预填搜索框直接翻译（逻辑在 `universal`）。
+fn register_selection_translate(app: &AppHandle, accel: &str) -> Result<(), String> {
+    let shortcut = Shortcut::from_str(accel)
+        .map_err(|e| format!("划词翻译热键 {accel} 无效: {e}"))?;
+    let app2 = app.clone();
+    app.global_shortcut()
+        .on_shortcut(shortcut, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                crate::universal::translate_selection(&app2);
+            }
+        })
+        .map_err(|e| format!("注册划词翻译热键 {accel} 失败: {e}"))?;
+    tracing::info!("划词翻译热键已绑定: {accel}");
+    Ok(())
+}
+
 fn register_tool(app: &AppHandle, accel: &str, tool: &str) -> Result<(), String> {
     let shortcut =
         Shortcut::from_str(accel).map_err(|e| format!("单项热键 {accel} 无效: {e}"))?;
@@ -149,6 +211,9 @@ pub fn unbind(app: &AppHandle) {
         *g = None;
     }
     if let Ok(mut g) = CURRENT_UA.lock() {
+        *g = None;
+    }
+    if let Ok(mut g) = CURRENT_ST.lock() {
         *g = None;
     }
     if let Ok(mut g) = CURRENT_ITEMS.lock() {

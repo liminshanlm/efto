@@ -2511,6 +2511,9 @@ pub struct SettingsPatch {
     /// 通用动作热键；与唤起热键相同时后端会自动换一个可用键位。
     #[serde(default)]
     pub universal_actions_hotkey: Option<String>,
+    /// 划词翻译热键；空字符串表示不绑定。
+    #[serde(default)]
+    pub selection_translate_hotkey: Option<String>,
     /// 自定义网页搜索引擎（整体替换）。
     #[serde(default)]
     pub web_searches: Option<Vec<efto_core::websearch::WebSearch>>,
@@ -2537,6 +2540,7 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
             s.universal_actions_hotkey.clone(),
         );
         let before_tool_hk = s.tool_hotkeys.clone();
+        let before_st = s.selection_translate_hotkey.clone();
         if let Some(v) = patch.hotkey {
             s.hotkey = v;
         }
@@ -2621,6 +2625,9 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
         if let Some(v) = patch.universal_actions_hotkey {
             s.universal_actions_hotkey = v;
         }
+        if let Some(v) = patch.selection_translate_hotkey {
+            s.selection_translate_hotkey = v;
+        }
         if let Some(v) = patch.web_searches {
             s.web_searches = v;
         }
@@ -2638,6 +2645,7 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
         s.normalize_models();
         s.normalize_command();
         s.normalize_universal_actions();
+        s.normalize_selection_translate();
         s.normalize_web_searches();
         s.normalize_tool_hotkeys();
         s.save().map_err(|e| e.to_string())?;
@@ -2647,7 +2655,10 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
                 s.universal_actions_hotkey.clone(),
             );
         (
-            s.hotkey != before || ua_changed || s.tool_hotkeys != before_tool_hk,
+            s.hotkey != before
+                || ua_changed
+                || s.selection_translate_hotkey != before_st
+                || s.tool_hotkeys != before_tool_hk,
             s.theme != before_theme,
             s.language != before_language,
         )

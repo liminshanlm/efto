@@ -30,6 +30,12 @@ or open the selected link/path. With a model configured in Settings → Model an
 (`translate`) / AI chat (`ai-chat`) plugins installed, the menu also offers "Translate selection"
 (results inline in the main window) and "Ask AI" (opens the AI plugin with the selected text).
 
+The selection-translate hotkey defaults to `Ctrl+Alt+T` (change it in Settings → Launcher; leave it empty to unbind):
+select text in any window, press it, and the search box opens with "翻译 <selected text>" already filled in and
+the translation shown immediately — no action menu to click through. With nothing selected you only get a
+"no selected text captured" notice; the previous clipboard content is never translated in its place.
+Selections longer than about 8000 characters are truncated.
+
 ## 2. App Search and Launch
 
 - The index covers Start Menu, Desktop shortcuts, registry App Paths, and common install folders; `.lnk` files are resolved to their real targets.
@@ -125,7 +131,7 @@ Settings has eight pages:
 
 - **General**
   - Appearance: theme (system / dark / light).
-  - Launcher: global hotkey, Universal Actions hotkey and toggle, max results, hide on blur, always on top, launch at login (Windows only).
+  - Launcher: global hotkey, Universal Actions hotkey and toggle, selection-translate hotkey, max results, hide on blur, always on top, launch at login (Windows only).
     Launch at login writes an `efto` value under `HKCU\...\CurrentVersion\Run`; no admin rights and no scheduled task are involved.
     The switch applies immediately, no "Save" needed. If the program moves (different folder, a rebuilt debug binary), the next start
     rewrites the value to the current `efto.exe`; a disabled entry is never turned on by that. Disabling efto on Task Manager's Startup

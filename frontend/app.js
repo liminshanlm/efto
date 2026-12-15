@@ -1294,6 +1294,46 @@
       focusInput();
       if (!q.value.trim()) search();
     });
+    // 划词翻译热键：宿主已经抓好了选中文本，这里只写入输入框并执行一次。
+    // p.reason 非空表示宿主没能拿到选区：no_selection（没选中）或 no_permission
+    // （macOS 未授予辅助功能）。两者提示不同、都不自动执行。
+    listen('main:prefill', function (p) {
+      var text = (p && typeof p.query === 'string') ? p.query : '';
+      var reason = (p && typeof p.reason === 'string') ? p.reason : '';
+      windowOpsActive = false;
+      closeFileMenu();
+      shiftHeld = false;
+      previewSuppressed = false;
+      imeComposing = false;
+      imeLastInputAt = 0;
+      q.value = text;
+      focusInput();
+      if (reason === 'no_permission') {
+        toast(T('main.toast.noPermission',
+          '缺少辅助功能权限，无法读取选中文字：请在 设置 → 权限 中授权后重试'), true);
+      } else if (reason === 'no_selection') {
+        toast(T('main.toast.noSelection',
+          '没有抓到选中的文本：先在其它窗口选中要翻译的内容'), true);
+      }
+      if (!text.trim()) { hits = []; active = 0; render(''); empty.hidden = false; return; }
+      invoke('search', { query: text })
+        .then(function (res) {
+          hits = res || [];
+          active = 0;
+          render(text);
+          status.textContent = hits.length
+            ? TF('main.status.results', { n: hits.length }, hits.length + ' 条结果')
+            : T('main.status.noResult', '没有匹配项');
+          // 只在"抓到了文本且唯一命中是插件行"时自动执行：
+          // 多结果时交给用户挑，免得误触发一次模型调用。
+          if (!reason && hits.length === 1 && hits[0].kind === 'plugin') run(0);
+        })
+        .catch(function (e) {
+          hits = [];
+          render(text);
+          toast(T('main.status.searchFailedDetail', '搜索失败：') + e, true);
+        });
+    });
     listen('preview:closed', function () {
       // 预览被收起（预览页关闭按钮 / Shift 关闭）：只同步"窗口已关"。
       // 不改 shiftHeld、也不清按住计时器——按住状态只由 keydown/keyup 维护，

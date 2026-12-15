@@ -2,10 +2,41 @@
 //!
 //! 抓取方式是模拟 Ctrl+C 后读剪贴板——不注入键盘钩子、不读取控件内容。
 //! 动作本身（复制 / 纯文本粘贴 / 浏览器搜索 / 打开链接）都在命令层执行。
+//!
+//! 划词翻译（[`translate_selection`]）复用同一套抓取方式，但不弹菜单：抓到文本后
+//! 直接把「翻译 <文本>」预填进搜索框并立即执行，少两跳（弹菜单、点菜单）。
 
 use tauri::{AppHandle, Manager};
 
 use crate::state::Shared;
+
+/// 划词翻译一次能处理的最大字符数。超长多半是误选了整篇文档，
+/// 直接把全文喂给模型既慢又没必要；截断后照常翻译并在结果里注明。
+pub const MAX_SELECTION_CHARS: usize = 8192;
+
+/// 划词翻译的触发词，必须与 `plugins/translate` 清单里的 cmd 一致。
+pub const TRANSLATE_TRIGGER: &str = "翻译";
+
+/// 预填失败的原因：页面据此给不同提示，不能把两者混成一句。
+///
+/// `NoPermission` 是 macOS 独占场景（Windows 恒有权限），但枚举不按平台切分：
+/// 前端只认字符串，宿主侧多一个变体比让前端做平台判断更安全。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrefillIssue {
+    /// 抓到了空内容：用户没选中文字（多数应用在无选区时不改剪贴板）。
+    NoSelection,
+    /// 系统拒绝键盘模拟（macOS 未授予辅助功能）：压根没尝试抓取。
+    NoPermission,
+}
+
+impl PrefillIssue {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PrefillIssue::NoSelection => "no_selection",
+            PrefillIssue::NoPermission => "no_permission",
+        }
+    }
+}
 
 /// 热键触发：记录前台窗口 → 复制选中内容 → 打开动作窗口。
 pub fn capture(app: &AppHandle) {
@@ -14,6 +45,62 @@ pub fn capture(app: &AppHandle) {
     std::thread::sleep(std::time::Duration::from_millis(150));
     let text = read_clipboard_text();
     open(app, text);
+}
+
+/// 划词翻译热键：抓前台选中文本，预填「翻译 <文本>」并直接执行。
+///
+/// 抓不到选中文本（剪贴板内容没变或为空）时只打开搜索框并提示，**不**把旧剪贴板
+/// 当作选区翻译——旧内容与这次按键无关，误翻译比不翻译更糟。
+/// 热键回调在事件线程上，这里要发按键、等剪贴板，所以整体挪到独立线程。
+pub fn translate_selection(app: &AppHandle) {
+    crate::guide::remember_foreground();
+    let app = app.clone();
+    std::thread::spawn(move || {
+        // 必须先查权限再做任何抓取：没有辅助功能时 CGEvent 一个都不发、剪贴板不变，
+        // 下面的"剪贴板没变"判据会把"没授权"谎报成"没选中"，用户会去反复选文字。
+        if !crate::permissions::accessibility_trusted() {
+            tracing::warn!("划词翻译：缺少辅助功能权限，无法模拟按键抓取选中文本");
+            crate::windows::show_main_prefill(
+                &app,
+                &prefill_query(""),
+                Some(PrefillIssue::NoPermission),
+            );
+            return;
+        }
+        let before = read_clipboard_text();
+        crate::winclip::send_copy();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        let after = read_clipboard_text();
+        let picked = if after != before { after } else { String::new() };
+        let text = clip_to_selection(&picked);
+        let issue = text.is_empty().then_some(PrefillIssue::NoSelection);
+        crate::windows::show_main_prefill(&app, &prefill_query(&text), issue);
+    });
+}
+
+/// 判断这次抓取是否拿到了新选区，并做长度裁剪。
+///
+/// 与抓取前的剪贴板内容相同时视为没抓到：`Ctrl+C` 无选区时多数应用不会改剪贴板。
+fn clip_to_selection(picked: &str) -> String {
+    let t = picked.trim();
+    if t.is_empty() {
+        return String::new();
+    }
+    let mut out: String = t.chars().take(MAX_SELECTION_CHARS).collect();
+    if t.chars().count() > MAX_SELECTION_CHARS {
+        out.push('…');
+    }
+    out
+}
+
+/// 搜索框要预填的内容：有文本时「翻译 <文本>」，没有时只填触发词，
+/// 让用户能立刻看到"没抓到选区"并自己补输入。
+fn prefill_query(text: &str) -> String {
+    if text.is_empty() {
+        format!("{TRANSLATE_TRIGGER} ")
+    } else {
+        format!("{TRANSLATE_TRIGGER} {text}")
+    }
 }
 
 /// 从当前剪贴板文本直接打开动作窗口（内置动作"通用动作"用）。
@@ -89,5 +176,37 @@ mod tests {
         // 空选区不出现：没有文本可翻译/追问
         let blank = action_ids("   ", true, true);
         assert!(!blank.contains(&"translate") && !blank.contains(&"ai"));
+    }
+
+    #[test]
+    fn prefill_carries_trigger_and_text() {
+        assert_eq!(prefill_query("hello world"), "翻译 hello world");
+        // 没抓到选区时只留触发词（带一个空格），页面据此提示并不自动执行
+        assert_eq!(prefill_query(""), "翻译 ");
+    }
+
+    /// 两种失败原因必须给出不同的字符串：前端按它选提示文案，
+    /// 混成一个值会把"没授权"报成"没选中"。
+    #[test]
+    fn prefill_issues_have_distinct_reasons() {
+        assert_eq!(PrefillIssue::NoSelection.as_str(), "no_selection");
+        assert_eq!(PrefillIssue::NoPermission.as_str(), "no_permission");
+        assert_ne!(PrefillIssue::NoSelection, PrefillIssue::NoPermission);
+    }
+
+    #[test]
+    fn clip_trims_and_caps_selection() {
+        assert_eq!(clip_to_selection("  hello  "), "hello");
+        assert!(clip_to_selection("   ").is_empty());
+
+        let long = "字".repeat(MAX_SELECTION_CHARS + 5);
+        let clipped = clip_to_selection(&long);
+        // 截断后补一个省略号，长度恰好多 1
+        assert_eq!(clipped.chars().count(), MAX_SELECTION_CHARS + 1);
+        assert!(clipped.ends_with('…'));
+
+        // 刚好不超长时不加省略号
+        let exact = "a".repeat(MAX_SELECTION_CHARS);
+        assert_eq!(clip_to_selection(&exact).chars().count(), MAX_SELECTION_CHARS);
     }
 }

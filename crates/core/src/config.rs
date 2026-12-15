@@ -162,6 +162,25 @@ pub enum CommandRunMode {
 pub const DEFAULT_COMMAND_PREFIX: &str = ">";
 /// 通用动作的默认热键。
 pub const DEFAULT_UNIVERSAL_ACTIONS_HOTKEY: &str = "Ctrl+Alt+Space";
+/// 划词翻译的默认热键；与上面两个冲突时依次退到 [`SELECTION_TRANSLATE_FALLBACK_HOTKEY`]。
+///
+/// 按平台给出**用户看得懂**的写法而不是统一用 `CmdOrCtrl`：Windows 上就是 `Ctrl`，
+/// 设置页输入框直接显示原值，不该让用户看到 `CmdOrCtrl` 这种适配层语法。
+/// macOS 用 `CmdOrCtrl`（`global-hotkey` 在 mac 上把它解析成 SUPER/Command）——
+/// mac 用户对"启动器组合键"的预期是 Command，且 `Ctrl+Alt+T` 里的 Option 在文本
+/// 输入中会产出组合字符（Option+T 是 `†`）。
+#[cfg(windows)]
+pub const DEFAULT_SELECTION_TRANSLATE_HOTKEY: &str = "Ctrl+Alt+T";
+/// 见上；macOS 与其它平台用适配写法。
+#[cfg(not(windows))]
+pub const DEFAULT_SELECTION_TRANSLATE_HOTKEY: &str = "CmdOrCtrl+Alt+T";
+
+/// 划词翻译热键首选值被占用时的备用键位。
+#[cfg(windows)]
+pub const SELECTION_TRANSLATE_FALLBACK_HOTKEY: &str = "Ctrl+Alt+Shift+T";
+/// 见上。
+#[cfg(not(windows))]
+pub const SELECTION_TRANSLATE_FALLBACK_HOTKEY: &str = "CmdOrCtrl+Alt+Shift+T";
 
 /// 单项热键默认值：`Ctrl+Alt+1..7` 依次对应 [`DEFAULT_TOOLS`]。
 ///
@@ -260,6 +279,9 @@ pub struct Settings {
     pub universal_actions_enabled: bool,
     /// 通用动作的全局热键，不能与 [`Settings::hotkey`] 相同。
     pub universal_actions_hotkey: String,
+    /// 划词翻译热键：选中任意窗口的文字后按下，抓取选中文本、打开搜索框并直接翻译。
+    /// 空字符串表示不绑定；与另外两个热键冲突时由 `normalize_selection_translate` 收敛。
+    pub selection_translate_hotkey: String,
     /// 自定义网页搜索：关键词 + 空格 + 正文时直接打开对应搜索引擎。
     pub web_searches: Vec<crate::websearch::WebSearch>,
     /// 本地没有结果时，追加一条“用默认引擎搜索”的兜底项。
@@ -404,6 +426,7 @@ impl Default for Settings {
             language: Language::Auto,
             universal_actions_enabled: true,
             universal_actions_hotkey: DEFAULT_UNIVERSAL_ACTIONS_HOTKEY.into(),
+            selection_translate_hotkey: DEFAULT_SELECTION_TRANSLATE_HOTKEY.into(),
             web_searches: crate::websearch::default_engines(),
             web_search_fallback: true,
             web_search_engine: "g".into(),
@@ -431,6 +454,7 @@ impl Settings {
                     v.normalize_models();
                     v.normalize_command();
                     v.normalize_universal_actions();
+                    v.normalize_selection_translate();
                     v.normalize_web_searches();
                     v.normalize_tool_hotkeys();
                     v
@@ -512,6 +536,31 @@ impl Settings {
         };
     }
 
+    /// 划词翻译热键：空 = 不绑定；与唤起热键/通用动作热键冲突时先退默认值、
+    /// 再退 [`SELECTION_TRANSLATE_FALLBACK_HOTKEY`]，两者都被占用就置空，
+    /// 不留"注册失败但设置页看着正常"的键位。
+    pub fn normalize_selection_translate(&mut self) {
+        let key = self.selection_translate_hotkey.trim().to_string();
+        if key.is_empty() {
+            self.selection_translate_hotkey = String::new();
+            return;
+        }
+        let taken = [
+            self.hotkey.trim().to_ascii_lowercase(),
+            self.universal_actions_hotkey.trim().to_ascii_lowercase(),
+        ];
+        let busy = |k: &str| taken.iter().any(|t| *t == k.to_ascii_lowercase());
+        self.selection_translate_hotkey = if !busy(&key) {
+            key
+        } else if !busy(DEFAULT_SELECTION_TRANSLATE_HOTKEY) {
+            DEFAULT_SELECTION_TRANSLATE_HOTKEY.to_string()
+        } else if !busy(SELECTION_TRANSLATE_FALLBACK_HOTKEY) {
+            SELECTION_TRANSLATE_FALLBACK_HOTKEY.to_string()
+        } else {
+            String::new()
+        };
+    }
+
     /// 收敛网页搜索引擎列表，并保证兜底引擎指向现存项。
     pub fn normalize_web_searches(&mut self) {
         self.web_searches =
@@ -546,6 +595,7 @@ impl Settings {
         let mut seen = vec![
             self.hotkey.trim().to_ascii_lowercase(),
             self.universal_actions_hotkey.trim().to_ascii_lowercase(),
+            self.selection_translate_hotkey.trim().to_ascii_lowercase(),
         ];
         let mut out = std::collections::BTreeMap::new();
         for (tool, keys) in std::mem::take(&mut self.tool_hotkeys) {
@@ -873,6 +923,45 @@ mod tests {
         s.universal_actions_hotkey = DEFAULT_UNIVERSAL_ACTIONS_HOTKEY.into();
         s.normalize_universal_actions();
         assert_ne!(s.universal_actions_hotkey, s.hotkey);
+    }
+
+    #[test]
+    fn selection_translate_hotkey_normalizes() {
+        let mut s = Settings::default();
+
+        // 空 = 不绑定，不拿默认值覆盖用户的显式解绑
+        s.selection_translate_hotkey = "  ".into();
+        s.normalize_selection_translate();
+        assert!(s.selection_translate_hotkey.is_empty());
+
+        // 与唤起热键冲突：退默认值
+        s.selection_translate_hotkey = "Alt+Space".into();
+        s.normalize_selection_translate();
+        assert_eq!(s.selection_translate_hotkey, DEFAULT_SELECTION_TRANSLATE_HOTKEY);
+
+        // 默认值也被占用：退备用键位
+        s.hotkey = DEFAULT_SELECTION_TRANSLATE_HOTKEY.into();
+        s.selection_translate_hotkey = DEFAULT_SELECTION_TRANSLATE_HOTKEY.into();
+        s.normalize_selection_translate();
+        assert_eq!(s.selection_translate_hotkey, SELECTION_TRANSLATE_FALLBACK_HOTKEY);
+
+        // 三个键位全被占用：置空，不注册
+        s.hotkey = DEFAULT_SELECTION_TRANSLATE_HOTKEY.into();
+        s.universal_actions_hotkey = SELECTION_TRANSLATE_FALLBACK_HOTKEY.into();
+        s.selection_translate_hotkey = DEFAULT_SELECTION_TRANSLATE_HOTKEY.into();
+        s.normalize_selection_translate();
+        assert!(s.selection_translate_hotkey.is_empty());
+    }
+
+    /// 划词翻译热键占住的键位，单项热键不能再绑同一个组合。
+    #[test]
+    fn tool_hotkey_drops_selection_translate_conflict() {
+        let mut s = Settings::default();
+        s.selection_translate_hotkey = "Ctrl+Shift+F5".into();
+        s.tool_hotkeys
+            .insert("screenshot".into(), "Ctrl+Shift+F5".into());
+        s.normalize_tool_hotkeys();
+        assert!(!s.tool_hotkeys.contains_key("screenshot"));
     }
 
     #[test]
