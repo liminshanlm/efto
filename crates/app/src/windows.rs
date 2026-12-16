@@ -1013,15 +1013,6 @@ pub fn main_visible(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn main_state(app: &AppHandle) -> String {
-    format!(
-        "tao={:?}",
-        app.get_webview_window(MAIN_LABEL)
-            .and_then(|w| w.is_visible().ok())
-    )
-}
-
 /// 主窗口还在窗口服务器画面上吗。
 ///
 /// `WebviewWindow::is_visible()` 只反映 AppKit 的窗口状态，比合成器早——
@@ -1038,13 +1029,6 @@ pub fn main_on_screen(app: &AppHandle) -> bool {
     // SAFETY: windowNumber 是 NSWindow 的只读属性
     let num: i64 = unsafe { objc2::msg_send![obj, windowNumber] };
     num > 0 && crate::tile::ax::window_bounds().contains_key(&(num as u32))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn main_on_screen(app: &AppHandle) -> bool {
-    app.get_webview_window(MAIN_LABEL)
-        .and_then(|w| w.is_visible().ok())
-        .unwrap_or(false)
 }
 
 /// macOS：把主窗口的 alpha 恢复成 1（`hide_main_native` 会把它降到 0）。
