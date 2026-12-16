@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>efto</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: transparent;
+    overflow: hidden;
+    font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+  }
+  #ctl {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 100%;
+    box-sizing: border-box;
+    padding: 6px 8px;
+    background: rgba(17, 19, 26, .94);
+    border: 1px solid rgba(120, 162, 255, .55);
+    border-radius: 10px;
+    color: #eef1f7;
+    font-size: 13px;
+  }
+  button {
+    flex: 1;
+    height: 100%;
+    border: 0;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, .1);
+    color: #eef1f7;
+    font-size: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  button:hover:not(:disabled) { background: rgba(120, 162, 255, .28); }
+  button:disabled { opacity: .4; cursor: default; }
+</style>
+</head>
+<body>
+  <div id="ctl">
+    <button id="btn-pause" type="button" data-i18n="shot.long.pause">暂停</button>
+    <button id="btn-manual" type="button" data-i18n="shot.long.manual">手动滚动</button>
+  </div>
+  <script src="i18n.js"></script>
+  <script src="long-controls.js"></script>
+</body>
+</html>

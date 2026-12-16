@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>OCR 文字识别</title>
   <link rel="stylesheet" href="style.css" />
+  <script src="table.js"></script>
   <script>
     (function () {
       function applyTheme() {
@@ -42,6 +43,15 @@
         <button type="button" data-mode="formula" role="tab" aria-selected="false">公式</button>
       </div>
     </header>
+    <div class="subbar">
+      <span class="subbar-label">识别引擎</span>
+      <div class="tabs engine-tabs" id="engineTabs" role="tablist" aria-label="识别引擎">
+        <button type="button" data-engine="local" role="tab" aria-selected="false">离线</button>
+        <button type="button" data-engine="model" role="tab" aria-selected="false">模型</button>
+        <button type="button" data-engine="auto" role="tab" aria-selected="false">自动</button>
+      </div>
+      <span class="hint-bar" id="hintBar" hidden></span>
+    </div>
 
     <main class="layout">
       <aside class="pane source" aria-label="图片">
@@ -78,6 +88,7 @@
           <div class="result-actions">
             <button class="btn" id="btnRetry" type="button" disabled>重新识别</button>
             <button class="btn primary" id="btnCopy" type="button" disabled>复制</button>
+            <button class="btn" id="btnCopyCsv" type="button" hidden>复制为 CSV</button>
             <button class="btn" id="btnSave" type="button" disabled>保存</button>
           </div>
         </div>
@@ -91,12 +102,16 @@
     (function () {
       'use strict';
 
-      var state = { busy: false, modelName: '', file: '', preview: '', mode: 'text', status: '', error: '', result: '' };
+      var state = {
+        busy: false, modelName: '', file: '', preview: '', mode: 'text', status: '', error: '', result: '',
+        engineMode: '', engine: 'model', localRuntime: '', localAvailable: false, engineHint: '', warmupMs: 0
+      };
       var picked = [];
       var activePath = '';
 
       var $ = function (id) { return document.getElementById(id); };
       var drop = $('drop'), previewEl = $('preview'), thumbs = $('thumbs'), stat = $('stat'), out = $('out'), model = $('model');
+      var hintBar = $('hintBar'), engineTabs = $('engineTabs');
       var previewUrl = '';
 
       function setStat(text, kind) {
@@ -118,14 +133,43 @@
       }
 
       function render() {
-        model.textContent = state.modelName ? '模型 · ' + state.modelName : '';
-        model.title = state.modelName || '';
+        var offline = state.engine === 'local';
+        var runtimeName = state.localRuntime === 'python' ? 'Python' : (state.localRuntime === 'node' ? 'Node.js' : '未配置');
+        model.textContent = offline
+          ? '离线 · ' + runtimeName
+          : (state.modelName ? '模型 · ' + state.modelName : '模型');
+        model.title = offline ? '离线识别（PP-OCR，本地推理，不联网）' : (state.modelName || '在线模型识别');
         renderPreview();
+
+        var activeEngine = state.engineMode || state.engine || 'model';
+        var engBtns = engineTabs.querySelectorAll('button');
+        for (var e = 0; e < engBtns.length; e++) {
+          var btn = engBtns[e];
+          var name = btn.getAttribute('data-engine');
+          var on = name === activeEngine;
+          btn.classList.toggle('on', on);
+          btn.setAttribute('aria-selected', on ? 'true' : 'false');
+          var unavailable = name === 'local' && !state.localAvailable;
+          btn.disabled = unavailable;
+          btn.title = unavailable ? (state.engineHint || '离线识别不可用') : '';
+        }
+        var hint = state.engineHint || '';
+        hintBar.textContent = hint;
+        hintBar.hidden = !hint;
+
+        var modeBtns = $('tabs').querySelectorAll('button');
+        for (var m = 0; m < modeBtns.length; m++) {
+          if (modeBtns[m].getAttribute('data-mode') === 'formula') {
+            modeBtns[m].disabled = offline;
+            modeBtns[m].title = offline ? '公式识别需要模型' : '';
+          }
+        }
 
         if (state.busy) setStat(state.status || '正在识别…');
         else if (state.error) setStat(state.error, 'err');
-        else if (state.status) setStat(state.status, 'ok');
+        else if (state.status) setStat(state.status, state.status === '未识别到文字' ? '' : 'ok');
         else if (activePath) setStat('已选：' + activePath.split(/[\\/]/).pop());
+        else if (offline) setStat('等待选择图片 · 离线识别（' + runtimeName + '）');
         else setStat('等待选择图片 · 使用 设置 → 模型 里的默认模型');
 
         if (typeof state.result === 'string' && out.value !== state.result) out.value = state.result;
@@ -134,6 +178,7 @@
         $('btnCopy').disabled = !has;
         $('btnSave').disabled = !has;
         $('btnRetry').disabled = !activePath || state.busy;
+        $('btnCopyCsv').hidden = !(has && state.mode === 'table' && window.OcrTable);
       }
 
       function setMode(mode) {
@@ -242,8 +287,18 @@
       var tabEls = $('tabs').querySelectorAll('button');
       for (var i = 0; i < tabEls.length; i++) {
         tabEls[i].addEventListener('click', function (e) {
+          if (e.currentTarget.disabled) return;
           setMode(e.currentTarget.getAttribute('data-mode'));
           if (activePath && !state.busy) efto.ipcMessage('pick-image', { path: activePath, mode: state.mode });
+        });
+      }
+
+      var engineEls = engineTabs.querySelectorAll('button');
+      for (var j = 0; j < engineEls.length; j++) {
+        engineEls[j].addEventListener('click', function (e) {
+          if (e.currentTarget.disabled) return;
+          var want = e.currentTarget.getAttribute('data-engine');
+          if (want) efto.ipcMessage('set-engine', { engine: want });
         });
       }
 
@@ -253,6 +308,11 @@
 
       $('btnCopy').addEventListener('click', function () {
         if (out.value) efto.ipcMessage('copy', { text: out.value });
+      });
+
+      $('btnCopyCsv').addEventListener('click', function () {
+        if (!out.value || !window.OcrTable) return;
+        efto.ipcMessage('copy', { text: window.OcrTable.tsvToCsv(out.value) });
       });
 
       $('btnSave').addEventListener('click', function () {
@@ -269,6 +329,7 @@
         state.status = '';
         renderThumbs();
         render();
+        efto.ipcMessage('reset', {});
       });
 
       efto.onMessage('state', function (s) {

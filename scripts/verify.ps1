@@ -102,6 +102,11 @@ node (Join-Path $root 'scripts\check-frontend.js')
 if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: frontend guard reported a problem' -ForegroundColor Red }
 else { Write-Host '  OK' -ForegroundColor Green }
 
+Write-Host '==> screenshot geometry guard (node scripts/check-shot-geom.js)'
+node (Join-Path $root 'scripts\check-shot-geom.js')
+if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: screenshot geometry guard reported a problem' -ForegroundColor Red }
+else { Write-Host '  OK' -ForegroundColor Green }
+
 # i18n: both dictionaries must agree on keys/placeholders, and every key used by
 # pages or scripts must exist. Missing keys silently fall back to Chinese at
 # runtime, so a static check is the only way to catch drift before release.

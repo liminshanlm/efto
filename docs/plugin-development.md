@@ -237,6 +237,32 @@ await efto.python.run({ code: 'print(1 + 1)' });
   一律拒绝：能自己指路径就等于绕过设置。
 - 未配置或检测失败时**明确报错**，不会降级去找 PATH 上的同名程序。
 - 只写名字（如 `node`）时由 CreateProcess 从 PATH 解析；建议在设置里填完整路径。
+- 注意：脚本非零退出时宿主仍可能返回 `ok: true`（它只表示进程被拉起并能取到结果），
+  插件需要自己检查 `res.code` 与 `stderr`，不能只看 `res.ok`。
+
+#### 带原生依赖的推理（参考 `plugins/ocr` 离线引擎）
+
+插件可以把推理脚本作为**源码字符串**（如 `ocr-node.js` / `ocr-python.js` 的 `exports.SOURCE`）
+交给 `node.run` / `python.run`，同时把模型和原生依赖放进插件目录，宿主零改动：
+
+- **cwd 固定为插件根目录**（宿主在 `host.rs` 里设置），因此脚本里的相对路径（模型文件）、
+  Node 的 `require('<包名>')`（命中 `<插件根>/node_modules/`）都能按预期解析。
+- **Python 必须每次显式插搜索路径**：`python -c` 的 `sys.path[0]` 是空串，**不含 cwd**。
+  约定写成 `sys.path.insert(0, os.path.abspath('vendor'))`，不要假设当前目录已在 `sys.path`。
+- **stdout 只输出纯 ASCII JSON**（取最后一行解析即可）：Node 用 `JSON.stringify`（非 ASCII 会转成
+  `\uXXXX`），Python 用 `json.dumps(..., ensure_ascii=True)`；错误也按 JSON 返回，不要把日志混进 stdout。
+- **单次超时上限 60 s**；首次加载原生库与模型可能耗时 1–3 s，先做一次预热并单独计时，
+  单图超时从预热之后开始算，避免冷启动被误判超时。
+- **模板里避免行首 `import `**：插件宿主在转译 JS 时按行扫描 ESM 关键字，多行模板字符串里
+  若出现行首 Python `import` 会被误判为 ESM。插件用字符串拼接或模板插值隔开（`${'import'}`）。
+- **原生依赖与模型不进仓库**：`tools/ocr-models/`（下载/校验脚本 `scripts/fetch-ocr-models.ps1`）
+  与 `plugins/ocr/node_modules/`、`vendor/` 均 gitignore；`scripts/package-plugins.ps1` 打包 `ocr`
+  时按平台注入裁剪后的 `onnxruntime-node` 原生库（win-x64 需同时带 `DirectML.dll`，
+  darwin-arm64 带 `libonnxruntime.<ver>.dylib`）与四个模型文件，并执行 64 MiB / 5000 条目的硬校验。
+  开发仓库的 Python 分支使用 `plugins/ocr/vendor`（onnxruntime + numpy + Pillow 超过 64 MiB，
+  不随发布 zip 分发；Python 打包路径需用户环境已有对应依赖）。
+- 参考实现：`plugins/ocr/offline.js`（引擎三态 `local`/`model`/`auto`、探针缓存、预热与错误归类）、
+  `ocr-node.js` / `ocr-python.js`（推理源码）、`table.js`（行/列聚类与 TSV/CSV）。
 
 #### 长驻服务推荐模式（插件自带，无需改宿主）
 
@@ -411,7 +437,8 @@ const ocr = await efto.ai.ocr({ path: 'D:\\reports\\q3.pdf' });
   Files API，也不会自动进入对话；需要模型基于它回答时，由插件自己把返回文字拼进 messages。
 
 示例插件：`plugins/translate`（`翻译 <文本>` / `fy <文本>`，自动中英互译，结果内联展示）、
-`plugins/ocr`（选图/拖图后调用默认模型识别文字、表格、公式）、
+`plugins/ocr`（选图/拖图后识别文字、表格、公式；支持插件自带的 PP-OCRv6 离线识别与在线默认模型，
+离线需在 设置 → 运行时 配置 Node.js 或 Python，实现见上文「带原生依赖的推理」）、
 `plugins/api-manager`（Postman 风格 API 管理：集合 / 环境变量 / 历史；UI 与命令共用同一工作区，
 命令结果带 `EFTO_API` 前缀，见插件目录的 README）。
 

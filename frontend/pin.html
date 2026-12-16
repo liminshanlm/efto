@@ -3,7 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>efto 钉图</title>
+    <title data-i18n="pinw.title">efto 钉图</title>
+    <script src="theme.js"></script>
+    <script src="i18n.js"></script>
     <style>
       html, body {
         margin: 0;
@@ -11,7 +13,7 @@
         width: 100%;
         height: 100%;
         overflow: hidden;
-        background: #000;
+        background: transparent;
         cursor: move;
         user-select: none;
       }
@@ -19,7 +21,6 @@
         display: block;
         width: 100%;
         height: 100%;
-        transform-origin: 0 0;
         pointer-events: none;
       }
       #hint {
@@ -30,11 +31,25 @@
         color: #8d95a8;
         font: 13px "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", sans-serif;
       }
+      #hud {
+        position: fixed;
+        left: 50%;
+        bottom: 12px;
+        transform: translateX(-50%);
+        padding: 4px 10px;
+        border-radius: 6px;
+        background: rgba(20, 22, 28, 0.82);
+        color: #fff;
+        font: 12px "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei", sans-serif;
+        pointer-events: none;
+        white-space: nowrap;
+      }
     </style>
   </head>
   <body>
     <img id="shot" alt="" />
-    <div id="hint">读取中…</div>
+    <div id="hint" hidden></div>
+    <div id="hud" hidden></div>
     <script src="pin.js"></script>
   </body>
 </html>

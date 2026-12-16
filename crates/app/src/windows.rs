@@ -33,6 +33,8 @@ pub const SYSSTAT_LABEL: &str = "sysstat";
 pub const SCREENSHOT_LABEL: &str = "screenshot";
 /// 颜色提取器覆盖层（运行时创建，用完即关）。
 pub const COLOR_PICKER_LABEL: &str = "color-picker";
+/// 长截图浮动控制条（覆盖层本身鼠标穿透，按钮放在独立小窗里才能点）。
+pub const LONG_CONTROLS_LABEL: &str = "long-controls";
 
 /// 钉图窗口的 label 前缀，后接 pin id。
 pub const PIN_PREFIX: &str = "pin-";
@@ -614,11 +616,63 @@ pub fn screenshot_overlay_open(app: &AppHandle) -> bool {
 /// 关闭全部截图覆盖层（mac 上是每屏一个窗口）。
 pub fn close_screenshot_overlays(app: &AppHandle) {
     SHOT_SESSION.store(false, Ordering::SeqCst);
+    close_long_controls(app);
     let prefix = format!("{SCREENSHOT_LABEL}-");
     for (label, w) in app.webview_windows() {
         if label == SCREENSHOT_LABEL || label.starts_with(&prefix) {
             let _ = w.close();
         }
+    }
+}
+
+/// 打开长截图浮动控制条（逻辑坐标 = CSS 像素位置）；已存在时先关掉重建。
+pub fn open_long_controls(app: &AppHandle, x: f64, y: f64) {
+    close_long_controls(app);
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("long-controls".into())
+        .spawn(move || {
+            let builder = WebviewWindowBuilder::new(
+                &app,
+                LONG_CONTROLS_LABEL,
+                WebviewUrl::App("long-controls.html".into()),
+            )
+            .title("efto")
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .resizable(false)
+            .maximizable(false)
+            .minimizable(false)
+            .shadow(false)
+            .transparent(true)
+            .visible(false);
+            match builder.build() {
+                Ok(w) => {
+                    let _ = w.set_position(tauri::LogicalPosition::new(x, y));
+                    let _ = w.set_size(tauri::LogicalSize::new(308.0, 44.0));
+                    let _ = w.show();
+                    #[cfg(target_os = "macos")]
+                    {
+                        let w2 = w.clone();
+                        let _ = app.run_on_main_thread(move || {
+                            if let Ok(ptr) = w2.ns_window() {
+                                crate::tile::ax::set_window_level(ptr, 1000);
+                            }
+                        });
+                    }
+                }
+                Err(e) => tracing::error!("长截图控制条窗口创建失败: {e}"),
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::error!("无法启动长截图控制条窗口线程: {e}");
+    }
+}
+
+pub fn close_long_controls(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window(LONG_CONTROLS_LABEL) {
+        let _ = w.close();
     }
 }
 
@@ -820,6 +874,7 @@ pub fn open_pin(
                     .always_on_top(true)
                     .skip_taskbar(true)
                     .resizable(false)
+                    .transparent(true)
                     .shadow(true)
                     .visible(false)
                     .initialization_script(&init);

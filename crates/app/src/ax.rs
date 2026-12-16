@@ -238,6 +238,17 @@ mod ffi {
     #[link(name = "ApplicationServices", kind = "framework")]
     extern "C" {
         pub(super) fn AXUIElementCreateApplication(pid: i32) -> *mut c_void;
+        /// 系统级 AX 元素（不绑定具体应用），用于点命中测试。
+        pub(super) fn AXUIElementCreateSystemWide() -> *mut c_void;
+        /// 全局点（点坐标）→ 该点处 AX 元素（+1 引用）。
+        pub(super) fn AXUIElementCopyElementAtPosition(
+            application: *const c_void,
+            x: f32,
+            y: f32,
+            element: *mut *const c_void,
+        ) -> i32;
+        /// AX 元素所属进程 PID。
+        pub(super) fn AXUIElementGetPid(element: *const c_void, pid: *mut i32) -> i32;
         pub(super) fn AXUIElementCopyAttributeValue(
             element: *const c_void,
             attribute: *const c_void,
@@ -602,22 +613,27 @@ pub(crate) fn work_area(display_id: u32) -> Result<Rect, String> {
     })
 }
 
-/// 当前在屏窗口的 `CGWindowID → 边界`（全局坐标）；无窗口时为空表。
-pub(crate) fn window_bounds() -> HashMap<u32, Rect> {
+/// 当前在屏窗口的 Z 序列表（前 → 后）：`(CGWindowID, owner PID, 边界)`（全局点坐标）。
+pub(crate) fn window_stack_with_ids() -> Vec<(u32, i32, Rect)> {
+    window_list()
+}
+
+fn window_list() -> Vec<(u32, i32, Rect)> {
     use objc2_core_foundation::{CFArray, CFDictionary, CFString, CFType};
     use objc2_core_graphics::{
-        kCGNullWindowID, kCGWindowBounds, kCGWindowNumber, CGWindowListCopyWindowInfo,
-        CGWindowListOption,
+        kCGNullWindowID, kCGWindowBounds, kCGWindowNumber, kCGWindowOwnerPID,
+        CGWindowListCopyWindowInfo, CGWindowListOption,
     };
 
-    let mut out = HashMap::new();
+    let mut out = Vec::new();
     let Some(list) = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         kCGNullWindowID,
     ) else {
         return out;
     };
-    let (key_id, key_bounds) = unsafe { (kCGWindowNumber, kCGWindowBounds) };
+    let (key_id, key_bounds, key_pid) =
+        unsafe { (kCGWindowNumber, kCGWindowBounds, kCGWindowOwnerPID) };
     // SAFETY: CGWindowListCopyWindowInfo 的元素都是 CFDictionary，此处只把
     // 元素类型参数换成 CFType 以便逐个 downcast（cast_unchecked 不改运行时行为）。
     let items: &CFArray<CFType> = unsafe { list.cast_unchecked() };
@@ -628,6 +644,7 @@ pub(crate) fn window_bounds() -> HashMap<u32, Rect> {
         let Some(id) = dict_num(dict, key_id) else {
             continue;
         };
+        let pid = dict_num(dict, key_pid).unwrap_or(0) as i32;
         // SAFETY: key_bounds 是有效 CFString 常量；value 为 null 时跳过。
         let ptr = unsafe { dict.value(key_bounds as *const CFString as *const c_void) };
         if ptr.is_null() {
@@ -656,9 +673,59 @@ pub(crate) fn window_bounds() -> HashMap<u32, Rect> {
         if ok == 0 {
             continue;
         }
-        out.insert(id as u32, rect.to_rect());
+        out.push((id as u32, pid, rect.to_rect()));
     }
     out
+}
+
+/// 当前在屏窗口的 `CGWindowID → 边界`（全局坐标）；无窗口时为空表。
+pub(crate) fn window_bounds() -> HashMap<u32, Rect> {
+    window_list()
+        .into_iter()
+        .map(|(id, _, rect)| (id, rect))
+        .collect()
+}
+
+/// 在屏窗口按 Z 序（前 → 后）的 `(owner PID, 边界)`（全局点坐标）。
+/// 截图窗口/控件识别用它按光标位置取视觉上在最前的异进程窗口。
+pub(crate) fn window_stack() -> Vec<(i32, Rect)> {
+    window_list()
+        .into_iter()
+        .map(|(_, pid, rect)| (pid, rect))
+        .collect()
+}
+
+/// 系统级 AX 命中测试：全局点 `(x, y)`（点坐标）处的控件 `(owner PID, 全局点矩形)`。
+/// 没有命中元素或辅助功能未授权时返回 `None`。
+pub(crate) fn element_bounds_at(x: f64, y: f64) -> Option<(i32, Rect)> {
+    // SAFETY: AXUIElementCreateSystemWide 返回 +1 引用，下面 CFRelease 释放。
+    let sys = unsafe { ffi::AXUIElementCreateSystemWide() };
+    if sys.is_null() {
+        return None;
+    }
+    let mut elem: *const c_void = core::ptr::null();
+    // SAFETY: sys 是有效 AXUIElementRef；成功时 elem 为 +1 引用，由 AxWindow 接管。
+    let err = unsafe { ffi::AXUIElementCopyElementAtPosition(sys, x as f32, y as f32, &mut elem) };
+    // SAFETY: sys 由本函数创建持有，使用完释放。
+    unsafe { ffi::CFRelease(sys) };
+    if err != 0 || elem.is_null() {
+        if !elem.is_null() {
+            // SAFETY: 失败时若写出了引用，需要释放以免泄漏。
+            unsafe { ffi::CFRelease(elem) };
+        }
+        return None;
+    }
+    let ax = AxWindow {
+        ptr: elem as *mut c_void,
+    };
+    let mut pid: i32 = 0;
+    // SAFETY: ax.ptr 是有效 AXUIElementRef，pid 为有效出参。
+    let perr = unsafe { ffi::AXUIElementGetPid(ax.ptr, &mut pid) };
+    if perr != 0 {
+        return None;
+    }
+    let frame = ax.frame().ok()?;
+    Some((pid, frame))
 }
 
 /// 从 CG 窗口字典取 CFNumber 值（winproc 同款降级读取）。

@@ -673,6 +673,8 @@ pub(crate) fn run_action(app: &AppHandle, data: &Shared, name: &str) -> Result<S
         "websearch_hint" => Ok("在触发词后加空格和关键词，例如 g rust".into()),
         "screenshot" => {
             windows::close_color_picker_overlay(app);
+            // 新一次截图会话：清掉上一次的控件识别降级，重新允许 smart
+            data.shot_detect.lock().reset();
             // 上一次长截图还没收尾时先叫停，避免它把新的覆盖层截进结果
             if let Some(lc) = data.long_capture.lock().as_ref() {
                 lc.request_stop();
@@ -964,6 +966,22 @@ pub async fn pick_index_dir(
     .map_err(|e| format!("文件选择框失败：{e}"))
 }
 
+/// 选截图保存目录：只返回路径，不做任何索引操作。
+#[tauri::command]
+pub async fn pick_shot_dir(
+    window: tauri::WebviewWindow,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("选择截图保存目录")
+            .pick_folder()
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("文件选择框失败：{e}"))
+}
+
 #[tauri::command]
 pub fn open_plugin_dir(app: AppHandle, data: State<'_, Shared>) -> Result<String, String> {
     run_action(&app, &data, "open_plugin_dir")
@@ -1102,21 +1120,32 @@ pub fn screenshot_finish(
         Some(url) => crate::screenshot::overlay_png(&url)?,
         None => shot.crop(x, y, w, h)?,
     };
+    let settings = data.settings.lock().clone();
+    let now = chrono::Local::now();
     let result = match action.as_str() {
         "copy" => {
             copy_image(&img)?;
             windows::close_screenshot_overlays(&app);
-            Ok("已复制到剪贴板".into())
+            if settings.shot_also_save_on_copy {
+                match save_shot_image(&settings, &img, &settings.shot_name_template, now) {
+                    Ok((path, note)) => Ok(with_shot_note(
+                        format!("已复制到剪贴板，并保存到 {}", path.display()),
+                        note,
+                    )),
+                    Err(e) => Ok(format!("已复制到剪贴板（保存失败：{e}）")),
+                }
+            } else {
+                Ok("已复制到剪贴板".into())
+            }
         }
         "save" => {
-            let path = screenshot_path();
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("创建截图目录失败: {e}"))?;
-            }
-            std::fs::write(&path, crate::screenshot::png_bytes(&img)?)
-                .map_err(|e| format!("保存截图失败: {e}"))?;
+            let (path, note) =
+                save_shot_image(&settings, &img, &settings.shot_name_template, now)?;
             windows::close_screenshot_overlays(&app);
-            Ok(format!("已保存到 {}", path.display()))
+            Ok(with_shot_note(
+                format!("已保存到 {}", path.display()),
+                note,
+            ))
         }
         "pin" => {
             let id = pin_new_id();
@@ -1136,7 +1165,17 @@ pub fn screenshot_finish(
                 shot.origin_y + y,
             )?;
             windows::close_screenshot_overlays(&app);
-            Ok("已钉在屏幕上".into())
+            if settings.shot_also_save_on_copy {
+                match save_shot_image(&settings, &img, &settings.shot_name_template, now) {
+                    Ok((path, note)) => Ok(with_shot_note(
+                        format!("已钉在屏幕上，并保存到 {}", path.display()),
+                        note,
+                    )),
+                    Err(e) => Ok(format!("已钉在屏幕上（保存失败：{e}）")),
+                }
+            } else {
+                Ok("已钉在屏幕上".into())
+            }
         }
         other => Err(format!("未知截图动作: {other}")),
     };
@@ -1147,8 +1186,40 @@ pub fn screenshot_finish(
     result
 }
 
+/// 截图选区：识别鼠标下的窗口/界面元素。
+///
+/// 前端传入图内物理像素 `x/y`（与选区 `sel` 同一套换算），命令加上 `Shot` 原点转成
+/// 虚拟桌面全局物理坐标后交给 `detect::detect_at`，返回时再减掉原点换回图内物理像素。
+/// `mode` 为 `off | window | smart`，缺省时读当前设置；会话级降级状态保存在 `shot_detect`。
+#[tauri::command]
+pub fn shot_detect(
+    x: i32,
+    y: i32,
+    mode: Option<String>,
+    data: State<'_, Shared>,
+) -> crate::detect::DetectOutcome {
+    let origin = match data.shot.lock().as_ref() {
+        Some(s) => (s.origin_x, s.origin_y),
+        None => return crate::detect::DetectOutcome::none(),
+    };
+    let requested = match mode.as_deref() {
+        Some(raw) => efto_core::config::ShotDetectMode::from_raw(raw),
+        None => data.settings.lock().shot_detect_mode,
+    };
+    let mut session = data.shot_detect.lock();
+    let mut outcome = crate::detect::detect_at(origin.0 + x, origin.1 + y, requested, &mut session);
+    if outcome.rect.kind != crate::detect::DetectKind::None {
+        outcome.rect.x -= origin.0;
+        outcome.rect.y -= origin.1;
+    }
+    outcome
+}
+
 #[tauri::command]
 pub fn screenshot_cancel(app: AppHandle, data: State<'_, Shared>) -> Result<(), String> {
+    if let Some(lc) = data.long_capture.lock().as_ref() {
+        lc.request_stop();
+    }
     *data.shot.lock() = None;
     windows::close_screenshot_overlays(&app);
     Ok(())
@@ -1180,14 +1251,16 @@ pub fn color_picker_cancel(app: AppHandle, data: State<'_, Shared>) {
 /// 长截图：确认选区后覆盖层继续留在屏幕上（鼠标穿透），后台按固定选区连续抓帧，
 /// 用相邻帧的重叠内容估计滚动位移、把底部新露出的行拼到结果上。
 ///
-/// 交互：用户自己在目标窗口里滚动；停止滚动约 2.5 秒后自动结束并保存 + 复制；
-/// 期间按 Esc 取消（不保存）。`x/y/w/h` 是相对虚拟桌面的物理像素。
+/// 交互：默认自动向目标窗口发送滚轮（可暂停/切换手动）；也可一开始就传 `mode="manual"`
+/// 由用户自己在目标窗口滚动；停止滚动约 2.5 秒后自动结束并保存 + 复制；Esc 取消。
+/// `x/y/w/h` 是相对虚拟桌面的物理像素。
 #[tauri::command]
 pub fn screenshot_long_start(
     x: i32,
     y: i32,
     w: u32,
     h: u32,
+    mode: Option<String>,
     window: tauri::WebviewWindow,
     app: AppHandle,
     data: State<'_, Shared>,
@@ -1198,15 +1271,21 @@ pub fn screenshot_long_start(
     let w = w.clamp(1, shot.width - x as u32);
     let h = h.clamp(1, shot.height - y as u32);
     let (px, py) = (shot.origin_x + x, shot.origin_y + y);
+    let requested_manual = mode.as_deref() == Some("manual");
 
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let rows = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let live = std::sync::Arc::new(parking_lot::Mutex::new(crate::screenshot::LongLive::default()));
     {
         let mut slot = data.long_capture.lock();
         if slot.is_some() {
             return Err("已有一个长截图在进行".into());
         }
-        *slot = Some(crate::screenshot::LongCapture::new(stop.clone(), rows.clone()));
+        *slot = Some(crate::screenshot::LongCapture::new(
+            stop.clone(),
+            rows.clone(),
+            live.clone(),
+        ));
     }
     // 只保留发起长图的这一个覆盖层（画边框和提示），其余屏的先关掉；
     // 鼠标事件全部透传给底下的窗口，用户才能拖动滚动条；
@@ -1226,42 +1305,185 @@ pub fn screenshot_long_start(
     // 整屏图到这里就用完了，先释放（4K 下几十 MB）
     *data.shot.lock() = None;
 
+    // 覆盖层鼠标穿透，暂停/继续与切换手动的按钮要放到独立的浮动小窗里
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let lx = ((px as f64 + w as f64) / scale - 316.0).max(px as f64 / scale + 4.0);
+    let ly = ((py as f64 + h as f64) / scale - 52.0).max(py as f64 / scale + 4.0);
+    windows::open_long_controls(&app, lx, ly);
+
     let shared = data.inner().clone();
     let app2 = app.clone();
     let exclude = windows::window_number(&window);
     if let Err(e) = std::thread::Builder::new()
         .name("efto-longshot".into())
-        .spawn(move || run_long_capture(app2, shared, px, py, w, h, exclude, stop, rows))
+        .spawn(move || {
+            run_long_capture(
+                app2,
+                shared,
+                px,
+                py,
+                w,
+                h,
+                exclude,
+                stop,
+                rows,
+                live,
+                requested_manual,
+            )
+        })
     {
         *data.long_capture.lock() = None;
+        windows::close_long_controls(&app);
         let _ = window.set_ignore_cursor_events(false);
         return Err(format!("无法启动长截图线程: {e}"));
     }
-    Ok("长截图已开始：滚动目标窗口，停止滚动 2.5 秒后自动完成".into())
+    Ok("长截图已开始：自动滚动目标窗口，可暂停或切换手动滚动，Esc 取消".into())
 }
 
-/// 长截图实时进度，覆盖层用它把选区下边缘往下画。
+/// 长截图实时进度与状态。
 #[derive(serde::Serialize)]
 pub struct LongStatus {
     pub running: bool,
     pub rows: u32,
+    pub state: crate::screenshot::LongState,
+    /// 已本地化的短语键（前端 `tf`/`T` 展开）
+    pub message: String,
+    pub can_pause: bool,
+    pub can_manual: bool,
 }
 
-#[tauri::command]
-pub fn screenshot_long_status(data: State<'_, Shared>) -> LongStatus {
-    match data.long_capture.lock().as_ref() {
-        Some(lc) => LongStatus {
+fn long_status_snapshot(
+    snap: Option<(u32, (crate::screenshot::LongState, &'static str, bool, bool, bool))>,
+) -> LongStatus {
+    match snap {
+        Some((rows, (state, message, _paused, can_pause, can_manual))) => LongStatus {
             running: true,
-            rows: lc.extra_rows(),
+            rows,
+            state,
+            message: message.to_string(),
+            can_pause,
+            can_manual,
         },
         None => LongStatus {
             running: false,
             rows: 0,
+            state: crate::screenshot::LongState::Done,
+            message: crate::screenshot::MSG_DONE.to_string(),
+            can_pause: false,
+            can_manual: false,
         },
     }
 }
 
-/// 长截图后台循环：抓帧 → 估计位移 → 追加新行 → 收尾保存。
+#[tauri::command]
+pub fn screenshot_long_status(data: State<'_, Shared>) -> LongStatus {
+    let snap = {
+        let slot = data.long_capture.lock();
+        slot.as_ref().map(|lc| (lc.extra_rows(), lc.snapshot()))
+    };
+    long_status_snapshot(snap)
+}
+
+/// 暂停/继续自动滚动；`paused=None` 为切换。
+#[tauri::command]
+pub fn screenshot_long_pause(paused: Option<bool>, data: State<'_, Shared>) -> LongStatus {
+    {
+        let slot = data.long_capture.lock();
+        if let Some(lc) = slot.as_ref() {
+            lc.request_pause(paused);
+        }
+    }
+    screenshot_long_status(data)
+}
+
+/// 切到手动滚动（自动阶段有效）。
+#[tauri::command]
+pub fn screenshot_long_manual(data: State<'_, Shared>) -> LongStatus {
+    {
+        let slot = data.long_capture.lock();
+        if let Some(lc) = slot.as_ref() {
+            lc.request_manual();
+        }
+    }
+    screenshot_long_status(data)
+}
+
+/// 初始化长图状态机：手动 / mac 未授权 / 找不到外部窗口都退化成 `LongPlan::manual`，不静默。
+#[cfg(target_os = "macos")]
+fn init_long_plan(
+    requested_manual: bool,
+    height: u32,
+    cx: i32,
+    cy: i32,
+) -> (
+    crate::screenshot::LongPlan,
+    Option<crate::scroll::ScrollTarget>,
+) {
+    use crate::screenshot::{LongPlan, MSG_MANUAL, MSG_PERMISSION};
+    if requested_manual {
+        return (LongPlan::manual(MSG_MANUAL), None);
+    }
+    if !crate::permissions::accessibility_trusted() {
+        return (LongPlan::manual(MSG_PERMISSION), None);
+    }
+    let base = ((height as f32 * 0.5).round() as u32).clamp(40, 400);
+    match crate::scroll::target_at(cx, cy) {
+        Some(t) => (LongPlan::auto(base), Some(t)),
+        None => (LongPlan::manual(MSG_MANUAL), None),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn init_long_plan(
+    requested_manual: bool,
+    height: u32,
+    cx: i32,
+    cy: i32,
+) -> (
+    crate::screenshot::LongPlan,
+    Option<crate::scroll::ScrollTarget>,
+) {
+    use crate::screenshot::{LongPlan, MSG_MANUAL};
+    if requested_manual {
+        return (LongPlan::manual(MSG_MANUAL), None);
+    }
+    let base = ((height as f32 * 0.5).round() as u32).clamp(40, 400);
+    match crate::scroll::target_at(cx, cy) {
+        Some(t) => (LongPlan::auto(base), Some(t)),
+        None => (LongPlan::manual(MSG_MANUAL), None),
+    }
+}
+
+/// 把状态机状态写回共享快照（保留控制面的 `manual_requested` 标志）。
+fn publish_long_live(
+    live: &parking_lot::Mutex<crate::screenshot::LongLive>,
+    plan: &crate::screenshot::LongPlan,
+) {
+    let next = plan.live();
+    let mut l = live.lock();
+    l.state = next.state;
+    l.message = next.message;
+    l.paused = next.paused;
+    l.can_pause = next.can_pause;
+    l.can_manual = next.can_manual;
+}
+
+/// 可被停止标志打断的睡眠；返回 true 表示中途被停止。
+fn sleep_interruptible(stop: &std::sync::atomic::AtomicBool, total_ms: u64) -> bool {
+    use std::sync::atomic::Ordering;
+    let mut left = total_ms;
+    while left > 0 {
+        if stop.load(Ordering::SeqCst) {
+            return true;
+        }
+        let chunk = left.min(40);
+        std::thread::sleep(std::time::Duration::from_millis(chunk));
+        left -= chunk;
+    }
+    stop.load(Ordering::SeqCst)
+}
+
+/// 长截图后台循环：发送滚轮（或手动模式等待）→ 抓帧 → 估计位移/方向 → 追加/截断 → 收尾保存。
 fn run_long_capture(
     app: AppHandle,
     data: Shared,
@@ -1272,26 +1494,51 @@ fn run_long_capture(
     #[cfg_attr(not(target_os = "macos"), allow(unused_variables))] exclude: Option<u32>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     rows_done: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    live: std::sync::Arc<parking_lot::Mutex<crate::screenshot::LongLive>>,
+    requested_manual: bool,
 ) {
+    use crate::screenshot::{LongEnd, LongMode, LongState, MSG_DONE, MSG_MANUAL, MSG_PAUSED, MSG_SCROLLING};
     use std::sync::atomic::Ordering;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
-    /// 抓帧间隔（毫秒）。太快没有意义，太慢会漏掉快速滚动的内容。
+    /// 手动模式抓帧间隔（毫秒）。太快没有意义，太慢会漏掉快速滚动的内容。
     const INTERVAL_MS: u64 = 180;
-    /// 有过追加后，多久没新增内容就收尾。
+    /// 自动模式发送滚轮后等待页面滚动稳定的时间（毫秒）。
+    const AUTO_STEP_WAIT_MS: u64 = 260;
+    /// 手动模式有过追加后，多久没新增内容就收尾。
     const IDLE_END_MS: u64 = 2500;
-    /// 用户一直没滚动时的等待上限。
+    /// 手动模式一直没滚动时的等待上限。
     const NEVER_SCROLL_END_MS: u64 = 30_000;
     /// 硬上限，防止忘记结束。
     const HARD_LIMIT_MS: u64 = 90_000;
+    /// 自动/手动总步数上限。
+    const MAX_STEPS: u32 = 300;
     /// 结果总像素上限（约 120MB RGBA），超过就提前收尾。
     const MAX_PIXELS: u64 = 30_000_000;
 
+    let (mut plan, target) =
+        init_long_plan(requested_manual, height, x + width as i32 / 2, y + height as i32 / 2);
+    publish_long_live(&live, &plan);
+
     // 让覆盖层的鼠标穿透与"排除捕获"先生效，再抓第一帧
-    std::thread::sleep(Duration::from_millis(120));
+    if sleep_interruptible(&stop, 120) {
+        plan.on_cancelled();
+    }
     let esc = crate::hotkey::bind_temporary(&app, "Escape", {
         let stop = stop.clone();
         move || stop.store(true, Ordering::SeqCst)
+    });
+    let space = crate::hotkey::bind_temporary(&app, "Space", {
+        let live = live.clone();
+        move || {
+            let mut l = live.lock();
+            if l.can_pause {
+                let next = !l.paused;
+                l.paused = next;
+                l.state = if next { LongState::Paused } else { LongState::Scrolling };
+                l.message = if next { MSG_PAUSED } else { MSG_SCROLLING };
+            }
+        }
     });
 
     let row_bytes = width as usize * 4;
@@ -1300,11 +1547,109 @@ fn run_long_capture(
     let mut last_frame: Option<Vec<u8>> = None;
     let mut extra_rows: u32 = 0;
     let mut last_append = Instant::now();
+    let mut has_first = false;
 
-    loop {
-        if stop.load(Ordering::SeqCst) || start.elapsed().as_millis() as u64 >= HARD_LIMIT_MS {
+    while plan.end.is_none() {
+        if stop.load(Ordering::SeqCst) {
+            plan.on_cancelled();
             break;
         }
+        if start.elapsed().as_millis() as u64 >= HARD_LIMIT_MS || plan.steps >= MAX_STEPS {
+            plan.on_time_limit();
+            break;
+        }
+        let was_auto = plan.mode == LongMode::Auto;
+
+        // 同步控制面：切换手动 / 暂停请求
+        {
+            let mut l = live.lock();
+            if l.manual_requested && plan.can_manual() {
+                l.manual_requested = false;
+                plan.switch_manual(MSG_MANUAL);
+            }
+            if plan.can_pause() {
+                if l.paused != plan.paused {
+                    plan.set_paused(l.paused);
+                }
+            } else if l.paused {
+                l.paused = false;
+            }
+        }
+        if was_auto && plan.mode == LongMode::Manual {
+            // 刚降级为手动：给用户重新留出完整的空闲等待窗口
+            last_append = Instant::now();
+        }
+        if plan.paused {
+            publish_long_live(&live, &plan);
+            if sleep_interruptible(&stop, 40) {
+                plan.on_cancelled();
+            }
+            continue;
+        }
+        publish_long_live(&live, &plan);
+
+        // 自动模式：先向目标窗口发送固定步长滚轮，再等页面滚动稳定
+        if plan.mode == LongMode::Auto {
+            if !has_first {
+                if sleep_interruptible(&stop, 120) {
+                    plan.on_cancelled();
+                    break;
+                }
+            } else {
+                let Some(t) = target.as_ref() else {
+                    plan.switch_manual(MSG_MANUAL);
+                    last_append = Instant::now();
+                    publish_long_live(&live, &plan);
+                    continue;
+                };
+                if let Err(e) = t.scroll_down(plan.step_px) {
+                    tracing::warn!("长截图发送滚轮失败: {e}");
+                    plan.on_send_failed();
+                    publish_long_live(&live, &plan);
+                    if plan.mode == LongMode::Auto {
+                        plan.steps += 1;
+                        if sleep_interruptible(&stop, 120) {
+                            plan.on_cancelled();
+                            break;
+                        }
+                        continue;
+                    }
+                    last_append = Instant::now();
+                } else if sleep_interruptible(&stop, AUTO_STEP_WAIT_MS) {
+                    plan.on_cancelled();
+                    break;
+                }
+            }
+        } else if has_first {
+            if sleep_interruptible(&stop, INTERVAL_MS) {
+                plan.on_cancelled();
+                break;
+            }
+        } else if sleep_interruptible(&stop, 120) {
+            plan.on_cancelled();
+            break;
+        }
+        if stop.load(Ordering::SeqCst) {
+            plan.on_cancelled();
+            break;
+        }
+        // 等待期间控制面可能请求了切换手动/暂停，抓帧前再同步一次
+        {
+            let mut l = live.lock();
+            if l.manual_requested && plan.can_manual() {
+                l.manual_requested = false;
+                plan.switch_manual(MSG_MANUAL);
+                last_append = Instant::now();
+            }
+            if plan.can_pause() && l.paused != plan.paused {
+                plan.set_paused(l.paused);
+            }
+        }
+        if plan.paused {
+            publish_long_live(&live, &plan);
+            continue;
+        }
+
         // mac 上覆盖层必须从帧里排除：`NSWindowSharingNone` 对显示器捕获无效，
         // 只能"在这个覆盖层窗口之下"合成——覆盖层在屏幕保护级，比菜单栏高，
         // 所以菜单栏仍在结果里。
@@ -1315,42 +1660,108 @@ fn run_long_capture(
         };
         #[cfg(not(target_os = "macos"))]
         let frame = crate::screenshot::capture_region(x, y, width, height);
-        match frame {
-            Ok(shot) => {
-                match &last_frame {
-                    Some(prev) => {
-                        if let Some(d) =
-                            crate::screenshot::scroll_delta(prev, &shot.rgba, width, height)
-                        {
-                            if d > 0 && d < height {
-                                let from = (height - d) as usize * row_bytes;
-                                rows.extend_from_slice(&shot.rgba[from..]);
-                                extra_rows += d;
-                                rows_done.store(extra_rows, Ordering::SeqCst);
-                                last_append = Instant::now();
-                            }
-                        }
+        plan.steps += 1;
+        let shot = match frame {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!("长截图抓帧失败: {e}");
+                continue;
+            }
+        };
+
+        if !has_first {
+            rows = shot.rgba.clone();
+            last_frame = Some(shot.rgba);
+            has_first = true;
+            last_append = Instant::now();
+            publish_long_live(&live, &plan);
+            continue;
+        }
+
+        let prev = last_frame.as_ref().expect("has_first 保证已有首帧");
+        let band_h = if plan.mode == LongMode::Manual { 96 } else { 48 };
+        let allow_reverse = plan.mode == LongMode::Manual;
+        match crate::screenshot::scroll_delta(prev, &shot.rgba, width, height, band_h, allow_reverse) {
+            Some(delta) if delta.reverse => {
+                // 只可能手动模式：往回滚则截掉已拼末尾，回滚超过已拼部分提示过快
+                if plan.on_reverse(delta.rows, extra_rows) && delta.rows > 0 {
+                    let cut_rows = delta.rows.min(extra_rows);
+                    let cut = cut_rows as usize * row_bytes;
+                    if cut <= rows.len() {
+                        rows.truncate(rows.len() - cut);
                     }
-                    None => rows = shot.rgba.clone(),
+                    extra_rows -= cut_rows;
+                    rows_done.store(extra_rows, Ordering::SeqCst);
+                    last_append = Instant::now();
+                    last_frame = Some(shot.rgba);
                 }
+                publish_long_live(&live, &plan);
+            }
+            Some(delta) if delta.rows > 0 && delta.rows < height => {
+                let d = delta.rows;
+                let from = (height - d) as usize * row_bytes;
+                rows.extend_from_slice(&shot.rgba[from..]);
+                extra_rows += d;
+                rows_done.store(extra_rows, Ordering::SeqCst);
+                last_append = Instant::now();
                 last_frame = Some(shot.rgba);
+                plan.on_appended();
                 if (width as u64) * (height + extra_rows) as u64 > MAX_PIXELS {
                     tracing::info!("长截图达到尺寸上限，提前结束");
-                    break;
+                    plan.on_max_pixels();
                 }
+                publish_long_live(&live, &plan);
             }
-            Err(e) => tracing::warn!("长截图抓帧失败: {e}"),
+            Some(_) => {
+                // 匹配成功但没有新增行（静止/加载中）
+                if plan.mode == LongMode::Manual {
+                    last_frame = Some(shot.rgba);
+                }
+                plan.on_static();
+                publish_long_live(&live, &plan);
+            }
+            None => {
+                // 匹配失败：自动模式降步长/降级手动，手动模式提示滚得过快；保留旧锚点帧
+                plan.on_match_failed();
+                publish_long_live(&live, &plan);
+            }
         }
-        if extra_rows > 0 && last_append.elapsed().as_millis() as u64 >= IDLE_END_MS {
+
+        if plan.end.is_some() {
             break;
         }
-        if extra_rows == 0 && start.elapsed().as_millis() as u64 >= NEVER_SCROLL_END_MS {
-            break;
+        if plan.mode == LongMode::Manual {
+            if extra_rows > 0
+                && last_append.elapsed().as_millis() as u64 >= IDLE_END_MS
+            {
+                plan.on_manual_idle();
+                publish_long_live(&live, &plan);
+                break;
+            }
+            if extra_rows == 0
+                && start.elapsed().as_millis() as u64 >= NEVER_SCROLL_END_MS
+            {
+                plan.on_no_scroll();
+                publish_long_live(&live, &plan);
+                break;
+            }
         }
-        std::thread::sleep(Duration::from_millis(INTERVAL_MS));
     }
+    if plan.end.is_none() {
+        if stop.load(Ordering::SeqCst) {
+            plan.on_cancelled();
+        } else {
+            plan.on_time_limit();
+        }
+    }
+    plan.state = LongState::Done;
+    plan.message = MSG_DONE;
+    publish_long_live(&live, &plan);
 
     if let Some(s) = esc {
+        crate::hotkey::unbind_temporary(&app, s);
+    }
+    if let Some(s) = space {
         crate::hotkey::unbind_temporary(&app, s);
     }
     // 只清自己的会话：用户可能已经开了下一个长截图
@@ -1366,66 +1777,63 @@ fn run_long_capture(
     }
     windows::close_screenshot_overlays(&app);
 
-    let cancelled = stop.load(Ordering::SeqCst);
-    if cancelled || extra_rows == 0 {
-        let why = if cancelled {
-            "已按 Esc 取消"
-        } else {
-            "没有检测到滚动，未生成图片"
-        };
-        notify(&app, "长截图已取消", why);
+    let cancelled = stop.load(Ordering::SeqCst) || plan.end == Some(LongEnd::Cancelled);
+    if cancelled {
+        notify(&app, "长截图已取消", "已按 Esc 取消");
         return;
     }
+    if plan.end == Some(LongEnd::NoScroll) {
+        notify(&app, "长截图已取消", "30 秒内没有滚动，未生成图片");
+        return;
+    }
+    if plan.end == Some(LongEnd::ReachedEnd) && extra_rows == 0 {
+        notify(&app, "长截图已取消", "未检测到可滚动内容");
+        return;
+    }
+    if extra_rows == 0 {
+        notify(&app, "长截图已取消", "没有检测到滚动，未生成图片");
+        return;
+    }
+    let reason = match plan.end {
+        Some(LongEnd::ReachedEnd) => "已到达页面底部",
+        Some(LongEnd::MaxLength) => "已达长度上限",
+        Some(LongEnd::Idle) => "手动滚动结束",
+        Some(LongEnd::NoScroll) => "30 秒内没有滚动",
+        Some(LongEnd::TimeLimit) => "已达时间或步数上限",
+        Some(LongEnd::Cancelled) | None => "",
+    };
     let total_h = height + extra_rows;
     let Some(img) = image::RgbaImage::from_raw(width, total_h, rows) else {
         notify(&app, "长截图失败", "拼接结果尺寸无效");
         return;
     };
-    let png = match crate::screenshot::png_bytes(&img) {
+    // 长图与普通截图共用同一套目录回落 / 编码 / 命名规则
+    let settings = data.settings.lock().clone();
+    let (path, note) = match save_shot_image(
+        &settings,
+        &img,
+        &settings.shot_long_name_template,
+        chrono::Local::now(),
+    ) {
         Ok(v) => v,
         Err(e) => {
             notify(&app, "长截图失败", &e);
             return;
         }
     };
-    // 首选图片目录；被拒时退到应用数据目录，并在通知里给出真实路径
-    let primary = long_screenshot_path();
-    let path = match write_file(&primary, &png) {
-        Ok(()) => primary,
-        Err(e) => {
-            tracing::warn!("保存长截图到 {} 失败: {e}", primary.display());
-            let fallback = efto_core::fsutil::data_root()
-                .join("Screenshots")
-                .join(primary.file_name().map(|n| n.to_os_string()).unwrap_or_default());
-            match write_file(&fallback, &png) {
-                Ok(()) => fallback,
-                Err(e2) => {
-                    notify(
-                        &app,
-                        "长截图失败",
-                        &format!("保存失败：{e}；备用目录也失败：{e2}"),
-                    );
-                    return;
-                }
-            }
-        }
-    };
+    let path = with_shot_note(path.display().to_string(), note);
     let body = match copy_image_retry(&img) {
         Ok(()) => format!(
-            "{} × {}，已复制到剪贴板 · {}",
-            width,
-            total_h,
-            path.display()
+            "{} × {}，{}，已复制到剪贴板 · {}",
+            width, total_h, reason, path
         ),
         Err(e) => format!(
-            "{} × {}，已保存（复制失败：{e}）· {}",
-            width,
-            total_h,
-            path.display()
+            "{} × {}，{}，已保存（复制失败：{e}）· {}",
+            width, total_h, reason, path
         ),
     };
     notify(&app, "长截图已保存", &body);
-    tracing::info!("长截图完成: {}x{} -> {}", width, total_h, path.display());
+    tracing::info!("长截图完成: {}x{} -> {}", width, total_h, path);
 }
 
 /// 写文件（顺带建目录）；错误里带上路径，便于用户反馈"没权限"时定位。
@@ -1480,33 +1888,232 @@ fn copy_image(img: &image::RgbaImage) -> Result<(), String> {
         .map_err(|e| format!("写入图片到剪贴板失败: {e}"))
 }
 
-fn screenshot_path() -> std::path::PathBuf {
-    let base = dirs::picture_dir()
+/// 截图保存候选目录：用户设置 → 系统 Pictures/efto/Screenshots →
+/// 兜底数据目录/Screenshots；去重后按顺序返回。
+fn shot_dir_candidates(configured: Option<&std::path::Path>) -> Vec<std::path::PathBuf> {
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(d) = configured {
+        if !d.as_os_str().is_empty() {
+            out.push(d.to_path_buf());
+        }
+    }
+    let pictures = dirs::picture_dir()
         .or_else(dirs::home_dir)
-        .unwrap_or_else(efto_core::fsutil::data_root);
-    base.join("efto")
-        .join("Screenshots")
-        .join(format!(
-            "Screenshot_{}.png",
-            chrono::Local::now().format("%Y%m%d_%H%M%S")
-        ))
+        .unwrap_or_else(efto_core::fsutil::data_root)
+        .join("efto")
+        .join("Screenshots");
+    out.push(pictures);
+    out.push(efto_core::fsutil::data_root().join("Screenshots"));
+    let mut dedup: Vec<std::path::PathBuf> = Vec::new();
+    for p in out {
+        if !dedup.iter().any(|x| x == &p) {
+            dedup.push(p);
+        }
+    }
+    dedup
+}
+
+/// 确认目录存在且可写：建目录后写一个临时探针再删掉。
+fn probe_shot_dir(dir: &std::path::Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建目录失败：{e}"))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe = dir.join(format!(".efto-write-probe-{}-{nanos}", std::process::id()));
+    std::fs::write(&probe, b"").map_err(|e| format!("目录不可写：{e}"))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// 依次探测候选目录，返回第一个可写目录；全部失败时返回每条路径与原因。
+fn resolve_shots_dir(
+    candidates: &[std::path::PathBuf],
+) -> Result<std::path::PathBuf, Vec<(std::path::PathBuf, String)>> {
+    let mut failures = Vec::new();
+    for dir in candidates {
+        match probe_shot_dir(dir) {
+            Ok(()) => return Ok(dir.clone()),
+            Err(e) => failures.push((dir.clone(), e)),
+        }
+    }
+    Err(failures)
+}
+
+/// 把模板里的已知占位符展开；未知占位符原样保留。
+/// `seq` 为 `None` 时 `{seq}` 退化为 `{datetime}`（序号扫满后的兜底）。
+fn expand_shot_template(
+    template: &str,
+    now: &chrono::DateTime<chrono::Local>,
+    seq: Option<u32>,
+) -> String {
+    let date = now.format("%Y%m%d").to_string();
+    let time = now.format("%H%M%S").to_string();
+    let datetime = now.format("%Y%m%d_%H%M%S").to_string();
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+    while let Some(pos) = rest.find('{') {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        if let Some(end) = after.find('}') {
+            let token = &after[1..end];
+            match token {
+                "date" => out.push_str(&date),
+                "time" => out.push_str(&time),
+                "datetime" => out.push_str(&datetime),
+                "seq" => match seq {
+                    Some(n) => out.push_str(&n.to_string()),
+                    None => out.push_str(&datetime),
+                },
+                _ => out.push_str(&after[..=end]),
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(after);
+            rest = "";
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 文件名非法字符（Windows 保留字符与控制字符）替换为 `_`，去首尾空白与结尾点。
+fn sanitize_shot_name(raw: &str) -> String {
+    let replaced: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_control()
+                || matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+            {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    replaced.trim().trim_end_matches(['.', ' ']).to_string()
+}
+
+/// 同名已存在时追加 `_2`、`_3`…；不存在原样返回。
+fn next_available_path(path: &std::path::Path) -> std::path::PathBuf {
+    if !path.exists() {
+        return path.to_path_buf();
+    }
+    let parent = path.parent().unwrap_or_else(|| std::path::Path::new(""));
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let ext = path
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    for n in 2..=100_000u32 {
+        let candidate = parent.join(format!("{stem}_{n}{ext}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+    parent.join(format!(
+        "{stem}_{}{ext}",
+        chrono::Local::now().format("%Y%m%d%H%M%S%3f")
+    ))
+}
+
+/// 按模板在指定目录生成落盘路径（已跳过已存在文件）。
+///
+/// 含 `{seq}` 时按"当天 + 展开后的基础名"从 1 扫到 9999 取第一个空闲序号；
+/// 扫满则放弃 `{seq}` 改用 `{datetime}`，并在第二项返回提示。
+/// 不含 `{seq}` 时重名追加 `_2`、`_3`…
+fn build_shot_path(
+    dir: &std::path::Path,
+    template: &str,
+    now: &chrono::DateTime<chrono::Local>,
+    ext: &str,
+) -> (std::path::PathBuf, Option<String>) {
+    let tpl = template.trim();
+    let tpl = if tpl.is_empty() {
+        efto_core::config::DEFAULT_SHOT_NAME_TEMPLATE
+    } else {
+        tpl
+    };
+    let clean = |expanded: String| -> String {
+        let name = sanitize_shot_name(&expanded);
+        if name.is_empty() {
+            format!("Screenshot_{}", now.format("%Y%m%d_%H%M%S"))
+        } else {
+            name
+        }
+    };
+    if tpl.contains("{seq}") {
+        for n in 1..=9999u32 {
+            let name = clean(expand_shot_template(tpl, now, Some(n)));
+            let candidate = dir.join(format!("{name}.{ext}"));
+            if !candidate.exists() {
+                return (candidate, None);
+            }
+        }
+        let name = clean(expand_shot_template(tpl, now, None));
+        let candidate = next_available_path(&dir.join(format!("{name}.{ext}")));
+        return (
+            candidate,
+            Some("序号已用尽（1–9999），已改用 {datetime}".to_string()),
+        );
+    }
+    let name = clean(expand_shot_template(tpl, now, None));
+    let candidate = next_available_path(&dir.join(format!("{name}.{ext}")));
+    (candidate, None)
+}
+
+fn with_shot_note(mut msg: String, note: Option<String>) -> String {
+    if let Some(n) = note {
+        msg.push_str(&format!("（{n}）"));
+    }
+    msg
+}
+
+/// 截图落盘统一入口：按设置编码（PNG/JPEG+质量），候选目录逐级回落，
+/// 返回真实落盘路径与可选提示（如 `{seq}` 用尽）。
+fn save_shot_image(
+    settings: &Settings,
+    img: &image::RgbaImage,
+    template: &str,
+    now: chrono::DateTime<chrono::Local>,
+) -> Result<(std::path::PathBuf, Option<String>), String> {
+    let bytes = crate::screenshot::encode_shot(img, settings.shot_format, settings.shot_jpeg_quality)?;
+    let candidates = shot_dir_candidates(settings.shot_dir.as_deref());
+    let mut pending = candidates;
+    let mut failures: Vec<String> = Vec::new();
+    while !pending.is_empty() {
+        let dir = match resolve_shots_dir(&pending) {
+            Ok(d) => d,
+            Err(errs) => {
+                for (p, e) in errs {
+                    let msg = format!("{}（{e}）", p.display());
+                    if !failures.contains(&msg) {
+                        failures.push(msg);
+                    }
+                }
+                break;
+            }
+        };
+        if let Some(pos) = pending.iter().position(|p| p == &dir) {
+            pending.remove(pos);
+        }
+        let (path, note) = build_shot_path(&dir, template, &now, settings.shot_format.ext());
+        match write_file(&path, &bytes) {
+            Ok(()) => return Ok((path, note)),
+            Err(e) => {
+                tracing::warn!("保存截图到 {} 失败: {e}", path.display());
+                failures.push(format!("{}（{e}）", path.display()));
+            }
+        }
+    }
+    Err(format!("保存截图失败：{}", failures.join("；")))
 }
 
 fn pins_dir() -> std::path::PathBuf {
     efto_core::fsutil::data_root().join("pins")
-}
-
-/// 长截图和普通截图放在同一个目录，前缀区分。
-fn long_screenshot_path() -> std::path::PathBuf {
-    let base = dirs::picture_dir()
-        .or_else(dirs::home_dir)
-        .unwrap_or_else(efto_core::fsutil::data_root);
-    base.join("efto")
-        .join("Screenshots")
-        .join(format!(
-            "LongShot_{}.png",
-            chrono::Local::now().format("%Y%m%d_%H%M%S")
-        ))
 }
 
 fn pin_path(id: &str) -> std::path::PathBuf {
@@ -1539,6 +2146,59 @@ pub fn pin_drag(id: String, app: AppHandle) -> Result<(), String> {
         .get_webview_window(&windows::pin_label(&id))
         .ok_or("钉图窗口不存在")?;
     w.start_dragging().map_err(|e| e.to_string())
+}
+
+/// 校验钉图缩放入参：NaN / 无穷 / 非正数直接拒绝。
+fn validate_pin_scale(scale: f64) -> Result<f64, String> {
+    if !scale.is_finite() || scale <= 0.0 {
+        return Err("缩放值非法".into());
+    }
+    Ok(scale)
+}
+
+/// 缩放对齐到 0.1 倍数并夹到 [0.3, 4]。
+fn normalize_pin_scale(scale: f64) -> f64 {
+    let s = scale.clamp(0.3, 4.0);
+    (s * 10.0).round() / 10.0
+}
+
+/// 钉图窗口尺寸 = 原图物理像素 × zoom（四舍五入），最小 16×16。
+fn pin_window_size(w: u32, h: u32, scale: f64) -> (u32, u32) {
+    let s = normalize_pin_scale(scale);
+    let ww = ((w as f64) * s).round().max(16.0) as u32;
+    let hh = ((h as f64) * s).round().max(16.0) as u32;
+    (ww, hh)
+}
+
+/// 缩放钉图窗口：改窗口宽高（左上角不动，越出当前显示器工作区时往左上夹紧）。
+#[tauri::command]
+pub fn pin_zoom(id: String, scale: f64, app: AppHandle) -> Result<(), String> {
+    let scale = validate_pin_scale(scale)?;
+    let w = app
+        .get_webview_window(&windows::pin_label(&id))
+        .ok_or_else(|| "钉图窗口已关闭".to_string())?;
+    // 原图物理尺寸取自已落盘的临时 png（建窗时传入的 width/height 同源）
+    let (bw, bh) = image::image_dimensions(pin_path(&id))
+        .map_err(|e| format!("读取钉图失败: {e}"))?;
+    let (nw, nh) = pin_window_size(bw, bh, scale);
+    w.set_size(tauri::PhysicalSize::new(nw, nh))
+        .map_err(|e| e.to_string())?;
+    // 按窗口当前所在显示器的工作区夹紧位置，不跨屏搬移
+    if let (Ok(pos), Ok(Some(mon))) = (w.outer_position(), w.current_monitor()) {
+        let area = mon.work_area();
+        let max_x = area.position.x + area.size.width as i32 - nw as i32;
+        let max_y = area.position.y + area.size.height as i32 - nh as i32;
+        let min_x = area.position.x.min(max_x);
+        let max_x = area.position.x.max(max_x);
+        let min_y = area.position.y.min(max_y);
+        let max_y = area.position.y.max(max_y);
+        let nx = pos.x.clamp(min_x, max_x);
+        let ny = pos.y.clamp(min_y, max_y);
+        if nx != pos.x || ny != pos.y {
+            let _ = w.set_position(tauri::PhysicalPosition::new(nx, ny));
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -2526,6 +3186,27 @@ pub struct SettingsPatch {
     /// 内置工具的独立热键（整体替换）。
     #[serde(default)]
     pub tool_hotkeys: Option<std::collections::BTreeMap<String, String>>,
+    /// 截图保存目录；空字符串表示恢复系统默认目录。
+    #[serde(default)]
+    pub shot_dir: Option<String>,
+    /// 截图输出格式：png / jpeg。
+    #[serde(default)]
+    pub shot_format: Option<efto_core::config::ShotFormat>,
+    /// JPEG 质量（越界由后端夹到 60–100）。用 i64 接收，避免越界 JSON 反序列化失败。
+    #[serde(default)]
+    pub shot_jpeg_quality: Option<i64>,
+    /// 普通截图文件名模板。
+    #[serde(default)]
+    pub shot_name_template: Option<String>,
+    /// 长截图文件名模板。
+    #[serde(default)]
+    pub shot_long_name_template: Option<String>,
+    /// 复制或钉图时是否同时保存。
+    #[serde(default)]
+    pub shot_also_save_on_copy: Option<bool>,
+    /// 截图时鼠标下窗口/控件自动识别模式：off / window / smart（非法值回落 window）。
+    #[serde(default)]
+    pub shot_detect_mode: Option<String>,
 }
 
 #[tauri::command]
@@ -2642,12 +3323,37 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
             // 用户显式保存过（哪怕是空表），以后不再补默认值
             s.tool_hotkeys_seeded = true;
         }
+        if let Some(v) = patch.shot_dir {
+            s.shot_dir = blank_to_none(v).map(std::path::PathBuf::from);
+        }
+        if let Some(v) = patch.shot_format {
+            s.shot_format = v;
+        }
+        if let Some(v) = patch.shot_jpeg_quality {
+            s.shot_jpeg_quality = v.clamp(
+                efto_core::config::MIN_SHOT_JPEG_QUALITY as i64,
+                efto_core::config::MAX_SHOT_JPEG_QUALITY as i64,
+            ) as u8;
+        }
+        if let Some(v) = patch.shot_name_template {
+            s.shot_name_template = v;
+        }
+        if let Some(v) = patch.shot_long_name_template {
+            s.shot_long_name_template = v;
+        }
+        if let Some(v) = patch.shot_also_save_on_copy {
+            s.shot_also_save_on_copy = v;
+        }
+        if let Some(v) = patch.shot_detect_mode {
+            s.shot_detect_mode = efto_core::config::ShotDetectMode::from_raw(&v);
+        }
         s.normalize_models();
         s.normalize_command();
         s.normalize_universal_actions();
         s.normalize_selection_translate();
         s.normalize_web_searches();
         s.normalize_tool_hotkeys();
+        s.normalize_shot_settings();
         s.save().map_err(|e| e.to_string())?;
         let ua_changed = before_ua
             != (
@@ -2941,5 +3647,110 @@ mod tests {
         assert_eq!(strip("plugin-ui-demo").unwrap(), "demo");
         assert_eq!(strip("main").unwrap_err(), "该窗口不是插件 UI 窗口");
         assert!(strip("plugin-ui-").is_err() || strip("plugin-ui-").unwrap().is_empty());
+    }
+
+    fn fixed_shot_time() -> chrono::DateTime<chrono::Local> {
+        use chrono::TimeZone;
+        chrono::Local
+            .with_ymd_and_hms(2026, 12, 16, 14, 5, 9)
+            .single()
+            .unwrap()
+    }
+
+    #[test]
+    fn build_shot_path_expands_placeholders() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = fixed_shot_time();
+        let (p, note) = build_shot_path(tmp.path(), "DCS_{date}_{datetime}", &now, "png");
+        assert_eq!(p, tmp.path().join("DCS_20261216_20261216_140509.png"));
+        assert!(note.is_none());
+
+        // 未知占位符原样保留，不吞字符
+        let (p, _) = build_shot_path(tmp.path(), "X_{date}_{foo}_{time}", &now, "jpg");
+        assert_eq!(
+            p.file_name().unwrap().to_str().unwrap(),
+            "X_20261216_{foo}_140509.jpg"
+        );
+
+        // {seq} 从 1 起，跳过已存在
+        let (p1, _) = build_shot_path(tmp.path(), "DCS_{date}_{seq}", &now, "png");
+        assert_eq!(p1.file_name().unwrap().to_str().unwrap(), "DCS_20261216_1.png");
+        std::fs::write(&p1, b"x").unwrap();
+        std::fs::write(tmp.path().join("DCS_20261216_2.png"), b"x").unwrap();
+        let (p3, _) = build_shot_path(tmp.path(), "DCS_{date}_{seq}", &now, "png");
+        assert_eq!(p3.file_name().unwrap().to_str().unwrap(), "DCS_20261216_3.png");
+
+        // 不含 {seq} 时重名追加 _2
+        let (a, _) = build_shot_path(tmp.path(), "Same_{date}", &now, "png");
+        std::fs::write(&a, b"x").unwrap();
+        let (b, _) = build_shot_path(tmp.path(), "Same_{date}", &now, "png");
+        assert_eq!(b.file_name().unwrap().to_str().unwrap(), "Same_20261216_2.png");
+    }
+
+    #[test]
+    fn build_shot_path_sanitizes_illegal_chars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = fixed_shot_time();
+        let (p, _) = build_shot_path(tmp.path(), "A:B*C?D\"E<F>G|H/I\\J", &now, "png");
+        assert_eq!(
+            p.file_name().unwrap().to_str().unwrap(),
+            "A_B_C_D_E_F_G_H_I_J.png"
+        );
+        // 首尾空白与结尾点被去掉
+        let (p, _) = build_shot_path(tmp.path(), "  Name.  ", &now, "png");
+        assert_eq!(p.file_name().unwrap().to_str().unwrap(), "Name.png");
+    }
+
+    #[test]
+    fn next_available_path_skips_existing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("Shot.png");
+        assert_eq!(next_available_path(&first), first);
+        std::fs::write(&first, b"x").unwrap();
+        let second = next_available_path(&first);
+        assert_eq!(second, tmp.path().join("Shot_2.png"));
+        std::fs::write(&second, b"x").unwrap();
+        assert_eq!(next_available_path(&first), tmp.path().join("Shot_3.png"));
+    }
+
+    #[test]
+    fn pin_window_size_clamps_and_aligns() {
+        assert_eq!(pin_window_size(800, 600, 0.3), (240, 180));
+        assert_eq!(pin_window_size(800, 600, 1.0), (800, 600));
+        assert_eq!(pin_window_size(800, 600, 4.0), (3200, 2400));
+        // 越界值夹紧
+        assert_eq!(pin_window_size(800, 600, 10.0), (3200, 2400));
+        assert_eq!(pin_window_size(800, 600, 0.01), (240, 180));
+        // 0.1 对齐（1.26 -> 1.3）
+        assert_eq!(pin_window_size(800, 600, 1.26), (1040, 780));
+        // 极小图不低于 16×16
+        assert_eq!(pin_window_size(10, 10, 0.3), (16, 16));
+        // 非法缩放被拒绝
+        assert_eq!(validate_pin_scale(f64::NAN).unwrap_err(), "缩放值非法");
+        assert_eq!(validate_pin_scale(0.0).unwrap_err(), "缩放值非法");
+        assert_eq!(validate_pin_scale(-1.0).unwrap_err(), "缩放值非法");
+        assert!(validate_pin_scale(1.5).is_ok());
+    }
+
+    #[test]
+    fn resolve_shots_dir_falls_back_in_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 第一个候选的父路径是普通文件，create_dir_all 必然失败
+        let blocker = tmp.path().join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let bad = blocker.join("shots");
+        let good = tmp.path().join("good");
+        let good2 = tmp.path().join("good2");
+
+        let got = resolve_shots_dir(&[bad.clone(), good.clone(), good2.clone()]).unwrap();
+        assert_eq!(got, good);
+        assert!(good.is_dir());
+        assert!(!good2.exists());
+
+        // 全部失败时按顺序带回路径与原因
+        let errs = resolve_shots_dir(&[bad.clone(), bad.clone()]).unwrap_err();
+        assert_eq!(errs.len(), 2);
+        assert_eq!(errs[0].0, bad);
+        assert!(!errs[0].1.is_empty());
     }
 }

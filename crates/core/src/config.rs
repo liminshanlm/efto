@@ -58,6 +58,86 @@ impl Default for ThemeMode {
     }
 }
 
+/// 截图输出格式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShotFormat {
+    Png,
+    Jpeg,
+}
+
+impl Default for ShotFormat {
+    fn default() -> Self {
+        Self::Png
+    }
+}
+
+impl ShotFormat {
+    /// 文件扩展名（不含点）。
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Jpeg => "jpg",
+        }
+    }
+}
+
+/// 截图选区：鼠标下窗口/控件自动识别模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShotDetectMode {
+    /// 关闭识别，行为与传统截图一致。
+    Off,
+    /// 只识别顶层窗口。
+    Window,
+    /// 先识别界面元素，失败/超时退回窗口。
+    Smart,
+}
+
+impl Default for ShotDetectMode {
+    fn default() -> Self {
+        Self::Window
+    }
+}
+
+impl ShotDetectMode {
+    /// 配置或前端传入的原始字符串 → 枚举；非法值回落到默认值（`window`）。
+    pub fn from_raw(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "off" => Self::Off,
+            "window" => Self::Window,
+            "smart" => Self::Smart,
+            _ => Self::default(),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Window => "window",
+            Self::Smart => "smart",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ShotDetectMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(Self::from_raw(value.as_str().unwrap_or("")))
+    }
+}
+
+/// 普通截图默认文件名模板。
+pub const DEFAULT_SHOT_NAME_TEMPLATE: &str = "Screenshot_{datetime}";
+/// 长截图默认文件名模板。
+pub const DEFAULT_SHOT_LONG_NAME_TEMPLATE: &str = "LongShot_{datetime}";
+/// JPEG 质量下限 / 上限。
+pub const MIN_SHOT_JPEG_QUALITY: u8 = 60;
+pub const MAX_SHOT_JPEG_QUALITY: u8 = 100;
+
 /// 搜索框命令执行使用的 Shell。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -293,6 +373,20 @@ pub struct Settings {
     /// 单项热键是否已经落过默认值。用于区分"老配置文件从未配置过"与
     /// "用户主动全部解绑"，避免解绑后下次启动又被补回来。
     pub tool_hotkeys_seeded: bool,
+    /// 截图保存目录；为空时使用系统 Pictures 下的 `efto/Screenshots`。
+    pub shot_dir: Option<PathBuf>,
+    /// 截图输出格式（PNG / JPEG）。
+    pub shot_format: ShotFormat,
+    /// JPEG 质量（60–100），仅 JPEG 生效。
+    pub shot_jpeg_quality: u8,
+    /// 普通截图文件名模板，支持 `{date}`、`{time}`、`{datetime}`、`{seq}`。
+    pub shot_name_template: String,
+    /// 长截图文件名模板，占位符同上。
+    pub shot_long_name_template: String,
+    /// 复制或钉图时是否同时往保存目录落一份盘。
+    pub shot_also_save_on_copy: bool,
+    /// 截图时鼠标下窗口/控件自动识别模式：`off` / `window` / `smart`。
+    pub shot_detect_mode: ShotDetectMode,
 }
 
 /// efto 自带工具的 id，顺序即设置页的基础顺序。当前 Windows / macOS 提供同一批；
@@ -432,6 +526,13 @@ impl Default for Settings {
             web_search_engine: "g".into(),
             tool_hotkeys: default_tool_hotkeys(),
             tool_hotkeys_seeded: true,
+            shot_dir: None,
+            shot_format: ShotFormat::Png,
+            shot_jpeg_quality: 90,
+            shot_name_template: DEFAULT_SHOT_NAME_TEMPLATE.into(),
+            shot_long_name_template: DEFAULT_SHOT_LONG_NAME_TEMPLATE.into(),
+            shot_also_save_on_copy: false,
+            shot_detect_mode: ShotDetectMode::default(),
         }
     }
 }
@@ -457,6 +558,7 @@ impl Settings {
                     v.normalize_selection_translate();
                     v.normalize_web_searches();
                     v.normalize_tool_hotkeys();
+                    v.normalize_shot_settings();
                     v
                 }
                 Err(e) => {
@@ -513,6 +615,35 @@ impl Settings {
         self.command_shell_path = blank_to_none(self.command_shell_path.take());
         self.command_wsl_distro = blank_to_none(self.command_wsl_distro.take());
         self.command_custom_args = self.command_custom_args.trim().to_string();
+    }
+
+    /// 收敛截图输出设置：质量夹到 60–100；目录去首尾空白、空则视为未配置；
+    /// 模板去空白、空则回落默认值；未知占位符保留原样，不报错。
+    pub fn normalize_shot_settings(&mut self) {
+        self.shot_jpeg_quality = self
+            .shot_jpeg_quality
+            .clamp(MIN_SHOT_JPEG_QUALITY, MAX_SHOT_JPEG_QUALITY);
+        self.shot_dir = self.shot_dir.take().and_then(|p| {
+            let raw = p.to_string_lossy().trim().to_string();
+            if raw.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(raw))
+            }
+        });
+        let name = self.shot_name_template.trim().to_string();
+        self.shot_name_template = if name.is_empty() {
+            DEFAULT_SHOT_NAME_TEMPLATE.into()
+        } else {
+            name
+        };
+        let long = self.shot_long_name_template.trim().to_string();
+        self.shot_long_name_template = if long.is_empty() {
+            DEFAULT_SHOT_LONG_NAME_TEMPLATE.into()
+        } else {
+            long
+        };
+        self.shot_detect_mode = ShotDetectMode::from_raw(self.shot_detect_mode.as_str());
     }
 
     /// 已收敛的命令超时。
@@ -851,6 +982,82 @@ mod tests {
         assert_eq!(back.command_shell, CommandShell::default());
         assert_eq!(back.command_run_mode, CommandRunMode::Inline);
         assert_eq!(back.command_timeout_secs, 10);
+    }
+
+    #[test]
+    fn normalize_shot_settings_clamps_quality() {
+        let mut s = Settings::default();
+        assert_eq!(s.shot_format, ShotFormat::Png);
+        assert_eq!(s.shot_jpeg_quality, 90);
+        assert!(!s.shot_also_save_on_copy);
+
+        s.shot_jpeg_quality = 0;
+        s.normalize_shot_settings();
+        assert_eq!(s.shot_jpeg_quality, MIN_SHOT_JPEG_QUALITY);
+
+        s.shot_jpeg_quality = 255;
+        s.normalize_shot_settings();
+        assert_eq!(s.shot_jpeg_quality, MAX_SHOT_JPEG_QUALITY);
+
+        s.shot_jpeg_quality = 73;
+        s.normalize_shot_settings();
+        assert_eq!(s.shot_jpeg_quality, 73);
+
+        // 目录全空白视同未配置
+        s.shot_dir = Some(PathBuf::from("   "));
+        s.normalize_shot_settings();
+        assert_eq!(s.shot_dir, None);
+    }
+
+    #[test]
+    fn normalize_shot_settings_falls_back_to_default_template() {
+        let mut s = Settings::default();
+        s.shot_name_template = "   ".into();
+        s.shot_long_name_template = "".into();
+        s.normalize_shot_settings();
+        assert_eq!(s.shot_name_template, DEFAULT_SHOT_NAME_TEMPLATE);
+        assert_eq!(s.shot_long_name_template, DEFAULT_SHOT_LONG_NAME_TEMPLATE);
+
+        // 未知占位符原样保留，不吞字符
+        s.shot_name_template = "  DCS_{date}_{foo}  ".into();
+        s.normalize_shot_settings();
+        assert_eq!(s.shot_name_template, "DCS_{date}_{foo}");
+
+        // 旧配置缺字段时走默认值
+        let old: Settings = serde_json::from_str(r#"{"hotkey":"Alt+Space"}"#).unwrap();
+        assert_eq!(old.shot_format, ShotFormat::Png);
+        assert_eq!(old.shot_jpeg_quality, 90);
+        assert_eq!(old.shot_name_template, DEFAULT_SHOT_NAME_TEMPLATE);
+        assert_eq!(old.shot_long_name_template, DEFAULT_SHOT_LONG_NAME_TEMPLATE);
+    }
+
+    #[test]
+    fn shot_detect_mode_normalizes_and_falls_back_to_default() {
+        assert_eq!(ShotDetectMode::default(), ShotDetectMode::Window);
+        assert_eq!(ShotDetectMode::from_raw("off"), ShotDetectMode::Off);
+        assert_eq!(ShotDetectMode::from_raw(" Window "), ShotDetectMode::Window);
+        assert_eq!(ShotDetectMode::from_raw("SMART"), ShotDetectMode::Smart);
+        // 非法值回落默认 window，不报错
+        assert_eq!(ShotDetectMode::from_raw(""), ShotDetectMode::Window);
+        assert_eq!(ShotDetectMode::from_raw("bogus"), ShotDetectMode::Window);
+
+        let mut s = Settings::default();
+        assert_eq!(s.shot_detect_mode, ShotDetectMode::Window);
+        s.shot_detect_mode = ShotDetectMode::Smart;
+        s.normalize_shot_settings();
+        assert_eq!(s.shot_detect_mode, ShotDetectMode::Smart);
+
+        // 旧配置缺字段 → 默认 window
+        let old: Settings = serde_json::from_str(r#"{"hotkey":"Alt+Space"}"#).unwrap();
+        assert_eq!(old.shot_detect_mode, ShotDetectMode::Window);
+        // 配置文件里写了非法值 → 回落默认，不拖垮其余设置
+        let bad: Settings =
+            serde_json::from_str(r#"{"hotkey":"Ctrl+K","shot_detect_mode":"bogus"}"#).unwrap();
+        assert_eq!(bad.hotkey, "Ctrl+K");
+        assert_eq!(bad.shot_detect_mode, ShotDetectMode::Window);
+        // 合法值按小写序列化/反序列化
+        let json = serde_json::to_string(&ShotDetectMode::Smart).unwrap();
+        assert_eq!(json, "\"smart\"");
     }
 
     #[test]

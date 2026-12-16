@@ -7,16 +7,68 @@ use base64::Engine as _;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
+/// 长日志自动滚动的状态机对外可见状态（序列化为小写 snake_case）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LongState {
+    Scrolling,
+    Waiting,
+    Paused,
+    TooFast,
+    MaxLength,
+    Manual,
+    Done,
+}
+
+pub const MSG_SCROLLING: &str = "shot.long.state.scrolling";
+pub const MSG_WAITING: &str = "shot.long.state.waiting";
+pub const MSG_PAUSED: &str = "shot.long.state.paused";
+pub const MSG_TOO_FAST: &str = "shot.long.state.tooFast";
+pub const MSG_MAX_LENGTH: &str = "shot.long.state.maxLength";
+pub const MSG_MANUAL: &str = "shot.long.state.manual";
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub const MSG_PERMISSION: &str = "shot.long.state.permission";
+pub const MSG_DONE: &str = "shot.long.state.done";
+
+/// 长图会话的共享状态：命令层读进度/下发暂停与切换手动，后台线程按步更新。
+#[derive(Debug, Clone)]
+pub struct LongLive {
+    pub state: LongState,
+    pub message: &'static str,
+    pub paused: bool,
+    pub can_pause: bool,
+    pub can_manual: bool,
+    pub manual_requested: bool,
+}
+
+impl Default for LongLive {
+    fn default() -> Self {
+        Self {
+            state: LongState::Scrolling,
+            message: MSG_SCROLLING,
+            paused: false,
+            can_pause: true,
+            can_manual: true,
+            manual_requested: false,
+        }
+    }
+}
+
 /// 一次进行中的长截图会话。后台线程持有 `Arc`，停止标志与进度从这里读写。
 pub struct LongCapture {
     pub stop: Arc<AtomicBool>,
     /// 已追加的总行数（物理像素），供覆盖层画"框在变长"。
     pub rows: Arc<AtomicU32>,
+    pub live: Arc<parking_lot::Mutex<LongLive>>,
 }
 
 impl LongCapture {
-    pub fn new(stop: Arc<AtomicBool>, rows: Arc<AtomicU32>) -> Self {
-        Self { stop, rows }
+    pub fn new(
+        stop: Arc<AtomicBool>,
+        rows: Arc<AtomicU32>,
+        live: Arc<parking_lot::Mutex<LongLive>>,
+    ) -> Self {
+        Self { stop, rows, live }
     }
 
     /// 请求停止（Esc / 新截图 / 退出）。
@@ -26,6 +78,256 @@ impl LongCapture {
 
     pub fn extra_rows(&self) -> u32 {
         self.rows.load(Ordering::SeqCst)
+    }
+
+    /// 暂停/继续（`None` 为切换）；只在自动滚动阶段有效，手动/已结束忽略。
+    pub fn request_pause(&self, paused: Option<bool>) {
+        let mut l = self.live.lock();
+        if !l.can_pause {
+            return;
+        }
+        let next = paused.unwrap_or(!l.paused);
+        l.paused = next;
+        l.state = if next { LongState::Paused } else { LongState::Scrolling };
+        l.message = if next { MSG_PAUSED } else { MSG_SCROLLING };
+    }
+
+    /// 请求切到手动滚动（自动阶段无效则忽略）；后台线程下一步生效。
+    pub fn request_manual(&self) {
+        let mut l = self.live.lock();
+        if !l.can_manual {
+            return;
+        }
+        l.manual_requested = true;
+    }
+
+    /// `(state, message_key, paused, can_pause, can_manual)`
+    pub fn snapshot(&self) -> (LongState, &'static str, bool, bool, bool) {
+        let l = self.live.lock();
+        (l.state, l.message, l.paused, l.can_pause, l.can_manual)
+    }
+}
+
+/// 长图自动滚动的驱动模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongMode {
+    Auto,
+    Manual,
+}
+
+/// 长图结束原因（决定收尾通知文案与保存行为）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LongEnd {
+    /// 自动模式连续 6 步无新增；`extra_rows == 0` 时是"未检测到可滚动内容"
+    ReachedEnd,
+    MaxLength,
+    /// 手动模式下停止滚动 2.5 秒
+    Idle,
+    /// 手动模式 30 秒内一行都没滚动
+    NoScroll,
+    /// 总时长 90 秒 / 300 步硬上限
+    TimeLimit,
+    Cancelled,
+}
+
+/// 平台无关的长图自动滚动状态机：只吃事件、吐状态与下一步动作，便于单测。
+#[derive(Debug, Clone)]
+pub struct LongPlan {
+    pub mode: LongMode,
+    pub state: LongState,
+    pub message: &'static str,
+    pub paused: bool,
+    pub step_px: u32,
+    pub halved: bool,
+    pub idle_steps: u32,
+    pub fail_streak: u32,
+    pub send_fails: u32,
+    pub steps: u32,
+    pub end: Option<LongEnd>,
+}
+
+impl LongPlan {
+    pub fn auto(base_step_px: u32) -> Self {
+        let step_px = base_step_px.clamp(40, 400);
+        Self {
+            mode: LongMode::Auto,
+            state: LongState::Scrolling,
+            message: MSG_SCROLLING,
+            paused: false,
+            step_px,
+            halved: false,
+            idle_steps: 0,
+            fail_streak: 0,
+            send_fails: 0,
+            steps: 0,
+            end: None,
+        }
+    }
+
+    pub fn manual(message: &'static str) -> Self {
+        Self {
+            mode: LongMode::Manual,
+            state: LongState::Manual,
+            message,
+            paused: false,
+            step_px: 0,
+            halved: false,
+            idle_steps: 0,
+            fail_streak: 0,
+            send_fails: 0,
+            steps: 0,
+            end: None,
+        }
+    }
+
+    pub fn can_pause(&self) -> bool {
+        self.mode == LongMode::Auto && self.end.is_none()
+    }
+
+    pub fn can_manual(&self) -> bool {
+        self.mode == LongMode::Auto && self.end.is_none()
+    }
+
+    pub fn set_paused(&mut self, paused: bool) {
+        if !self.can_pause() {
+            return;
+        }
+        self.paused = paused;
+        if paused {
+            self.state = LongState::Paused;
+            self.message = MSG_PAUSED;
+        } else {
+            self.state = LongState::Scrolling;
+            self.message = MSG_SCROLLING;
+        }
+    }
+
+    pub fn switch_manual(&mut self, message: &'static str) {
+        self.mode = LongMode::Manual;
+        self.paused = false;
+        self.state = LongState::Manual;
+        self.message = message;
+    }
+
+    /// 新增了行：清零空闲/失败计数，回到正常状态。
+    pub fn on_appended(&mut self) {
+        self.idle_steps = 0;
+        self.fail_streak = 0;
+        self.send_fails = 0;
+        if self.mode == LongMode::Auto {
+            self.state = LongState::Scrolling;
+            self.message = MSG_SCROLLING;
+        } else {
+            self.state = LongState::Manual;
+            self.message = MSG_MANUAL;
+        }
+    }
+
+    /// 匹配成功但没有新增行（静止/加载中）。
+    pub fn on_static(&mut self) {
+        self.fail_streak = 0;
+        if self.mode == LongMode::Manual {
+            self.state = LongState::Manual;
+            self.message = MSG_MANUAL;
+            return;
+        }
+        self.idle_steps += 1;
+        if self.idle_steps >= 6 {
+            self.state = LongState::Done;
+            self.message = MSG_DONE;
+            self.end = Some(LongEnd::ReachedEnd);
+        } else if self.idle_steps >= 2 {
+            self.state = LongState::Waiting;
+            self.message = MSG_WAITING;
+        }
+    }
+
+    /// `scroll_delta` 返回 None（匹配失败）。
+    pub fn on_match_failed(&mut self) {
+        if self.mode == LongMode::Manual {
+            self.state = LongState::TooFast;
+            self.message = MSG_TOO_FAST;
+            return;
+        }
+        self.fail_streak += 1;
+        if self.fail_streak < 2 {
+            return;
+        }
+        if !self.halved && self.step_px > 20 {
+            self.step_px = (self.step_px / 2).max(20);
+            self.halved = true;
+            self.fail_streak = 0;
+            self.state = LongState::TooFast;
+            self.message = MSG_TOO_FAST;
+        } else {
+            self.switch_manual(MSG_TOO_FAST);
+        }
+    }
+
+    /// 手动模式下检测到反向滚动；返回 `true` 表示回滚量在已拼范围内、应截掉末尾行。
+    pub fn on_reverse(&mut self, rows: u32, extra_rows: u32) -> bool {
+        if rows <= extra_rows {
+            self.fail_streak = 0;
+            self.state = LongState::Manual;
+            self.message = MSG_MANUAL;
+            true
+        } else {
+            self.state = LongState::TooFast;
+            self.message = MSG_TOO_FAST;
+            false
+        }
+    }
+
+    /// 发送滚轮失败一次；连续 3 次转手动。
+    pub fn on_send_failed(&mut self) {
+        if self.mode != LongMode::Auto {
+            return;
+        }
+        self.send_fails += 1;
+        if self.send_fails >= 3 {
+            self.switch_manual(MSG_MANUAL);
+        }
+    }
+
+    pub fn on_max_pixels(&mut self) {
+        self.state = LongState::MaxLength;
+        self.message = MSG_MAX_LENGTH;
+        self.end = Some(LongEnd::MaxLength);
+    }
+
+    pub fn on_time_limit(&mut self) {
+        self.state = LongState::Done;
+        self.message = MSG_DONE;
+        self.end = Some(LongEnd::TimeLimit);
+    }
+
+    pub fn on_no_scroll(&mut self) {
+        self.state = LongState::Done;
+        self.message = MSG_DONE;
+        self.end = Some(LongEnd::NoScroll);
+    }
+
+    pub fn on_manual_idle(&mut self) {
+        self.state = LongState::Done;
+        self.message = MSG_DONE;
+        self.end = Some(LongEnd::Idle);
+    }
+
+    pub fn on_cancelled(&mut self) {
+        self.state = LongState::Done;
+        self.message = MSG_DONE;
+        self.end = Some(LongEnd::Cancelled);
+    }
+
+    pub fn live(&self) -> LongLive {
+        LongLive {
+            state: self.state,
+            message: self.message,
+            paused: self.paused,
+            can_pause: self.can_pause(),
+            can_manual: self.can_manual(),
+            manual_requested: false,
+        }
     }
 }
 
@@ -72,6 +374,31 @@ pub fn png_bytes(img: &image::RgbaImage) -> Result<Vec<u8>, String> {
         .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
         .map_err(|e| format!("PNG 编码失败: {e}"))?;
     Ok(buf)
+}
+
+/// 按设置里的输出格式编码截图字节：PNG 走 [`png_bytes`]，JPEG 把 alpha 压掉后
+/// 带质量档编码（质量夹到 60–100）。
+pub fn encode_shot(
+    img: &image::RgbaImage,
+    format: efto_core::config::ShotFormat,
+    quality: u8,
+) -> Result<Vec<u8>, String> {
+    use efto_core::config::ShotFormat;
+    match format {
+        ShotFormat::Png => png_bytes(img),
+        ShotFormat::Jpeg => {
+            let q = quality.clamp(
+                efto_core::config::MIN_SHOT_JPEG_QUALITY,
+                efto_core::config::MAX_SHOT_JPEG_QUALITY,
+            );
+            let rgb = image::DynamicImage::ImageRgba8(img.clone()).to_rgb8();
+            let mut buf: Vec<u8> = Vec::new();
+            let mut enc = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, q);
+            enc.encode_image(&rgb)
+                .map_err(|e| format!("JPEG 编码失败: {e}"))?;
+            Ok(buf)
+        }
+    }
 }
 
 /// `data:image/png;base64,...`，直接给 `<img src>` 用。
@@ -395,12 +722,12 @@ pub fn capture_region(_x: i32, _y: i32, width: u32, height: u32) -> Result<Shot,
     Err("截图仅支持 Windows / macOS".into())
 }
 
-/// 捕获整个虚拟桌面（所有显示器拼成的矩形）。
+/// 虚拟桌面物理像素矩形 `(x, y, w, h)`（全局坐标，所有显示器并集）。
 ///
-/// 只抓鼠标所在显示器的话，用户在搜索框里点“截图”时鼠标一定在启动器那块屏上，
-/// 其它屏幕永远选不到。所以这里一次性抓全部显示器，覆盖层也铺满虚拟桌面。
+/// 截图会话与窗口/控件识别共用这一份口径；Windows 走 `EnumDisplayMonitors`，
+/// macOS 走 `displays()`（点 × 主屏 scale）。
 #[cfg(windows)]
-pub fn capture_virtual_screen() -> Result<Shot, String> {
+pub fn virtual_desktop_rect() -> Result<(i32, i32, i32, i32), String> {
     use windows_sys::Win32::Foundation::{BOOL, LPARAM, RECT, TRUE};
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
@@ -439,7 +766,17 @@ pub fn capture_virtual_screen() -> Result<Shot, String> {
     let y = rects.iter().map(|r| r.1).min().unwrap();
     let right = rects.iter().map(|r| r.2).max().unwrap();
     let bottom = rects.iter().map(|r| r.3).max().unwrap();
-    capture_region(x, y, (right - x).max(1) as u32, (bottom - y).max(1) as u32)
+    Ok((x, y, (right - x).max(1), (bottom - y).max(1)))
+}
+
+/// 捕获整个虚拟桌面（所有显示器拼成的矩形）。
+///
+/// 只抓鼠标所在显示器的话，用户在搜索框里点“截图”时鼠标一定在启动器那块屏上，
+/// 其它屏幕永远选不到。所以这里一次性抓全部显示器，覆盖层也铺满虚拟桌面。
+#[cfg(windows)]
+pub fn capture_virtual_screen() -> Result<Shot, String> {
+    let (x, y, w, h) = virtual_desktop_rect()?;
+    capture_region(x, y, w as u32, h as u32)
 }
 
 /// macOS：逐屏合成，但**排除 `exclude_window` 及其之上的窗口**。
@@ -592,7 +929,7 @@ fn patch_top_strips(shot: &mut Shot, normal: &Shot) {
 /// macOS：所有活动显示器的包围盒（点）× 主屏缩放 = 虚拟桌面物理像素。
 /// 显示器枚举与 scale 复用 `crate::tile::ax`（与平铺共用一套 CG 声明）。
 #[cfg(target_os = "macos")]
-pub fn capture_virtual_screen() -> Result<Shot, String> {
+pub fn virtual_desktop_rect() -> Result<(i32, i32, i32, i32), String> {
     let displays = crate::tile::ax::displays();
     if displays.is_empty() {
         return Err("无法读取显示器信息".into());
@@ -605,12 +942,23 @@ pub fn capture_virtual_screen() -> Result<Shot, String> {
         max_y = max_y.max(r.y + r.height);
     }
     let s = crate::tile::ax::display_scale();
-    capture_region(
+    Ok((
         (min_x as f64 * s).round() as i32,
         (min_y as f64 * s).round() as i32,
         ((max_x - min_x) as f64 * s).round().max(1.0) as u32,
         ((max_y - min_y) as f64 * s).round().max(1.0) as u32,
-    )
+    ))
+}
+
+#[cfg(target_os = "macos")]
+pub fn capture_virtual_screen() -> Result<Shot, String> {
+    let (x, y, w, h) = virtual_desktop_rect()?;
+    capture_region(x, y, w as u32, h as u32)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn virtual_desktop_rect() -> Result<(i32, i32, i32, i32), String> {
+    Err("截图仅支持 Windows / macOS".into())
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -618,12 +966,27 @@ pub fn capture_virtual_screen() -> Result<Shot, String> {
     Err("截图仅支持 Windows / macOS".into())
 }
 
-/// 估计两帧之间内容向上滚动的行数。
+/// 两帧之间的滚动位移：`rows` 为绝对行数，`reverse` 为 `true` 表示往回滚（内容下移）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollDelta {
+    pub rows: u32,
+    pub reverse: bool,
+}
+
+/// 估计两帧之间的滚动位移。
 ///
-/// 语义：`next` 是把画面向上滚过 `d` 行后的结果，底部露出 `d` 行新内容，
-/// 因此 `next[y] ≈ prev[y + d]`。只比较屏幕上方三分之一处的一条横带，
-/// 避开吸顶栏（不随滚动移动）和底部动画；返回 `None` 表示没有可靠重叠。
-pub fn scroll_delta(prev: &[u8], next: &[u8], width: u32, height: u32) -> Option<u32> {
+/// 正向（向下滚）语义：`next` 是把画面向上滚过 `d` 行后的结果，因此
+/// `next[y] ≈ prev[y + d]`。`band_h` 是取样横带高度（行，越界夹到 `8..=h/3`），
+/// `allow_reverse` 为 true 时同时匹配反向（`next[y + d] ≈ prev[y]`）。
+/// 只比较屏幕上方（跳过顶部 1/5 的吸顶栏），返回 `None` 表示没有可靠重叠。
+pub fn scroll_delta(
+    prev: &[u8],
+    next: &[u8],
+    width: u32,
+    height: u32,
+    band_h: u32,
+    allow_reverse: bool,
+) -> Option<ScrollDelta> {
     let w = width as usize;
     let h = height as usize;
     if w == 0 || h < 64 {
@@ -634,8 +997,8 @@ pub fn scroll_delta(prev: &[u8], next: &[u8], width: u32, height: u32) -> Option
         return None;
     }
 
-    // 取样带：跳过顶部 1/5（吸顶栏），带高 48 行、每 2 行取一行
-    let band = 48.min(h / 3).max(8);
+    // 带高越界夹紧：至少 8 行，最多屏幕高度的 1/3
+    let band = (band_h as usize).min(h / 3).max(8);
     let y0 = (h / 5).min(h.saturating_sub(band + 1));
     let max_d = h.saturating_sub(y0 + band);
     if max_d < 8 {
@@ -644,15 +1007,19 @@ pub fn scroll_delta(prev: &[u8], next: &[u8], width: u32, height: u32) -> Option
     let col_step = (w / 64).max(1);
     let cols: Vec<usize> = (0..w).step_by(col_step).collect();
 
-    let mut best_err = f32::MAX;
-    let mut best_d = 0usize;
-    for d in 0..=max_d {
+    // 正向：next 的 y0+y 行对比 prev 的 y0+y+d 行；反向：next 的 y0+y+d 行对比 prev 的 y0+y 行
+    let score = |d: usize, reverse: bool| -> f32 {
+        let (n_row, p_row) = if reverse {
+            (y0 + d, y0)
+        } else {
+            (y0, y0 + d)
+        };
         let mut err = 0f64;
         let mut n = 0f64;
         let mut y = 0;
         while y < band {
-            let a = (y0 + y) * row_bytes;
-            let b = (y0 + y + d) * row_bytes;
+            let a = (n_row + y) * row_bytes;
+            let b = (p_row + y) * row_bytes;
             for &c in &cols {
                 let i = c * 4;
                 err += (next[a + i] as f64 - prev[b + i] as f64).abs()
@@ -662,16 +1029,42 @@ pub fn scroll_delta(prev: &[u8], next: &[u8], width: u32, height: u32) -> Option
             }
             y += 2;
         }
-        let score = (err / n) as f32;
-        if score < best_err {
-            best_err = score;
+        (err / n) as f32
+    };
+
+    let mut best_err = f32::MAX;
+    let mut best_d = 0usize;
+    for d in 0..=max_d {
+        let s = score(d, false);
+        if s < best_err {
+            best_err = s;
             best_d = d;
         }
     }
-    if best_err > 12.0 {
-        None
+    let mut best_rev_err = f32::MAX;
+    let mut best_rev_d = 0usize;
+    if allow_reverse {
+        for d in 1..=max_d {
+            let s = score(d, true);
+            if s < best_rev_err {
+                best_rev_err = s;
+                best_rev_d = d;
+            }
+        }
+    }
+    let low = 12.0f32;
+    if best_rev_d > 0 && best_rev_err <= low && best_rev_err < best_err {
+        Some(ScrollDelta {
+            rows: best_rev_d as u32,
+            reverse: true,
+        })
+    } else if best_err <= low {
+        Some(ScrollDelta {
+            rows: best_d as u32,
+            reverse: false,
+        })
     } else {
-        Some(best_d as u32)
+        None
     }
 }
 
@@ -711,6 +1104,29 @@ mod tests {
         // 越界起点被夹回图内
         let img = shot().crop(-5, -5, 1, 1).unwrap();
         assert_eq!(img.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn encode_shot_jpeg_respects_quality() {
+        use efto_core::config::ShotFormat;
+        // 造一张带高频噪声的图，低质量与高质量体积应有明显差异
+        let (w, h) = (128u32, 128u32);
+        let mut img = image::RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let v = ((x.wrapping_mul(37) ^ y.wrapping_mul(101)) & 0xff) as u8;
+                img.put_pixel(x, y, image::Rgba([v, v.wrapping_add(40), v.wrapping_add(90), 255]));
+            }
+        }
+        let low = encode_shot(&img, ShotFormat::Jpeg, 60).unwrap();
+        let high = encode_shot(&img, ShotFormat::Jpeg, 100).unwrap();
+        assert!(high.len() > low.len(), "q100 应比 q60 体积大: {} vs {}", high.len(), low.len());
+        // 生成的是合法 JPEG，可正常解码回原尺寸
+        let decoded = image::load_from_memory(&high).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (w, h));
+        // PNG 路径仍走 PNG 编码
+        let png = encode_shot(&img, ShotFormat::Png, 60).unwrap();
+        assert_eq!(png[..4], [0x89, b'P', b'N', b'G']);
     }
 
     #[test]
@@ -759,20 +1175,139 @@ mod tests {
         let (w, h) = (80u32, 200u32);
         let prev = frame(w, h, 0);
         let next = frame(w, h, 37);
-        assert_eq!(scroll_delta(&prev, &next, w, h), Some(37));
+        assert_eq!(
+            scroll_delta(&prev, &next, w, h, 48, false),
+            Some(ScrollDelta { rows: 37, reverse: false })
+        );
     }
 
     #[test]
     fn scroll_delta_reports_zero_when_static() {
         let f = frame(80, 200, 0);
-        assert_eq!(scroll_delta(&f, &f, 80, 200), Some(0));
+        assert_eq!(
+            scroll_delta(&f, &f, 80, 200, 48, false),
+            Some(ScrollDelta { rows: 0, reverse: false })
+        );
     }
 
     #[test]
     fn scroll_delta_rejects_unrelated_frames() {
         let prev = frame(80, 200, 0);
         let next = frame(80, 200, 7_000);
-        assert_eq!(scroll_delta(&prev, &next, 80, 200), None);
+        assert_eq!(scroll_delta(&prev, &next, 80, 200, 48, false), None);
+    }
+
+    #[test]
+    fn scroll_delta_wider_band_matches_small_shift() {
+        // 96 行取样带在 2 行小位移下仍能可靠命中
+        let (w, h) = (80u32, 200u32);
+        let prev = frame(w, h, 0);
+        let next = frame(w, h, 2);
+        assert_eq!(
+            scroll_delta(&prev, &next, w, h, 96, false),
+            Some(ScrollDelta { rows: 2, reverse: false })
+        );
+    }
+
+    #[test]
+    fn scroll_delta_allows_reverse_direction() {
+        let (w, h) = (80u32, 200u32);
+        let prev = frame(w, h, 37);
+        let next = frame(w, h, 0);
+        // 关闭反向时匹配不上；允许反向时方向信息正确
+        assert_eq!(scroll_delta(&prev, &next, w, h, 96, false), None);
+        assert_eq!(
+            scroll_delta(&prev, &next, w, h, 96, true),
+            Some(ScrollDelta { rows: 37, reverse: true })
+        );
+    }
+
+    #[test]
+    fn scroll_delta_clamps_band_height() {
+        let (w, h) = (80u32, 200u32);
+        let prev = frame(w, h, 0);
+        let next = frame(w, h, 37);
+        let want = Some(ScrollDelta { rows: 37, reverse: false });
+        assert_eq!(scroll_delta(&prev, &next, w, h, 0, false), want);
+        assert_eq!(scroll_delta(&prev, &next, w, h, 10_000, false), want);
+    }
+
+    #[test]
+    fn long_plan_auto_transitions() {
+        // 连续 2 步无新增 → Waiting；连续 6 步 → Done(ReachedEnd)
+        let mut p = LongPlan::auto(400);
+        p.on_static();
+        assert_eq!(p.state, LongState::Scrolling);
+        p.on_static();
+        assert_eq!(p.state, LongState::Waiting);
+        assert_eq!(p.message, MSG_WAITING);
+        for _ in 0..4 {
+            p.on_static();
+        }
+        assert_eq!(p.state, LongState::Done);
+        assert_eq!(p.end, Some(LongEnd::ReachedEnd));
+
+        // 新增清零空闲计数
+        let mut p = LongPlan::auto(400);
+        p.on_static();
+        p.on_static();
+        assert_eq!(p.state, LongState::Waiting);
+        p.on_appended();
+        assert_eq!(p.state, LongState::Scrolling);
+        assert_eq!(p.idle_steps, 0);
+    }
+
+    #[test]
+    fn long_plan_too_fast_halves_then_manual() {
+        let mut p = LongPlan::auto(400);
+        p.on_match_failed();
+        assert_eq!(p.state, LongState::Scrolling);
+        p.on_match_failed();
+        assert_eq!(p.step_px, 200);
+        assert_eq!(p.state, LongState::TooFast);
+        assert_eq!(p.message, MSG_TOO_FAST);
+        // 再失败两次 → 转手动并保留提示
+        p.on_match_failed();
+        p.on_match_failed();
+        assert_eq!(p.mode, LongMode::Manual);
+        assert_eq!(p.state, LongState::Manual);
+        assert_eq!(p.message, MSG_TOO_FAST);
+        assert!(!p.can_pause() && !p.can_manual());
+    }
+
+    #[test]
+    fn long_plan_manual_reverse_and_pause() {
+        // 自动模式暂停/继续与切换手动
+        let mut p = LongPlan::auto(200);
+        p.set_paused(true);
+        assert_eq!(p.state, LongState::Paused);
+        p.set_paused(false);
+        assert_eq!(p.state, LongState::Scrolling);
+        p.switch_manual(MSG_MANUAL);
+        assert!(!p.can_pause());
+
+        // 手动反向：回滚量在已拼范围内接受，超出则 TooFast 且不截
+        let mut m = LongPlan::manual(MSG_MANUAL);
+        assert!(m.on_reverse(30, 100));
+        assert_eq!(m.state, LongState::Manual);
+        assert!(!m.on_reverse(120, 100));
+        assert_eq!(m.state, LongState::TooFast);
+        assert_eq!(m.message, MSG_TOO_FAST);
+        // 手动匹配失败只提示，不自动切换/结束
+        m.on_match_failed();
+        assert_eq!(m.mode, LongMode::Manual);
+        assert!(m.end.is_none());
+    }
+
+    #[test]
+    fn long_plan_send_failures_degrade_to_manual() {
+        let mut p = LongPlan::auto(240);
+        p.on_send_failed();
+        p.on_send_failed();
+        assert_eq!(p.mode, LongMode::Auto);
+        p.on_send_failed();
+        assert_eq!(p.mode, LongMode::Manual);
+        assert_eq!(p.message, MSG_MANUAL);
     }
 
     /// macOS 真机捕获：无屏幕录制权限时优雅 skip；有权限时断言尺寸/非全黑。

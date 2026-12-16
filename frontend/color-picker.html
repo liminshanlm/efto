@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>efto 颜色提取器</title>
+  <title data-i18n="picker.title">efto 颜色提取器</title>
+  <script src="theme.js"></script>
+  <script src="i18n.js"></script>
   <style>
     html, body {
       margin: 0;
@@ -115,7 +117,7 @@
     <div id="hex">#000000</div>
     <div id="rgb">rgb(0, 0, 0)</div>
   </div>
-  <div id="hint">移动光标取色 · 单击复制 HEX · Esc 取消</div>
+  <div id="hint" hidden></div>
   <div id="error"></div>
   <script src="color-picker.js"></script>
 </body>

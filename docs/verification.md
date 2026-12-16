@@ -2752,3 +2752,164 @@ v0.1.2 及之前的绿色版与 NSIS 只含 `efto.exe`。0.1.3 起 `efto.exe` �
   文档末尾。切模式时显式把两侧 `scrollTop` 归零再重算对齐。
 
 没验证：极长文档（>5000 行）首次建表的耗时；预览里图片异步加载改变块高度后的重对齐。
+
+## 长截图自动滚动（2026-12-16）
+
+改动：点「长图」默认自动向目标窗口发送滚轮事件并拼接；状态机 `LongPlan` 覆盖
+`Scrolling / Waiting / TooFast / MaxLength / Manual / Done`，失败自动减半步长重试后转手动；
+选区右下角独立控制窗提供暂停/继续与切手动，`Space`/`Esc` 临时热键；所有退出路径都有通知。
+见 `docs/specs/2026-12-16-shot-long-scroll-auto.md`。
+
+已跑：
+
+- `cargo test -p efto-app`：147 passed / 0 failed / 1 ignored，含
+  `screenshot::tests::long_plan_auto_transitions`、
+  `long_plan_too_fast_halves_then_manual`、`long_plan_manual_reverse_and_pause`、
+  `long_plan_send_failures_degrade_to_manual`，以及 `scroll_delta` 6 项：
+  `scroll_delta_finds_shift`、`scroll_delta_reports_zero_when_static`、
+  `scroll_delta_rejects_unrelated_frames`、`scroll_delta_wider_band_matches_small_shift`、
+  `scroll_delta_allows_reverse_direction`、`scroll_delta_clamps_band_height`。
+- `node --check frontend/screenshot.js frontend/long-controls.js frontend/settings.js
+  frontend/pin.js frontend/color-picker.js` 通过。
+- `node scripts/check-i18n.js`（615 keys，2 languages）通过；`node scripts/check-frontend.js` 通过；
+  `node scripts/check-shot-geom.js`（8 组）通过。
+
+没验证：
+
+- Windows 真机 GUI：长网页自动滚动到底保存、`Space` 暂停/继续、`Esc` 取消、控制条切手动、
+  纯图片区域 6 步收尾、手动快速滚动触发 `TooFast` 后回滚重接、3000 万像素上限通知、
+  六条退出路径通知文案，均未在本次自动化环境里手测；`Space` 临时热键字符串注册、
+  控制条窗口定位（混合缩放多屏）与不抢焦点也待真机确认。
+- macOS：未在 mac 上编译，`scroll.rs` 的 `CGEvent` 与 `ax.rs::window_stack_with_ids` 分支
+  未经 mac 编译器校验；辅助功能未授权降级、Retina 坐标与控制条层级待真机手测。
+
+## 截图 / 钉图 P0 收尾（2026-12-16）
+
+覆盖 `docs/specs/` 下 5 份 P0：`2026-12-16-shot-overlay-i18n.md`、
+`shot-selection-handles.md`、`shot-tools-line-number.md`、`shot-output-settings.md`、
+`pin-window-zoom-opacity.md`。
+
+已跑（全量）：
+
+- `pwsh -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test --workspace"`：
+  `efo-app` 147 passed / 0 failed / 1 ignored，`efo-core` 284 passed，`efo-jsrt` 48 passed
+  （日志 `target/cargo-test-workspace.log`）。相关单测：`normalize_shot_settings_clamps_quality`、
+  `normalize_shot_settings_falls_back_to_default_template`、
+  `shot_detect_mode_normalizes_and_falls_back_to_default`、
+  `build_shot_path_expands_placeholders`、`build_shot_path_sanitizes_illegal_chars`、
+  `next_available_path_skips_existing`、`resolve_shots_dir_falls_back_in_order`、
+  `encode_shot_jpeg_respects_quality`、`pin_window_size_clamps_and_aligns`
+  （含 `validate_pin_scale` 拒绝 NaN/0/负值）。
+- `node --check frontend/{screenshot,screenshot-geom,settings,pin,color-picker,long-controls}.js` 通过。
+- `node scripts/check-shot-geom.js`：8 组通过（8 手柄命中且角优先、8 方向缩放、
+  越过对边翻转且不塌成 0、夹紧窗口且最小 3px、方向键/WASD 微调与边界停住、
+  `snapAngle` 45° 吸附并保持长度、`nextNumber` 四种输入形态、`unionRect/inflateRect/intersectRect`）。
+- `node scripts/check-i18n.js`：通过（615 keys，2 languages）；`node scripts/check-frontend.js` 通过。
+- i18n 反例（临时目录副本，不改仓库文件）：往 `frontend/screenshot.html` 副本插入
+  `<div>裸中文注入测试</div>` 后 `node scripts/check-i18n.js` 以 1 退出并报
+  `check-i18n: screenshot.html:232 有未走词典的中文: 裸中文注入测试`。
+
+没验证（真机 GUI / 截图对照，如实记录）：
+
+- 英文界面三页无中文、中文措辞逐字不变、首帧无中文闪烁：未做 GUI 截图/连续抓帧。
+- 8 方向拖拽/翻转/方向键/激活工具与长图不抢交互：未真机手测（几何纯函数已测）。
+- 直线 Shift 吸附、序号编号/改号/注释、撤销重做、三种出口与橡皮、长图置灰：未真机手测
+  （`snapAngle` / `nextNumber` 纯函数已测）。
+- 设置页「截图」五组的 GUI 保存、JPEG 体积对比、只读目录回落、复制/钉图同时保存与长图命名：
+  未真机手测（路径/模板/seq/非法字符/质量夹紧/目录回落/JPEG 编码已有单测）。
+- 钉图滚轮缩放、`Ctrl`+滚轮透明度、键盘等价、关窗清理与迟到 `pin_zoom`：未真机手测
+  （`pin_window_size` / `validate_pin_scale` 已测）。
+
+## 截图覆盖层分层与脏矩形重绘（2026-12-16）
+
+对应 `docs/specs/2026-12-16-shot-dirty-rect-redraw.md`。
+
+- 已确认实现：三层 canvas（`#mask`/`#annot`/`#live`）、`requestDraw`/`flushFrame` rAF 合并、
+  `paintLiveDirty` 脏矩形（`unionRect` + `inflateRect(max(lw*2,12))` + `intersectRect` 与窗口求交，
+  矩形内先画相交已提交标注再画 live）、`mosaicTile` 按形状缓存 1/10 tile（LRU 32，`bgVersion`
+  失效，删除形状由 `pruneMosaicCache` 清理）、`localStorage.eftoShotPerf === '1'` 时每 120 帧
+  `console.log` 统计、`shapeBBox` 含 line/number。
+- 已跑：`node scripts/check-shot-geom.js` 8 组通过（含 `unionRect/inflateRect/intersectRect`）；
+  `node --check frontend/screenshot.js`、`node scripts/check-frontend.js`、
+  `node scripts/check-i18n.js` 通过。
+- **降级验证（未完成项）**：本机无 Playwright（项目无 `package.json`/`node_modules`，
+  全局也无 playwright），`scripts/bench-shot-overlay.mjs` 未创建、未跑；因此
+  改动前后 PNG 逐字节一致对比、12 标注+马赛克场景的帧耗时前后数字、`drawImage(#bg,…)` 调用计数、
+  出图对比均**未验证**；真机 GUI 交互走查与 mac 混合缩放手测也**未执行**。
+
+## OCR 插件离线识别（2026-12-16）
+
+对应 `docs/specs/2026-12-16-ocr-offline-engine.md`。本机 Windows（node v24.21.0 / CPython）。
+
+### 语法与测试门禁（实跑）
+
+```
+node --check plugins/ocr/{main,offline,table,ocr-node,ocr-python}.js 及 tests/*.js  -> 全部通过
+node plugins/ocr/tests/run-all.js
+  === engine-test.js ===   engine-test: ok
+  === models-test.js ===   models-test: ok
+  === offline-test.js ===  offline-test: ok
+  === table-test.js ===    table-test: ok
+  4/4 个测试文件通过
+node scripts/check-frontend.js   -> 前端守卫检查通过（2 个 .hidden 控制的元素，2 类单击即复制的行：calc/time）
+node scripts/check-i18n.js       -> check-i18n: OK (615 keys, 2 languages)
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-ocr-models.ps1
+  -> 四个文件 (cached) 哈希校验通过，done: E:/workspace/efto/tools/ocr-models
+```
+
+测试覆盖：`table-test`（行/列聚类、TSV/CSV、多行单元格）；`offline-test`（引擎三态归一、
+`buildRunOptions`、stdout 末尾 JSON 与 `\uXXXX`、非零退出/坏输出归类、探针缓存与预热冷启动单独计时、
+60 s 上限）；`models-test`（空目录点名 `PP-OCRv6_det_small.onnx`、缺 cls 点名
+`ch_ppocr_mobile_v2.0_cls_mobile.onnx`、假文件报哈希不符点名 det、Python 源码含
+`sys.path.insert(0, os.path.abspath('vendor'))` 与四个模型名）；`engine-test`（假 `efto` 下：
+无解释器默认 `model` 且 `local` 置灰拒绝、显式 `local` 缺解释器报错不降级、Node 离线识别与冷启动日志、
+切 `model` 走 `efto.ai.chat`、离线公式被拒、表格 TSV、busy 互斥、空结果"未识别到文字"、`python`-only
+走 Python、`auto` 无解释器回落模型并提示 设置 → 模型）。
+
+### CLI 离线识别（实跑，无模型配置）
+
+```
+EFTO_PLUGIN_DIRS='e:/workspace/efto/plugins'
+target/debug/efto-cli.exe plugin-run ocr ocr "文字 e:/workspace/efto/.tmp/ocr-sample.png" --json --wait-ms 6000
+  logs: 离线冷启动：555 ms（Node.js 预热 432 ms）
+        OCR 完成：Hello World 2026\nInvoice 42 total 1980\nStatus OK
+  state: engine=local engineMode=local localRuntime=node localAvailable=true
+target/debug/efto-cli.exe plugin-run ocr ocr "表格 e:/workspace/efto/.tmp/ocr-table.png" --json --wait-ms 6000
+  logs: 离线冷启动：697 ms（Node.js 预热 580 ms）
+        OCR 完成：设备名称\t读数\t备注\n泵A\t12.5\t正常\n泵B\t108.0\t偏高\n阀V1\t3.2\t关闭\n电机 M2\t56.7\t运行
+target/debug/efto-cli.exe plugin-run ocr ocr "公式 e:/workspace/efto/.tmp/ocr-sample.png" --json --wait-ms 6000
+  logs: OCR 失败：公式识别需要模型：请切换引擎到「模型」后重试
+        （未调用 efto.ai.chat，无降级）
+```
+
+CLI 中 `imagePreview` 报 `cli 模式不提供 imagePreview` 属预期（无窗口）。另以临时脚本
+`.tmp/ocr-smoke.js python ocr <png>` 实跑 Python 真实推理：sample 1719 ms、table 图 15 个中文单元格
+全对 2680 ms（`.tmp` 已 gitignore，脚本未入库）。
+
+### 打包（实跑）
+
+```
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-plugins.ps1 -Only ocr -OutDir .tmp/dist-plugins
+  packed ocr 0.2.0 [win-x64]      -> ocr-0.2.0-win-x64.zip      (42311501 bytes, unpacked 62.91 MB, entries 233)
+  packed ocr 0.2.0 [darwin-arm64] -> ocr-0.2.0-darwin-arm64.zip (34473787 bytes, unpacked 55.5 MB, entries 232)
+  done: 1 plugin(s) -> .tmp/dist-plugins
+```
+
+- win zip 解包到 `.tmp/ocr-pkg-win` 后用 `node .tmp/ocr-pkg-check.js .tmp/ocr-pkg-win .tmp/ocr-sample.png`
+  实跑裁剪后的 `onnxruntime-node`：`{"ok":true,"texts":["Hello World 2026","Invoice 42 total 1980","Status OK"]}`。
+- 超限用例：临时放入 `plugins/ocr/__overflow_test.bin`（70 MB）后打包非零退出且不产出 zip；
+  已删除临时文件与临时输出目录。
+- 打包期按平台注入：win-x64 保留 `onnxruntime.dll` + `DirectML.dll` + `onnxruntime_binding.node`
+  （1.20.1 binding 加载即加载 DirectML.dll，缺失时报 error code 126）；darwin-arm64 保留
+  `libonnxruntime.1.20.1.dylib` + `onnxruntime_binding.node`；四个模型 + 字典随包。
+
+### 未验证 / 已知限制（如实记录）
+
+- 断网下的真实 GUI 选图/复制与主进程日志无 `efto.ai.chat`：未做断网手测（CLI 基线日志只有
+  `[runtime] node/python` 探针与推理调用，无 AI 调用；`engine-test` 验证了 model 路径才走 `ai.chat`）。
+- 表格「复制为 CSV」粘进真实 Excel 的列对齐：未做 Excel 粘贴手测（CSV 引号转义与 TSV 聚类有单测）。
+- Python-only 真实 CLI 配置（未改用户设置）：仅 fake `efto` 主流程 + Python 真实推理 smoke。
+- macOS 真机：未验证（仅成功产 darwin-arm64 zip 并核对内容）；无 mac 环境。
+- Python 分支打包：`plugins/ocr/vendor`（onnxruntime + numpy + Pillow 约 123 MB）超过 64 MiB
+  导入上限，发布 zip 不含 vendor；开发仓库可用 `plugins/ocr/vendor`，发布包使用 Python 离线识别
+  需另行提供依赖（Node 分支已随包完整可用）。

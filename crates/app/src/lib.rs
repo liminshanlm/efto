@@ -15,6 +15,7 @@ pub mod cli;
 mod ai;
 mod clipwatch;
 mod commands;
+mod detect;
 mod fileapi;
 pub mod hosts;
 mod hotkey;
@@ -29,6 +30,7 @@ mod pump;
 mod permissions;
 mod preview;
 mod screenshot;
+mod scroll;
 mod state;
 mod system;
 mod sysstat;
@@ -270,14 +272,18 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::import_plugin,
             commands::pick_plugin_source,
             commands::pick_index_dir,
+            commands::pick_shot_dir,
             commands::open_plugin_dir,
             commands::open_data_dir,
             commands::screenshot_begin,
             commands::screenshot_offset,
+            commands::shot_detect,
             commands::screenshot_finish,
             commands::screenshot_cancel,
             commands::screenshot_long_start,
             commands::screenshot_long_status,
+            commands::screenshot_long_pause,
+            commands::screenshot_long_manual,
             commands::color_picker_finish,
             commands::color_picker_cancel,
             commands::note_load,
@@ -289,6 +295,7 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::pin_drag,
             commands::pin_close,
             commands::pin_copy,
+            commands::pin_zoom,
             commands::clipboard_list,
             commands::clipboard_copy,
             commands::clipboard_paste,

@@ -43,6 +43,8 @@ pub struct AppData {
     pub bookmarks: Mutex<efto_core::bookmarks::BookmarkStore>,
     /// 最近一次全屏捕获，等选区窗口来裁剪。
     pub shot: Mutex<Option<Shot>>,
+    /// 截图选区窗口/控件识别的会话级降级状态（smart 超时/失败后退回 window）。
+    pub shot_detect: Mutex<crate::detect::DetectSession>,
     /// 进行中的长截图（后台滚动拼接线程），同一时刻只允许一个。
     pub long_capture: Mutex<Option<crate::screenshot::LongCapture>>,
     /// 文件图标缓存：key 是 exe / .lnk / logo 的路径。
@@ -139,6 +141,7 @@ impl AppData {
             clipboard: Mutex::new(ClipboardStore::load()),
             bookmarks: Mutex::new(efto_core::bookmarks::BookmarkStore::default()),
             shot: Mutex::new(None),
+            shot_detect: Mutex::new(crate::detect::DetectSession::default()),
             long_capture: Mutex::new(None),
             icon_cache: Mutex::new(std::collections::HashMap::new()),
             command_cancel: Mutex::new(None),

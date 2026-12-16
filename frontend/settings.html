@@ -18,6 +18,7 @@
         <nav class="nav">
           <div class="nav-group" data-i18n="settings.nav.group">通用</div>
           <button class="nav-item active" data-page="general" data-i18n="settings.nav.general">常规</button>
+          <button class="nav-item" data-page="shot" data-i18n="settings.nav.shot">截图</button>
           <button class="nav-item" data-page="snippets" data-i18n="settings.nav.snippets">片段</button>
           <button class="nav-item" data-page="search" data-i18n="settings.nav.search">网页搜索</button>
           <button class="nav-item" data-page="hotkeys" data-i18n="settings.nav.hotkeys">单项热键</button>
@@ -460,6 +461,102 @@
           <div class="footer-actions">
             <button class="btn primary" id="save" data-i18n="settings.common.save">保存</button>
             <span class="hint" id="saveHint"></span>
+          </div>
+        </section>
+
+        <!-- 截图 -->
+        <section class="page" id="page-shot" hidden>
+          <header class="page-head">
+            <h1 data-i18n="settings.page.shot.title">截图</h1>
+            <p data-i18n="settings.page.shot.desc">截图与长图的保存位置、输出格式、文件名格式；保存后立即生效。</p>
+          </header>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.group.shot.output">输出</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.shot.dir.label">保存位置</div>
+                  <div class="desc" data-i18n="settings.shot.dir.desc">留空使用系统图片目录下的 efto/Screenshots；目录不可写时依次回落到系统图片目录与 ~/.efto/Screenshots</div>
+                </div>
+                <span class="row-actions">
+                  <input id="shotDir" class="text-input" spellcheck="false" placeholder="默认：图片/efto/Screenshots" data-i18n-placeholder="settings.shot.dir.placeholder" />
+                  <button class="btn ghost" id="pickShotDir" data-i18n="settings.shot.dir.change">更改…</button>
+                </span>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.shot.format.label">输出格式</div>
+                  <div class="desc" data-i18n="settings.shot.format.desc">PNG 无损；JPEG 体积更小，质量 60 - 100</div>
+                </div>
+                <div class="seg" id="shotFormatSeg" role="radiogroup" aria-label="输出格式" data-i18n-aria-label="settings.shot.format.aria">
+                  <button type="button" class="seg-item" data-format="png" role="radio" aria-checked="false" data-i18n="settings.shot.format.png">PNG</button>
+                  <button type="button" class="seg-item" data-format="jpeg" role="radio" aria-checked="false" data-i18n="settings.shot.format.jpeg">JPEG</button>
+                </div>
+              </div>
+              <div class="row" id="shotQualityRow">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.shot.quality.label">JPEG 质量</div>
+                  <div class="desc" data-i18n="settings.shot.quality.desc">60 - 100，默认 90，仅 JPEG 生效</div>
+                </div>
+                <input id="shotQuality" class="text-input tiny" type="number" min="60" max="100" />
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.group.shot.naming">文件名格式</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.shot.name.label">截图文件名模板</div>
+                  <div class="desc" data-i18n="settings.shot.name.desc">支持 {date}、{time}、{datetime}、{seq}；留空恢复默认</div>
+                </div>
+                <input id="shotNameTemplate" class="text-input" spellcheck="false" placeholder="Screenshot_{datetime}" />
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.shot.longName.label">长图文件名模板</div>
+                  <div class="desc" data-i18n="settings.shot.longName.desc">支持 {date}、{time}、{datetime}、{seq}；留空恢复默认</div>
+                </div>
+                <input id="shotLongNameTemplate" class="text-input" spellcheck="false" placeholder="LongShot_{datetime}" />
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.group.shot.behavior">行为</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.shot.alsoSave.label">复制或钉图时同时保存</div>
+                  <div class="desc" data-i18n="settings.shot.alsoSave.desc">复制到剪贴板或钉图时，额外按上面的位置与格式存一份文件</div>
+                </div>
+                <label class="switch"><input id="shotAlsoSave" type="checkbox" /><span></span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.group.shot.detect">目标识别</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.shot.detect.label">窗口/控件识别</div>
+                  <div class="desc" data-i18n="settings.shot.detect.desc">截图时自动高亮鼠标下的窗口或界面元素，单击即选中；控件识别在 macOS 需辅助功能权限</div>
+                </div>
+                <div class="seg" id="shotDetectSeg" role="radiogroup" aria-label="窗口/控件识别" data-i18n-aria-label="settings.shot.detect.aria">
+                  <button type="button" class="seg-item" data-detect="off" role="radio" aria-checked="false" data-i18n="settings.shot.detect.off">关闭</button>
+                  <button type="button" class="seg-item" data-detect="window" role="radio" aria-checked="false" data-i18n="settings.shot.detect.window">仅窗口</button>
+                  <button type="button" class="seg-item" data-detect="smart" role="radio" aria-checked="false" data-i18n="settings.shot.detect.smart">窗口 + 控件</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="footer-actions">
+            <button class="btn primary" id="saveShot" data-i18n="settings.common.save">保存</button>
+            <span class="hint" id="shotHint"></span>
           </div>
         </section>
 

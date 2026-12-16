@@ -88,14 +88,17 @@ interface EftoExecResult {
 }
 
 interface EftoScriptOptions {
-  /** 脚本源码，通过 node -e / python -c 执行 */
+  /** 脚本源码，通过 node -e / python -c 执行；cwd 固定为插件根目录 */
   code: string;
+  /** 追加在脚本之后的参数（Node 在 process.argv[1..]，Python 在 sys.argv[1..]） */
   args?: string[];
+  /** 超时毫秒，默认 10000，上限 60000；超时会 kill 子进程并 reject */
   timeoutMs?: number;
 }
 
 interface EftoScriptResult {
   runtime: 'node' | 'python';
+  /** 进程是否成功启动并拿到输出；脚本自身非零退出时仍可能为 true，需同时检查 code 与 stderr */
   ok: boolean;
   code: number;
   stdout: string;

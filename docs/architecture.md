@@ -255,32 +255,90 @@ HTML5 dnd（WKWebView 里 `dragover` 不稳），6px 阈值区分点击与拖动
   提交时按 `shot.width / innerWidth` 换算回物理像素交给 `screenshot_finish`。
   裁剪、PNG 编码、保存/复制/钉在屏幕都在宿主侧；钉图落盘 `~/.efto/pins/<id>.png`，
   窗口关闭时（`WindowEvent::Destroyed`）删掉临时文件。
-- **截图标注**：选区出现后工具栏提供 Snipaste 风格标注——矩形/椭圆/箭头/画笔/荧光笔/马赛克/文字/橡皮
-  （数字键 1-8 切换）、8 色色板、三档粗细、快照式撤销/重做（上限 60 步）。标注全部画在覆盖层 canvas
+- **钉图**：无边框、置顶、`transparent(true)` 窗口；滚轮缩放（0.1 步长，夹在 0.3–4）由
+  `pin_zoom(id, scale)` 同步改窗口宽高（原图物理像素 × zoom，最小 16×16，左上角不动，
+  超出当前显示器工作区时往左上夹紧），页面不再用 CSS `transform` 裁剪预览；
+  `Ctrl+滚轮`（或 `Ctrl+↑/↓`）把根元素透明度在 0.2–1.0 间调淡，透出底下真实界面；
+  `+`/`-`/`0` 与滚轮等效。缩放与透明度都是会话态，关窗即忘。
+- **覆盖层文案 i18n**：截图覆盖层、取色器与钉图三页静态文案统一走 `frontend/locales/{zh-CN,en-US}.json`
+  （`shot.*` / `picker.*` / `pinw.*` / `pin.*`），页面元素用 `data-i18n` / `data-i18n-title` /
+  `data-i18n-aria-label` / `data-i18n-placeholder` 声明，动态文案经 `window.eftoI18n.t/tf`（单花括号占位符）；
+  `scripts/check-i18n.js` 校验 HTML/JS 字面量 key、两份词典 key 与占位符一致，并禁止 HTML 出现未走词典的
+  中文（动态 key 白名单仅 `main.group.` 与 `shot.tool.`），三页在词典就绪前隐藏提示避免中文首帧闪现。
+- **截图标注**：选区出现后工具栏提供 Snipaste 风格标注——矩形/椭圆/箭头/画笔/荧光笔/马赛克/文字/橡皮/直线/序号
+  （数字键 1-9、0 切换；直线 Shift 吸附 45° 倍角；序号圆+右侧注释，双击可改号/改注释且不重排其余序号）、
+  8 色色板、三档粗细、快照式撤销/重做（上限 60 步）。标注全部画在覆盖层 canvas
   上并裁剪到选区内；提交时前端把「选区原始画面 + 标注」合成为物理像素 PNG data URL，经
   `screenshot_finish` 的 `overlay` 参数交回宿主，`screenshot.rs::overlay_png` 解码后直接替代对
   整屏图的裁剪——复制/保存/钉图共用这一个入口，宿主不做第二套绘制。没有标注时 `overlay` 缺省，
   走原来的 `Shot::crop` 路径。长图模式不支持叠加标注（有标注时按钮置灰）。
+- **分层与脏矩形重绘**：覆盖层用三层 canvas：`#mask`（压暗+选区挖空+边框+尺寸标签+手柄）、
+  `#annot`（已提交标注）、`#live`（最上层，临时形状/识别高亮，统一接收指针事件）；选区变化只重画 `#mask`，
+  提交/撤销/重做/文字编辑只重画 `#annot` 并全量重画 `#live`，拖动新形状时只清并重画 `#live` 的脏矩形
+  （上一帧包围盒 ∪ 本帧包围盒，外扩 `max(lineWidth*2, 12)` 后与选区求交，矩形内裁剪重画相交的已提交
+  标注与识别高亮，几何并集/外扩/交集在 `screenshot-geom.js` 的 `unionRect/inflateRect/intersectRect`）；
+  `pointermove` 经 `requestDraw({mask,annot,liveAll,live})` 用 rAF 合并（`flushFrame` 一帧最多画一次）；
+  马赛克按 `(x,y,w,h,块大小,bgVersion)` 缓存 1/10 降采样 tile（LRU 32，底图几何变化/删除形状时失效）；
+  `localStorage.eftoShotPerf === '1'` 时每 120 帧 `console.log` 统计 `[shot-perf] avg/max/redraw`。
+  只重画相交标注与"同区域内先重画已提交标注后画 live"保证分帧结果与全量重绘像素一致。
 - **选区移动**：在没有激活标注工具时，指针落在选区内按下并拖动会整体平移选区（尺寸不变，
   边缘夹紧在窗口内），已提交的标注按同一位移量平移，保持相对选区的排版；因此马赛克会重新
   采样移动后的底层画面。移动位置本身不进标注撤销栈（Ctrl+Z 只回退标注），选区内单击/双击
   不会产生多余历史；长图模式选区固定，不参与移动。选区外按下仍然是重新框选。
-- **选区改大小**：同样只在没有激活标注工具时生效。右/下边框与右下角各有一条以框线为中心、
-  向两侧各放宽 6px 的命中带（1px 的框线否则点不中），命中时鼠标变 `ew-resize` / `ns-resize` /
-  `nwse-resize`；拖动只改宽高、原点不动（左/上边框不参与），夹紧在窗口内且不小于 3px。
-  命中带与选区重叠，因此 `pointerdown` 里**先判边框再判「选区内移动」**。改大小不平移标注
-  （标注按选区裁剪显示，缩小就裁掉），也不进标注撤销栈；长图模式同样不参与。
-- **长截图**：覆盖层工具栏的「长图」按钮把选区（物理像素）交给 `screenshot_long_start`。
-  覆盖层**留在屏幕上**（`transparent(true)` 窗口，藏掉整屏图后只画遮罩、边框和滚动提示），
-  同时 `set_ignore_cursor_events(true)` 让鼠标穿透，并用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`
-  把自己从屏幕捕获里排除；用户直接在底下的窗口里拖动滚动条。后台线程 `efto-longshot` 每 180ms
-  用 `capture_region` 抓同一块区域，`scroll_delta` 拿上一条 48 行横带（跳过顶部 1/5 的吸顶栏）
-  在两帧之间按 SAD 找最佳位移 `d`，把新帧底部 `d` 行追加到结果；覆盖层轮询
-  `screenshot_long_status` 把边框下边缘按已拼接行数往下画。
-  有过追加后 2.5s 无新增、或 90s 硬上限、或按 Esc（临时全局热键）时收尾：
-  PNG 存到 `Pictures/efto/Screenshots/LongShot_*.png`（被拒时退到 `~/.efto/Screenshots`）
-  并复制到剪贴板，用系统通知反馈。
-  限制：吸顶/吸底内容会重复或缺失；滚动快于约 0.75 屏/180ms 时可能漏行；结果上限 3000 万像素。
+- **选区改大小**：同样只在没有激活标注工具时生效。选区四角与四边中点共 8 个白色/蓝色手柄
+  （命中判定在 `frontend/screenshot-geom.js` 的 `hitHandle`，角优先），鼠标按方向变
+  `nwse-resize` / `nes-resize` / `ew-resize` / `ns-resize`；拖动可改任意一条边（对边固定，
+  交叉时翻转，全程不小于 3px），原点变化时已提交标注随选框平移；夹紧在窗口内。
+  另有方向键（或 WASD）微调选区位置 1px、按 Shift 10px（`geom.nudge`）。
+  改大小不平移标注内容（标注按选区裁剪显示，缩小就裁掉），也不进标注撤销栈；长图模式同样不参与。
+- **目标识别（窗口/控件）**：没有激活工具、不在拖拽/长图模式时，前端按 80ms 限频（上一次未返回就跳过、
+  不排队）调 `shot_detect(x, y, mode)`，传入图内物理坐标；宿主把坐标换算到虚拟桌面物理坐标后调
+  `detect.rs::detect_at`，返回 `{x, y, w, h, kind, degrade?}` 再由命令层减回覆盖层偏移，前端按
+  `offX/offY/scale` 换算成 CSS 像素画 1px `#78a2ff` 虚线和「宽 × 高 · 窗口|元素」提示。高亮只画在临时层，
+  不参与合成与撤销；位移 <3px 且命中高亮时单击选中该矩形，≥3px 放弃识别进入正常框选。
+  后端平台差异全在 `detect.rs`：Windows 用 `WindowFromPoint` + Z 序往下（`GetWindow(GW_HWNDNEXT)`）
+  跳过本进程与不可见窗口，矩形优先 `DWMWA_EXTENDED_FRAME_BOUNDS`；`smart` 用 UIA
+  `IUIAutomation::ElementFromPoint` 并排除同 PID / <4×4 / 整屏结果。macOS 用
+  `CGWindowListCopyWindowInfo` Z 序列表跳过本进程，矩形取 `kCGWindowBounds`；`smart` 用
+  `AXUIElementCreateSystemWide` + `AXUIElementCopyElementAtPosition`，未授予辅助功能时直接按
+  `permission` 降级，不弹授权框。控件查询走持久 `shot-detect` 线程，`recv_timeout(120ms)` 超时或失败
+  就把 worker 丢弃并让本次会话降级为 `window`（`DetectSession` 只在首次降级返回 `degrade` 标记）；
+  矩形统一夹进虚拟桌面矩形，无外部窗口时退回光标所在显示器工作区。设置项 `shot_detect_mode`
+  （`off` / `window` / `smart`，默认 `window`）在设置 → 截图的「目标识别」三选一。
+- **截图落盘**：普通截图、长图与可选"复制/钉图同时保存"共用 `save_shot_image`：
+  先按设置编码（PNG 或 JPEG + 质量 60–100），再按候选目录逐级回落
+  （设置里的目录 → 系统 `Pictures/efto/Screenshots` → `~/.efto/Screenshots`），
+  路径按 `shot_name_template` / `shot_long_name_template` 展开 `{date}`、`{time}`、`{datetime}`、`{seq}`，
+  非法字符替换为 `_`，重名追加 `_2`、`_3`…；结果文案给出真实落盘路径。
+- **长截图**：覆盖层工具栏的「长图」按钮把选区（物理像素）与 `mode`（`auto` 默认 / `manual`）交给
+  `screenshot_long_start`。覆盖层**留在屏幕上**（`transparent(true)` 窗口，藏掉整屏图后只画遮罩、
+  边框和状态提示），随后 `set_ignore_cursor_events(true)` 让鼠标穿透，并用
+  `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 把自己从屏幕捕获里排除；另开一个 308×44 的
+  独立控制窗（`long-controls.html`，`open_long_controls`，置顶、不占任务栏，定位在选区右下角内侧）
+  提供「暂停/继续」「切换为手动滚动」两个按钮，通过 `screenshot_long_status` /
+  `screenshot_long_pause` / `screenshot_long_manual` 与后台会话交互。
+  - **自动滚动**：后台线程 `efto-longshot`（`run_long_capture`）按选区高度的 50%（夹 40–400 物理像素）
+    向目标窗口发送滚轮事件（`scroll.rs`：Windows 先 `SetCursorPos` 到选区中心再 `SendInput` 滚轮，
+    macOS 用 `CGEvent::new_scroll_wheel_event2` 像素滚动；目标窗口 = 选区中心点所在外部窗口，
+    复用 `detect.rs` 同源的平台后端），每步等 260ms 再抓帧；步长随实际拼接位移自适应，
+    匹配失败一次且步长 >20px 时减半重试一次。
+  - **状态机 `LongPlan`**（平台无关纯结构，`screenshot.rs`，单测覆盖）：有新增行 → `Scrolling`；
+    连续 2 步无新增 → `Waiting`（页面刷新/懒加载）；连续 6 步无新增 → `Done`（到底/不可滚动）；
+    匹配失败 → `TooFast` → 半步长重试仍失败转 `Manual` 并提示「滚得太快了，往回滚一点」；
+    发送滚轮连续失败 3 次转 `Manual`；达到 `MAX_PIXELS`（3000 万像素）→ `MaxLength` 立即收尾；
+    90 秒或 300 步硬上限取先到者；暂停（`Paused`，控制条按钮或 `Space` 临时热键）期间不滚轮不抓帧；
+    `Manual` 为单向切换，恢复「停止滚动 2.5 秒后收尾」语义。
+  - **拼接**：`scroll_delta(prev, next, w, h, band, allow_reverse)` 取顶部横带（跳过顶部 1/5 的吸顶栏；
+    自动 48 行、手动 96 行）按 SAD 找位移 `d`；`None` 视为匹配失败并保留 `last_frame` 锚点以便回滚重接；
+    正向把新帧底部 `d` 行追加到结果，反向（手动模式）丢弃结果末尾对应行继续拼，回滚量超过
+    已拼行数则保持 `TooFast` 提示。覆盖层轮询 `screenshot_long_status` 把边框下边缘按已拼行数
+    往下画，并显示 `message` 对应的本地化状态短语。
+  - **收尾**：所有退出路径（到底 / 长度上限 / 手动结束 / 匹配失败 / 无滚动 / 取消）都走同一条通知链路：
+    取消单独提示「已取消」；无滚动不产出空图；正常收尾与普通截图共用落盘入口（目录/格式/命名由
+    设置 → 截图决定，长图默认模板 `LongShot_{datetime}`），通知里写明原因、尺寸、真实落盘路径与
+    复制结果，并复制到剪贴板。
+  - 限制：吸顶/吸底内容会重复或缺失；不做跨滚动容器识别（只按用户框选区域抓帧）；
+    macOS 自动滚动需要「辅助功能」授权，未授权时进入长图直接进手动模式并提示原因。
 - **颜色提取器**：`run_action("color_picker")` 复用截图同一套「收起搜索框 → 抓整屏」路径
   （`capture_after_hiding_main`），把冻结画面存进 `AppData.shot`，再开与截图同规格的全屏透明覆盖层
   （`color-picker.html`，Windows 一个虚拟桌面窗口、macOS 每屏一个）。页面按

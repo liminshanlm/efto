@@ -1,15 +1,16 @@
 // ocr/main.js —— efto 插件主进程（内嵌 V8：无 Node、无 DOM、无 fetch）。
 //
-// 识别直接走 设置 → 模型 里配置的模型（efto.ai.chat），插件不保存任何接口地址或密钥。
-// 模型必须支持图片输入（例如 gpt-4o、qwen-vl）；图片路径交给宿主，由宿主读盘后随请求发出。
+// 引擎三态：local（离线 PP-OCR，走 efto.node.run / efto.python.run，模型随插件分发）、
+// model（设置 → 模型 里配置的支持图片输入的模型，efto.ai.chat）、auto（本地优先，否则模型）。
+// 选择存插件 efto.kv 键 ocr.engine，不写宿主 settings。
 //
-// 数据流：UI(选图/拖图/粘贴) --ipcMessage--> main --efto.ai.chat--> 模型 --> 结果回 UI
+// 数据流：UI(选图/拖图/粘贴) --ipcMessage--> main --离线引擎或 efto.ai.chat--> 结果回 UI
 // 剪贴板图片由宿主落成临时 PNG（efto.pasteImage），main 拿路径后与选图走同一条流程。
-// Node 只在"保存结果到文件"时用到（需在 设置 → 运行时 配 Node）。
 
 'use strict';
 
-var script = require('./node-script.js');
+var offlineLib = require('./offline.js');
+var OcrTable = require('./table.js');
 
 var MODES = {
   text: {
@@ -42,7 +43,17 @@ var state = {
   status: '',
   error: '',
   result: '',
+  engineMode: '',
+  engine: 'model',
+  localRuntime: '',
+  localAvailable: false,
+  engineHint: '',
+  warmupMs: 0,
 };
+
+var runner = null;
+var engineGen = 0;
+var engineReady = Promise.resolve();
 
 function errText(e) {
   return (e && e.message) ? e.message : String(e);
@@ -77,22 +88,46 @@ function push() {
   }
 }
 
-function doOcr(file) {
-  var mode = MODES[state.mode] || MODES.text;
-
-  state.busy = true;
-  state.error = '';
-  state.result = '';
-  state.file = file;
-  state.status = '正在识别…';
-  // 左侧预览：大图由宿主缩到 640px 再回传 data URL；失败不影响识别
+function storedEngine() {
   try {
-    state.preview = String(efto.imagePreview(file) || '');
+    if (efto.kv && typeof efto.kv.get === 'function') {
+      return offlineLib.normalizeEngine(efto.kv.get(offlineLib.ENGINE_KEY));
+    }
   } catch (e) {
-    state.preview = '';
-    console.warn('预览失败：' + errText(e));
+    // 读不到偏好时按默认值处理
   }
-  push();
+  return '';
+}
+
+function applyEngine(mode, localRuntime) {
+  var resolved = offlineLib.resolveEngine(mode, localRuntime);
+  state.engineMode = resolved.mode;
+  state.engine = resolved.effective;
+  state.localRuntime = localRuntime || '';
+  state.localAvailable = !!localRuntime;
+  state.engineHint = state.localAvailable ? '' : offlineLib.ENGINE_HINT;
+}
+
+// 重新探测解释器并恢复引擎偏好；返回 Promise，doOcr 等它完成后再决定走哪条路。
+function setupEngine() {
+  engineGen++;
+  var gen = engineGen;
+  var saved = storedEngine();
+  var r = offlineLib.createOffline(efto);
+  runner = r;
+  return r.probe().then(function (p) {
+    if (gen !== engineGen) return;
+    applyEngine(saved, p && p.localRuntime ? p.localRuntime : '');
+    push();
+  }, function () {
+    if (gen !== engineGen) return;
+    applyEngine(saved, '');
+    push();
+  });
+}
+
+function runModel(file) {
+  var mode = MODES[state.mode] || MODES.text;
 
   efto.ai.chat({
     messages: [
@@ -128,6 +163,127 @@ function doOcr(file) {
   });
 }
 
+function runLocal(file, gen) {
+  var runtime = state.localRuntime;
+  var mode = state.mode;
+  var r = runner;
+  if (!r) {
+    state.busy = false;
+    state.status = '';
+    state.error = '离线引擎尚未就绪，请重试';
+    push();
+    return;
+  }
+
+  r.recognize(runtime, { imagePath: file, mode: mode }).then(function (res) {
+    if (gen !== engineGen) return;
+    state.busy = false;
+    var items = (res && res.items) || [];
+    var text = mode === 'table' ? OcrTable.toTSV(items) : OcrTable.toText(items);
+    var coldStartMs = res && typeof res.coldStartMs === 'number' ? res.coldStartMs : 0;
+    if (coldStartMs > 0) {
+      state.warmupMs = coldStartMs;
+      console.log('离线冷启动：' + coldStartMs + ' ms（' + offlineLib.runtimeLabel(runtime)
+        + ' 预热 ' + (Number(res.warmupMs) || 0) + ' ms）');
+    }
+    state.error = '';
+    if (!text) {
+      state.result = '';
+      state.status = '未识别到文字';
+      console.log('OCR 完成：未识别到文字');
+      push();
+      return;
+    }
+    state.result = text;
+    var ms = res && typeof res.clientMs === 'number' ? res.clientMs : 0;
+    state.status = '识别完成 · 离线 ' + ms + ' ms'
+      + (coldStartMs > 0 ? '（冷启动 ' + coldStartMs + ' ms）' : '');
+    console.log('OCR 完成：' + state.result.slice(0, 200));
+    push();
+  }, function (e) {
+    if (gen !== engineGen) return;
+    state.busy = false;
+    state.status = '';
+    state.error = errText(e);
+    console.error('OCR 失败：' + state.error);
+    push();
+  });
+}
+
+function failLocal(message) {
+  state.busy = false;
+  state.status = '';
+  state.error = message;
+  console.error('OCR 失败：' + state.error);
+  push();
+}
+
+function doOcr(file) {
+  if (state.busy) {
+    state.status = '正在识别…';
+    push();
+    return;
+  }
+
+  state.busy = true;
+  state.error = '';
+  state.result = '';
+  state.file = file;
+  state.status = '正在识别…';
+  state.warmupMs = 0;
+  // 左侧预览：大图由宿主缩到 640px 再回传 data URL；失败不影响识别
+  try {
+    state.preview = String(efto.imagePreview(file) || '');
+  } catch (e) {
+    state.preview = '';
+    console.warn('预览失败：' + errText(e));
+  }
+  push();
+
+  var gen = engineGen;
+  engineReady.then(function () {
+    if (gen !== engineGen) return;
+    var resolved = offlineLib.resolveEngine(state.engineMode, state.localRuntime);
+    state.engine = resolved.effective;
+    if (resolved.effective === 'local') {
+      if (!state.localRuntime) {
+        failLocal('离线识别不可用：未配置 Node.js / Python 运行环境。'
+          + '请到 设置 → 运行时 填写解释器路径并点「检测」，或切换到「模型」引擎。');
+        return;
+      }
+      if (state.mode === 'formula') {
+        failLocal('公式识别需要模型：请切换引擎到「模型」后重试');
+        return;
+      }
+      runLocal(file, gen);
+      return;
+    }
+    runModel(file);
+  });
+}
+
+function saveResult(text) {
+  var ext = state.mode === 'table' ? '.csv' : state.mode === 'formula' ? '.tex' : '.txt';
+  var dir = efto.getPathByName('downloads');
+  // 用 / 拼接：Node fs 在 Windows 同样接受，避免硬编码 \ 在 macOS 拼出带反斜杠的畸形文件名
+  var outPath = String(dir).replace(/[\\\/]+$/, '') + '/OCR_' + Date.now() + ext;
+  var runtime = state.localRuntime === 'python' ? 'python' : 'node';
+  var r = runner || offlineLib.createOffline(efto);
+  r.save(runtime, outPath, text).then(function (out) {
+    state.status = '已保存到 ' + out.path;
+    state.error = '';
+    push();
+    efto.shellShowItemInFolder(out.path);
+  }, function (e) {
+    var m2 = errText(e);
+    if (m2.indexOf('设置 → 运行时') < 0 && (m2.indexOf('未配置') >= 0 || m2.indexOf('运行时') >= 0)) {
+      m2 += '\n保存需要 Node.js 或 Python：请到 设置 → 运行时 填写解释器路径并点「检测」。';
+    }
+    state.error = m2;
+    push();
+  });
+}
+
 efto.onPluginEnter(function (info) {
   state.busy = false;
   state.error = '';
@@ -137,8 +293,15 @@ efto.onPluginEnter(function (info) {
   state.status = '';
   state.mode = 'text';
   state.modelName = modelLabel();
+  state.engineMode = '';
+  state.engine = 'model';
+  state.localRuntime = '';
+  state.localAvailable = false;
+  state.engineHint = '';
+  state.warmupMs = 0;
   state.ready = true;
 
+  engineReady = setupEngine();
   efto.showUI({ title: 'OCR 文字识别', width: 820, height: 640 });
 
   // 关键字后面的输入可以带模式前缀和图片路径，例如 "ocr 表格 D:\a.png"
@@ -217,30 +380,58 @@ efto.onMainMessage(function (msg) {
       push();
       return;
     }
-    var ext = state.mode === 'table' ? '.csv' : state.mode === 'formula' ? '.tex' : '.txt';
-    var dir = efto.getPathByName('downloads');
-    // 用 / 拼接：Node fs 在 Windows 同样接受，避免硬编码 \ 在 macOS 拼出带反斜杠的畸形文件名
-    var outPath = String(dir).replace(/[\\\/]+$/, '') + '/OCR_' + Date.now() + ext;
-    efto.node.run({
-      code: script.SOURCE,
-      args: [JSON.stringify({ op: 'save', outPath: outPath, text: text })],
-      timeoutMs: 15000,
-    }).then(function (res) {
-      if (!res || !res.ok) throw new Error(String((res && res.stderr) || '写入失败').slice(0, 300));
-      var out = JSON.parse(String(res.stdout || '{}'));
-      if (!out.ok) throw new Error(out.error || '写入失败');
-      state.status = '已保存到 ' + out.path;
-      state.error = '';
+    saveResult(text);
+    return;
+  }
+
+  if (name === 'set-engine') {
+    if (state.busy) {
+      state.status = '正在识别…';
       push();
-      efto.shellShowItemInFolder(out.path);
-    }).catch(function (e) {
-      var m2 = errText(e);
-      if (m2.indexOf('未配置') >= 0 || m2.indexOf('运行时') >= 0) {
-        m2 += '\n保存需要 Node：请到 设置 → 运行时 填写 Node.js 路径并点「检测」。';
+      return;
+    }
+    var want = String(data.engine || '');
+    if (!offlineLib.isEngine(want)) {
+      state.error = '不支持的引擎选项：' + want;
+      push();
+      return;
+    }
+    if (want === 'local' && !state.localAvailable) {
+      state.error = offlineLib.ENGINE_HINT;
+      push();
+      return;
+    }
+    try {
+      if (efto.kv && typeof efto.kv.set === 'function') {
+        efto.kv.set(offlineLib.ENGINE_KEY, want);
       }
-      state.error = m2;
+    } catch (e) {
+      state.error = '保存引擎设置失败：' + errText(e);
       push();
-    });
+      return;
+    }
+    var resolved = offlineLib.resolveEngine(want, state.localRuntime);
+    state.engineMode = resolved.mode;
+    state.engine = resolved.effective;
+    state.error = '';
+    state.status = '';
+    if (state.engine === 'local' && state.mode === 'formula') {
+      state.mode = 'text';
+      state.result = '';
+    }
+    push();
+    return;
+  }
+
+  if (name === 'reset') {
+    if (state.busy) return;
+    state.error = '';
+    state.result = '';
+    state.file = '';
+    state.preview = '';
+    state.status = '';
+    state.warmupMs = 0;
+    push();
     return;
   }
 

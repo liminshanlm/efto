@@ -54,7 +54,7 @@ zhKeys.forEach(function (k) {
 });
 
 // 3) HTML 里的 data-i18n* 引用的 key 必须存在
-var htmlFiles = ['index.html', 'settings.html', 'help.html'];
+var htmlFiles = ['index.html', 'settings.html', 'help.html', 'screenshot.html', 'color-picker.html', 'pin.html', 'long-controls.html'];
 var attrRe = /data-i18n(?:-html|-placeholder|-title|-aria-label)?="([^"]+)"/g;
 htmlFiles.forEach(function (name) {
   var src = fs.readFileSync(path.join(FE, name), 'utf8');
@@ -66,9 +66,9 @@ htmlFiles.forEach(function (name) {
 
 // 4) JS 里 T('key') / TF('key') 的字面量 key 必须存在
 //    动态拼接（'main.group.' + g）以点结尾，跳过并由前缀白名单兜底
-var jsFiles = ['app.js', 'settings.js'];
+var jsFiles = ['app.js', 'settings.js', 'screenshot.js', 'color-picker.js', 'pin.js', 'long-controls.js'];
 var callRe = /\bT(?:F)?\(\s*'([^']+)'/g;
-var DYNAMIC_PREFIXES = ['main.group.'];
+var DYNAMIC_PREFIXES = ['main.group.', 'shot.tool.'];
 jsFiles.forEach(function (name) {
   var src = fs.readFileSync(path.join(FE, name), 'utf8');
   var m;

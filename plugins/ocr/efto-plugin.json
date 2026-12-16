@@ -1,8 +1,8 @@
 {
   "name": "ocr",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "engines": { "efto": ">=0.1.0" },
-  "description": "OCR 文字识别：选图或拖图，用 设置 → 模型 里配置的模型提取文字 / 表格 / 公式（模型需支持图片输入）",
+  "description": "OCR 文字识别：支持离线识别（PP-OCRv6，需在 设置 → 运行时 配置 Node 或 Python）与在线模型识别，提取文字 / 表格 / 公式",
   "main": "main.js",
   "index": "index.html",
   "logo": "logo.png",

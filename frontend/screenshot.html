@@ -3,7 +3,9 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>efto 截图</title>
+    <title data-i18n="shot.title">efto 截图</title>
+    <script src="theme.js"></script>
+    <script src="i18n.js"></script>
     <style>
       html, body {
         margin: 0;
@@ -25,13 +27,15 @@
         object-fit: fill;
         pointer-events: none;
       }
-      #mask {
+      #mask, #annot, #live {
         position: fixed;
         inset: 0;
         width: 100%;
         height: 100%;
-        cursor: crosshair;
       }
+      /* 最上层 #live 统一接管指针事件，其余层不挡鼠标 */
+      #mask, #annot { pointer-events: none; }
+      #live { cursor: crosshair; }
       #bar {
         position: fixed;
         display: none;
@@ -161,60 +165,69 @@
   <body>
     <img id="bg" alt="" />
     <canvas id="mask"></canvas>
-    <div id="hint">拖拽选择区域 · 选区内拖动可移动 · 拖右/下边框或右下角可改大小 · 工具栏标注 · 双击复制 · 右键/Esc 取消</div>
+    <canvas id="annot"></canvas>
+    <canvas id="live"></canvas>
+    <div id="hint" hidden></div>
     <div id="bar">
-      <button class="tool" data-tool="rect" title="矩形 (1)">
+      <button class="tool" data-tool="rect" data-i18n-title="shot.tool.rect">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="16" height="12" rx="1"/></svg>
       </button>
-      <button class="tool" data-tool="ellipse" title="椭圆 (2)">
+      <button class="tool" data-tool="ellipse" data-i18n-title="shot.tool.ellipse">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg>
       </button>
-      <button class="tool" data-tool="arrow" title="箭头 (3)">
+      <button class="tool" data-tool="arrow" data-i18n-title="shot.tool.arrow">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 17 7M11 7h6v6"/></svg>
       </button>
-      <button class="tool" data-tool="pen" title="画笔 (4)">
+      <button class="tool" data-tool="pen" data-i18n-title="shot.tool.pen">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20l1.4-4L17 4.4a2 2 0 012.8 0l-.2-.2a2 2 0 010 2.8L8 18.6 4 20z"/></svg>
       </button>
-      <button class="tool" data-tool="marker" title="荧光笔 (5)">
+      <button class="tool" data-tool="marker" data-i18n-title="shot.tool.marker">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14l-4 4v3h3l4-4M9 14l10-10 4 4-10 10-4-4zM8 21h13"/></svg>
       </button>
-      <button class="tool" data-tool="mosaic" title="马赛克 (6)">
+      <button class="tool" data-tool="mosaic" data-i18n-title="shot.tool.mosaic">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7"/><rect x="13" y="4" width="7" height="7"/><rect x="4" y="13" width="7" height="7"/><rect x="13" y="13" width="7" height="7"/></svg>
       </button>
-      <button class="tool" data-tool="text" title="文字 (7)">
+      <button class="tool" data-tool="text" data-i18n-title="shot.tool.text">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>
       </button>
-      <button class="tool" data-tool="eraser" title="橡皮 (8)">
+      <button class="tool" data-tool="eraser" data-i18n-title="shot.tool.eraser">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4l4.5 4.5a2 2 0 010 2.8L12 19.8H7.5L3.4 15.7a2 2 0 010-2.8L13 3.4a2 2 0 013 0zM10 21h11"/></svg>
       </button>
+      <button class="tool" data-tool="line" data-i18n-title="shot.tool.line">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 19 19 5"/></svg>
+      </button>
+      <button class="tool" data-tool="number" data-i18n-title="shot.tool.number">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><path d="M12 8v8M9.5 10.2 12 8"/></svg>
+      </button>
       <span class="sep"></span>
-      <button id="btn-color" title="颜色"><span id="color-dot"></span></button>
-      <button id="btn-width" title="粗细（点击切换）"><span id="width-dot"></span></button>
+      <button id="btn-color" data-i18n-title="shot.color"><span id="color-dot"></span></button>
+      <button id="btn-width" data-i18n-title="shot.width"><span id="width-dot"></span></button>
       <span class="sep"></span>
-      <button id="btn-undo" title="撤销 (Ctrl+Z)">
+      <button id="btn-undo" data-i18n-title="shot.undo">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5 3 10l5 5M3 10h11a6 6 0 016 6v1"/></svg>
       </button>
-      <button id="btn-redo" title="重做 (Ctrl+Y)">
+      <button id="btn-redo" data-i18n-title="shot.redo">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5l5 5-5 5M21 10H10a6 6 0 00-6 6v1"/></svg>
       </button>
       <span class="sep"></span>
-      <button id="btn-long" title="确认选区后在目标窗口滚动，停止滚动 2.5 秒后自动保存（不支持叠加标注）">长图</button>
-      <button id="btn-cancel" title="取消 (Esc)">
+      <button id="btn-long" data-i18n-title="shot.long.title" data-i18n="shot.long"></button>
+      <button id="btn-cancel" data-i18n-title="shot.cancel">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
       </button>
-      <button id="btn-pin" title="钉在屏幕">
+      <button id="btn-pin" data-i18n-title="shot.pin">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-.8 7 2.8 3v2H7v-2l2.8-3L9 3zM12 15v6"/></svg>
       </button>
-      <button id="btn-save" title="保存 (Ctrl+S)">
+      <button id="btn-save" data-i18n-title="shot.save">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h11l5 5v11a2 2 0 01-2 2H5a2 2 0 01-2-2V5a2 2 0 012-2z"/><path d="M8 3v5h7V3M7 21v-7h10v7"/></svg>
       </button>
-      <button id="btn-copy" class="primary" title="复制 (Enter / 双击)">
+      <button id="btn-copy" class="primary" data-i18n-title="shot.copy">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
       </button>
     </div>
     <div id="palette"></div>
     <textarea id="text-input" spellcheck="false"></textarea>
     <div id="error"></div>
+    <script src="screenshot-geom.js"></script>
     <script src="screenshot.js"></script>
   </body>
 </html>

@@ -5,6 +5,14 @@
   'use strict';
 
   var I = window.__TAURI_INTERNALS__;
+  var i18n = window.eftoI18n || {
+    t: function (key, fb) { return fb != null ? fb : key; },
+    tf: function (key, vars, fb) { return fb != null ? fb : key; },
+    ready: Promise.resolve(),
+    apply: function () {}
+  };
+  function T(key, fb) { return i18n.t(key, fb); }
+  function TF(key, vars, fb) { return i18n.tf(key, vars, fb); }
   var bg = document.getElementById('bg');
   var zoom = document.getElementById('zoom');
   var zctx = zoom.getContext('2d');
@@ -27,7 +35,7 @@
 
   function invoke(cmd, payload) {
     if (!I || typeof I.invoke !== 'function') {
-      return Promise.reject(new Error('Tauri IPC 未就绪'));
+      return Promise.reject(new Error(T('picker.err.ipc')));
     }
     return I.invoke(cmd, payload || {});
   }
@@ -130,9 +138,9 @@
 
   function finish() {
     if (!lastHex) return;
-    hint.textContent = '已复制 ' + lastHex;
+    hint.textContent = TF('picker.copied', { hex: lastHex });
     invoke('color_picker_finish', { color: lastHex }).catch(function (e) {
-      showError('复制失败：' + e);
+      showError(TF('picker.err.copyFailed', { err: e }));
     });
   }
 
@@ -180,6 +188,14 @@
     bg.src = info.data_url;
     resize();
   }).catch(function (e) {
-    showError('读取屏幕失败：' + e);
+    showError(TF('picker.err.loadFailed', { err: e }));
   });
+
+  if (i18n.ready && i18n.ready.then) {
+    i18n.ready.then(function () {
+      if (i18n.apply) i18n.apply(document);
+      hint.textContent = T('picker.hint');
+      hint.hidden = false;
+    });
+  }
 })();

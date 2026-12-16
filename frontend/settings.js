@@ -231,6 +231,39 @@
     return btn ? btn.dataset.mode : 'inline';
   }
 
+  function paintShotFormat(fmt) {
+    document.querySelectorAll('#shotFormatSeg .seg-item').forEach(function (btn) {
+      var on = btn.dataset.format === fmt;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+    var row = $('shotQualityRow');
+    if (row) row.hidden = fmt !== 'jpeg';
+  }
+
+  function shotFormatValue() {
+    var btn = document.querySelector('#shotFormatSeg .seg-item.active');
+    return btn ? btn.dataset.format : 'png';
+  }
+
+  function shotQualityValue() {
+    var q = Number($('shotQuality').value);
+    return isFinite(q) && $('shotQuality').value !== '' ? q : 90;
+  }
+
+  function paintShotDetect(mode) {
+    document.querySelectorAll('#shotDetectSeg .seg-item').forEach(function (btn) {
+      var on = btn.dataset.detect === mode;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+  }
+
+  function shotDetectValue() {
+    var btn = document.querySelector('#shotDetectSeg .seg-item.active');
+    return btn ? btn.dataset.detect : 'window';
+  }
+
   // 主题即时生效：先重画当前窗口，再落盘（后端会把其它窗口的原生标题栏一起切过来）
   function chooseTheme(mode) {
     if (window.eftoTheme) window.eftoTheme.set(mode);
@@ -297,6 +330,13 @@
     $('commandCustomArgs').value = s.command_custom_args || '';
     $('commandTimeout').value = s.command_timeout_secs || 10;
     paintCommandMode(s.command_run_mode || 'inline');
+    $('shotDir').value = s.shot_dir || '';
+    paintShotFormat(s.shot_format || 'png');
+    $('shotQuality').value = s.shot_jpeg_quality != null ? s.shot_jpeg_quality : 90;
+    $('shotNameTemplate').value = s.shot_name_template || '';
+    $('shotLongNameTemplate').value = s.shot_long_name_template || '';
+    $('shotAlsoSave').checked = !!s.shot_also_save_on_copy;
+    paintShotDetect(s.shot_detect_mode || 'window');
     renderModels(s);
   }
 
@@ -591,7 +631,7 @@
   }
 
   function saveSettings() {
-    var hint = $('saveHint');
+    var hint = document.querySelector('.page:not([hidden]) .footer-actions .hint') || $('saveHint');
     var dirsChanged = JSON.stringify(indexDirs) !== savedExtraDirs;
     hint.className = 'hint';
     hint.textContent = T('settings.common.saving', '保存中…');
@@ -623,7 +663,14 @@
           command_run_mode: commandModeValue(),
           universal_actions_enabled: $('uaEnabled').checked,
           universal_actions_hotkey: $('uaHotkey').value.trim(),
-          selection_translate_hotkey: $('stHotkey').value.trim()
+          selection_translate_hotkey: $('stHotkey').value.trim(),
+          shot_dir: $('shotDir').value.trim(),
+          shot_format: shotFormatValue(),
+          shot_jpeg_quality: shotQualityValue(),
+          shot_name_template: $('shotNameTemplate').value.trim(),
+          shot_long_name_template: $('shotLongNameTemplate').value.trim(),
+          shot_also_save_on_copy: $('shotAlsoSave').checked,
+          shot_detect_mode: shotDetectValue()
         };
         return invoke('set_settings', { patch: patch });
       })
@@ -1344,6 +1391,24 @@
 
   // ---------- 绑定 ----------
   $('save').addEventListener('click', saveSettings);
+  $('saveShot').addEventListener('click', saveSettings);
+  $('shotFormatSeg').addEventListener('click', function (e) {
+    var btn = e.target.closest('.seg-item');
+    if (!btn) return;
+    paintShotFormat(btn.dataset.format);
+  });
+  $('shotDetectSeg').addEventListener('click', function (e) {
+    var btn = e.target.closest('.seg-item');
+    if (!btn) return;
+    paintShotDetect(btn.dataset.detect);
+  });
+  $('pickShotDir').addEventListener('click', function () {
+    invoke('pick_shot_dir')
+      .then(function (path) {
+        if (path) $('shotDir').value = path;
+      })
+      .catch(function (e) { toast(T('settings.toast.pickFailed', '打开选择框失败：') + e, true); });
+  });
 
   // 勾选/取消内置工具时同步"面板顺序"列表：勾上追加到末尾、取消移除。
   // 用事件委托，省掉 9 个 checkbox 各自的监听（新增工具时也不用再改这里）。
@@ -1499,7 +1564,7 @@
       shell: $('commandShell').value,
       path: $('commandShellPath').value.trim(),
       distro: $('commandWslDistro').value.trim(),
-      custom_args: $('commandCustomArgs').value.trim()
+      customArgs: $('commandCustomArgs').value.trim()
     })
       .then(function (r) {
         toast(T('settings.command.checkPassed', '检测通过：') + ((r && (r.sample || r.path)) || $('commandShell').value));
