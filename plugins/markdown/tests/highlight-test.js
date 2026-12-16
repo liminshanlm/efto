@@ -72,5 +72,26 @@ ok('链接括号是标记色、地址是链接色',
 ok('空输入返回空串', html('') === '' && html(null) === '');
 ok('未闭合标记不抛错', typeof html('**a') === 'string');
 
+// 嵌套列表缩进行与 ~~~ 围栏
+const plainNested = (s) =>
+  s
+    .replace(/<\/?span[^>]*>/g, '')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, '&');
+let nestedSrc = '- a\n  - b\n    - c\n  1. x\n- [ ] t\n  - [x] u';
+let nestedOut = html(nestedSrc);
+ok('嵌套列表文本往返一致', plainNested(nestedOut) === nestedSrc, nestedOut);
+ok('嵌套列表缩进标记分色',
+  nestedOut.includes('<span class="tok-mark">  - </span>') &&
+    nestedOut.includes('<span class="tok-mark">  1. </span>'),
+  nestedOut);
+let tildeSrc = '~~~python\nprint(1 < 2)\n~~~';
+let tildeOut = html(tildeSrc);
+ok('~~~ 围栏文本往返一致', plainNested(tildeOut) === tildeSrc, tildeOut);
+ok('~~~ 围栏内代码行代码色', tildeOut.includes('<span class="tok-block">print(1 &lt; 2)</span>'), tildeOut);
+
 console.log('\n' + pass + ' 项通过');
 if (process.exitCode) console.error('有用例失败');

@@ -48,25 +48,25 @@
 
   // 行级：识别结构标记，把标记与内容分开
   function line(src) {
-    var fence = /^( {0,3})(`{3,})(.*)$/.exec(src);
+    var fence = /^( *)(`{3,}|~{3,})(.*)$/.exec(src);
     if (fence) {
       return span('mark', fence[1] + fence[2]) + span('lang', fence[3]);
     }
 
-    if (/^ {0,3}([-*_])( *\1){2,} *$/.test(src)) return span('mark', src);
+    if (/^ *([-*_])( *\1){2,} *$/.test(src)) return span('mark', src);
 
-    var head = /^( {0,3})(#{1,6})( +)(.*)$/.exec(src);
+    var head = /^( *)(#{1,6})( +)(.*)$/.exec(src);
     if (head) {
       return esc(head[1]) + span('mark', head[2]) + esc(head[3]) + span('heading', head[4]);
     }
 
-    var quote = /^( {0,3}(?:> ?)+)(.*)$/.exec(src);
+    var quote = /^( *(?:> ?)+)(.*)$/.exec(src);
     if (quote) return span('mark', quote[1]) + inline(quote[2]);
 
-    var task = /^( {0,3}(?:[-*+]|\d+\.) +)(\[[ xX]\] +)(.*)$/.exec(src);
+    var task = /^( *(?:[-*+]|\d+\.) +)(\[[ xX]\] +)(.*)$/.exec(src);
     if (task) return span('mark', task[1] + task[2]) + inline(task[3]);
 
-    var item = /^( {0,3}(?:[-*+]|\d+\.) +)(.*)$/.exec(src);
+    var item = /^( *(?:[-*+]|\d+\.) +)(.*)$/.exec(src);
     if (item) return span('mark', item[1]) + inline(item[2]);
 
     if (src.indexOf('|') >= 0) {
@@ -89,7 +89,7 @@
     if (!text) return [];
     var inFence = false;
     return text.split('\n').map(function (l) {
-      if (/^ {0,3}`{3,}/.test(l)) {
+      if (/^ *(`{3,}|~{3,})/.test(l)) {
         inFence = !inFence;
         return line(l);
       }

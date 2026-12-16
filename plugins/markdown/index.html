@@ -8,19 +8,89 @@
   <link rel="stylesheet" href="style.css" />
   <script>
     (function () {
-      function applyTheme() {
-        document.documentElement.dataset.theme = efto.isDarkMode() ? 'dark' : 'light';
+      var KEY = 'efto.markdown.prefs.v1';
+      var DEFAULTS = {
+        theme: 'auto',
+        fontSize: 15,
+        measure: 'standard',
+        lineHeight: 1.85,
+        align: 'left',
+        autosave: true
+      };
+
+      function readPrefs() {
+        var p = {
+          theme: DEFAULTS.theme,
+          fontSize: DEFAULTS.fontSize,
+          measure: DEFAULTS.measure,
+          lineHeight: DEFAULTS.lineHeight,
+          align: DEFAULTS.align,
+          autosave: DEFAULTS.autosave
+        };
+        try {
+          var raw = window.localStorage.getItem(KEY);
+          if (!raw) return p;
+          var o = JSON.parse(raw);
+          if (!o || typeof o !== 'object') return p;
+          if (o.theme === 'auto' || o.theme === 'light' || o.theme === 'dark' || o.theme === 'paper') {
+            p.theme = o.theme;
+          }
+          if (o.fontSize === 15 || o.fontSize === 17 || o.fontSize === 19) p.fontSize = o.fontSize;
+          if (o.measure === 'standard' || o.measure === 'wide' || o.measure === 'full') p.measure = o.measure;
+          if (o.lineHeight === 1.65 || o.lineHeight === 1.85 || o.lineHeight === 2.1) p.lineHeight = o.lineHeight;
+          if (o.align === 'left' || o.align === 'justify') p.align = o.align;
+          if (typeof o.autosave === 'boolean') p.autosave = o.autosave;
+        } catch (e) { /* 损坏或不可用时使用默认值 */ }
+        return p;
       }
+
+      function resolveTheme(theme) {
+        if (theme !== 'auto') return theme;
+        try {
+          if (window.efto && typeof window.efto.isDarkMode === 'function') {
+            return window.efto.isDarkMode() ? 'dark' : 'light';
+          }
+        } catch (e) { /* 没有宿主时看媒体查询 */ }
+        try {
+          if (window.matchMedia) {
+            return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+          }
+        } catch (e) { /* 保底深色 */ }
+        return 'dark';
+      }
+
+      function measureOf(v) {
+        if (v === 'wide') return '1000px';
+        if (v === 'full') return '100%';
+        return '780px';
+      }
+
+      function applyPrefs() {
+        var p = readPrefs();
+        var root = document.documentElement;
+        root.dataset.theme = resolveTheme(p.theme);
+        root.style.setProperty('--md-font-size', p.fontSize + 'px');
+        root.style.setProperty('--md-measure', measureOf(p.measure));
+        root.style.setProperty('--md-line-height', String(p.lineHeight));
+        root.style.setProperty('--md-align', p.align);
+      }
+
+      window.__mdApplyPrefs = applyPrefs;
       try {
-        applyTheme();
+        applyPrefs();
       } catch (e) {
         document.documentElement.dataset.theme = 'dark';
       }
       // 宿主切换主题时会改窗口的 prefers-color-scheme，跟着重画一次
       try {
         var mq = window.matchMedia('(prefers-color-scheme: dark)');
-        if (mq.addEventListener) mq.addEventListener('change', applyTheme);
-        else if (mq.addListener) mq.addListener(applyTheme);
+        var onChange = function () {
+          try {
+            if (window.__mdApplyPrefs) window.__mdApplyPrefs();
+          } catch (e) { /* 忽略 */ }
+        };
+        if (mq.addEventListener) mq.addEventListener('change', onChange);
+        else if (mq.addListener) mq.addListener(onChange);
       } catch (e) { /* 没有 matchMedia 时只保留首帧主题 */ }
     })();
   </script>
@@ -65,8 +135,82 @@
             <path d="M7 14h10v6H7z" />
           </svg>
         </button>
+        <button id="settingsBtn" class="icon-btn" type="button" title="阅读设置" aria-label="阅读设置"
+          aria-expanded="false" aria-controls="settingsPanel">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4 7h9M17 7h3M4 17h3M11 17h9" />
+            <circle cx="15" cy="7" r="2" />
+            <circle cx="9" cy="17" r="2" />
+          </svg>
+        </button>
       </div>
     </header>
+
+    <div id="settingsPanel" class="settings-panel" role="dialog" aria-label="阅读设置" hidden>
+      <div class="settings-row">
+        <span class="settings-label">主题</span>
+        <div class="pref-options" role="group" aria-label="主题">
+          <button type="button" class="pref-opt" data-pref="theme" data-value="auto">跟随系统</button>
+          <button type="button" class="pref-opt" data-pref="theme" data-value="light">浅色</button>
+          <button type="button" class="pref-opt" data-pref="theme" data-value="dark">深色</button>
+          <button type="button" class="pref-opt" data-pref="theme" data-value="paper">护眼</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span class="settings-label">字号</span>
+        <div class="pref-options" role="group" aria-label="字号">
+          <button type="button" class="pref-opt" data-pref="fontSize" data-value="15">15</button>
+          <button type="button" class="pref-opt" data-pref="fontSize" data-value="17">17</button>
+          <button type="button" class="pref-opt" data-pref="fontSize" data-value="19">19</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span class="settings-label">版心宽度</span>
+        <div class="pref-options" role="group" aria-label="版心宽度">
+          <button type="button" class="pref-opt" data-pref="measure" data-value="standard">标准</button>
+          <button type="button" class="pref-opt" data-pref="measure" data-value="wide">宽</button>
+          <button type="button" class="pref-opt" data-pref="measure" data-value="full">铺满</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span class="settings-label">行距</span>
+        <div class="pref-options" role="group" aria-label="行距">
+          <button type="button" class="pref-opt" data-pref="lineHeight" data-value="1.65">紧凑</button>
+          <button type="button" class="pref-opt" data-pref="lineHeight" data-value="1.85">标准</button>
+          <button type="button" class="pref-opt" data-pref="lineHeight" data-value="2.1">宽松</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span class="settings-label">对齐</span>
+        <div class="pref-options" role="group" aria-label="对齐">
+          <button type="button" class="pref-opt" data-pref="align" data-value="left">左对齐</button>
+          <button type="button" class="pref-opt" data-pref="align" data-value="justify">两端对齐</button>
+        </div>
+      </div>
+      <div class="settings-row">
+        <span class="settings-label">自动保存</span>
+        <div class="pref-options" role="group" aria-label="自动保存">
+          <button type="button" class="pref-opt" data-pref="autosave" data-value="true">开</button>
+          <button type="button" class="pref-opt" data-pref="autosave" data-value="false">关</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="findBar" class="find-bar" role="search" aria-label="文内查找" hidden>
+      <input id="findInput" class="find-input" type="text" placeholder="在预览中查找"
+        autocomplete="off" spellcheck="false" aria-label="查找内容" />
+      <span id="findCount" class="find-count">0/0</span>
+      <label class="find-toggle" title="区分大小写">
+        <input id="findCase" type="checkbox" />区分大小写
+      </label>
+      <label class="find-toggle" title="全词匹配">
+        <input id="findWhole" type="checkbox" />全词
+      </label>
+      <button id="findPrev" class="find-btn" type="button" title="上一个 (Shift+Enter)" aria-label="上一个">↑</button>
+      <button id="findNext" class="find-btn" type="button" title="下一个 (Enter)" aria-label="下一个">↓</button>
+      <button id="findClose" class="find-btn" type="button" title="关闭 (Esc)" aria-label="关闭查找">✕</button>
+      <span id="findLimit" class="find-limit" hidden>仅显示前 2000 条</span>
+    </div>
 
     <div id="toolbar" class="toolbar" hidden>
       <button type="button" data-act="h1">H1</button>
@@ -139,14 +283,16 @@
       <span id="status" class="status">就绪</span>
       <span id="meta" class="meta"></span>
       <span id="pathInfo" class="path">未保存</span>
-      <span class="keys">Ctrl+S 保存 · Ctrl+O 打开 · Ctrl+E 切换模式</span>
+      <span class="keys">Ctrl+S 保存 · Ctrl+O 打开 · Ctrl+F 查找 · Ctrl+E 切换模式</span>
     </footer>
 
     <div id="toast" class="toast" role="status" hidden></div>
   </div>
 
   <script src="render.js"></script>
+  <script src="code-highlight.js"></script>
   <script src="highlight.js"></script>
+  <script src="editor-ops.js"></script>
   <script src="ui.js"></script>
 </body>
 

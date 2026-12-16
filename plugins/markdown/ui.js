@@ -6,6 +6,7 @@
 
   var MD = (typeof MarkdownRender !== 'undefined' && MarkdownRender) || null;
   var HL = (typeof MarkdownHighlight !== 'undefined' && MarkdownHighlight) || null;
+  var EOps = (typeof MarkdownEditorOps !== 'undefined' && MarkdownEditorOps) || null;
   var host = (typeof efto !== 'undefined' && efto) ? efto : null;
 
   var docNameEl = document.getElementById('docName');
@@ -28,6 +29,8 @@
   var saveBtn = document.getElementById('saveBtn');
   var exportBtn = document.getElementById('exportBtn');
   var printBtn = document.getElementById('printBtn');
+  var settingsBtn = document.getElementById('settingsBtn');
+  var settingsPanelEl = document.getElementById('settingsPanel');
   var emptyOpen = document.getElementById('emptyOpen');
   var emptyNew = document.getElementById('emptyNew');
   var extBannerEl = document.getElementById('extBanner');
@@ -37,6 +40,15 @@
   var tocRailEl = document.getElementById('tocRail');
   var tocBtnEl = document.getElementById('tocBtn');
   var tocPanelEl = document.getElementById('tocPanel');
+  var findBarEl = document.getElementById('findBar');
+  var findInputEl = document.getElementById('findInput');
+  var findCountEl = document.getElementById('findCount');
+  var findCaseEl = document.getElementById('findCase');
+  var findWholeEl = document.getElementById('findWhole');
+  var findPrevEl = document.getElementById('findPrev');
+  var findNextEl = document.getElementById('findNext');
+  var findCloseEl = document.getElementById('findClose');
+  var findLimitEl = document.getElementById('findLimit');
 
   var state = {
     mode: 'preview',
@@ -49,8 +61,134 @@
     // 磁盘上的字节数：超过阈值就把轮询放慢
     bytes: 0,
     saving: false,
-    polling: false
+    polling: false,
+    composing: false
   };
+
+  // ---------- 阅读设置 ----------
+
+  var PREFS_KEY = 'efto.markdown.prefs.v1';
+  var DEFAULTS = {
+    theme: 'auto',
+    fontSize: 15,
+    measure: 'standard',
+    lineHeight: 1.85,
+    align: 'left',
+    autosave: true
+  };
+  var LARGE_DOC = 200 * 1024;
+
+  function loadPrefs() {
+    var p = {
+      theme: DEFAULTS.theme,
+      fontSize: DEFAULTS.fontSize,
+      measure: DEFAULTS.measure,
+      lineHeight: DEFAULTS.lineHeight,
+      align: DEFAULTS.align,
+      autosave: DEFAULTS.autosave
+    };
+    try {
+      var raw = window.localStorage.getItem(PREFS_KEY);
+      if (!raw) return p;
+      var o = JSON.parse(raw);
+      if (!o || typeof o !== 'object') return p;
+      if (o.theme === 'auto' || o.theme === 'light' || o.theme === 'dark' || o.theme === 'paper') {
+        p.theme = o.theme;
+      }
+      if (o.fontSize === 15 || o.fontSize === 17 || o.fontSize === 19) p.fontSize = o.fontSize;
+      if (o.measure === 'standard' || o.measure === 'wide' || o.measure === 'full') p.measure = o.measure;
+      if (o.lineHeight === 1.65 || o.lineHeight === 1.85 || o.lineHeight === 2.1) p.lineHeight = o.lineHeight;
+      if (o.align === 'left' || o.align === 'justify') p.align = o.align;
+      if (typeof o.autosave === 'boolean') p.autosave = o.autosave;
+    } catch (e) { /* 损坏或不可用时回退默认值 */ }
+    return p;
+  }
+
+  function savePrefs() {
+    try {
+      window.localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
+    } catch (e) { /* 隐私模式/配额：只保留内存态 */ }
+  }
+
+  function measureCss(v) {
+    if (v === 'wide') return '1000px';
+    if (v === 'full') return '100%';
+    return '780px';
+  }
+
+  function resolveTheme(theme) {
+    if (theme !== 'auto') return theme;
+    try {
+      if (host && typeof host.isDarkMode === 'function') {
+        return host.isDarkMode() ? 'dark' : 'light';
+      }
+    } catch (e) { /* 无宿主时看媒体查询 */ }
+    try {
+      if (window.matchMedia) {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+    } catch (e) { /* 保底深色 */ }
+    return 'dark';
+  }
+
+  function syncSettingsUI() {
+    if (!settingsPanelEl) return;
+    var opts = settingsPanelEl.querySelectorAll('.pref-opt');
+    for (var i = 0; i < opts.length; i++) {
+      var btn = opts[i];
+      var key = btn.getAttribute('data-pref');
+      var raw = btn.getAttribute('data-value');
+      var val = raw;
+      if (key === 'fontSize') val = parseInt(raw, 10);
+      else if (key === 'lineHeight') val = parseFloat(raw);
+      else if (key === 'autosave') val = raw === 'true';
+      var on = prefs[key] === val;
+      btn.classList.toggle('on', on);
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+  }
+
+  function applyPrefs() {
+    var root = document.documentElement;
+    root.dataset.theme = resolveTheme(prefs.theme);
+    root.style.setProperty('--md-font-size', prefs.fontSize + 'px');
+    root.style.setProperty('--md-measure', measureCss(prefs.measure));
+    root.style.setProperty('--md-line-height', String(prefs.lineHeight));
+    root.style.setProperty('--md-align', prefs.align);
+    syncSettingsUI();
+  }
+
+  function setPref(key, value) {
+    if (!(key in DEFAULTS)) return;
+    if (key === 'theme' && value !== 'auto' && value !== 'light' && value !== 'dark' && value !== 'paper') return;
+    if (key === 'fontSize' && value !== 15 && value !== 17 && value !== 19) return;
+    if (key === 'measure' && value !== 'standard' && value !== 'wide' && value !== 'full') return;
+    if (key === 'lineHeight' && value !== 1.65 && value !== 1.85 && value !== 2.1) return;
+    if (key === 'align' && value !== 'left' && value !== 'justify') return;
+    if (key === 'autosave' && typeof value !== 'boolean') return;
+    prefs[key] = value;
+    savePrefs();
+    applyPrefs();
+    if (key === 'measure' || key === 'fontSize' || key === 'lineHeight' || key === 'align') {
+      invalidateLayout();
+      layoutToc();
+      updateTocActive();
+    }
+    if (key === 'autosave') {
+      if (!prefs.autosave) clearTimeout(autosaveTimer);
+      else if (state.dirty && state.path) scheduleAutosave();
+    }
+  }
+
+  function setSettingsOpen(open) {
+    if (!settingsPanelEl) return;
+    settingsPanelEl.hidden = !open;
+    settingsBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    settingsBtn.classList.toggle('on', !!open);
+  }
+
+  var prefs = loadPrefs();
+  window.__mdApplyPrefs = applyPrefs;
 
   // ---------- 小工具 ----------
 
@@ -76,6 +214,13 @@
     var s = String(p || '');
     var i = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
     return i >= 0 ? s.slice(i + 1) : s;
+  }
+
+  function escapeHtml(s) {
+    if (MD && MD.escapeHtml) return MD.escapeHtml(s);
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
   }
 
   function updateMeta() {
@@ -105,7 +250,67 @@
     refreshTitle();
   }
 
+  // ---------- 查找状态与辅助 ----------
+
+  var find = {
+    open: false,
+    query: '',
+    hits: [],
+    current: -1,
+    limit: false,
+    timer: null
+  };
+
+  function updateFindCount() {
+    if (!find.hits.length) findCountEl.textContent = '0/0';
+    else findCountEl.textContent = (find.current + 1) + '/' + find.hits.length;
+    findLimitEl.hidden = !find.limit;
+  }
+
+  function clearFindMarks() {
+    var marks = previewEl.querySelectorAll('mark.find-hit');
+    if (marks.length) {
+      for (var i = 0; i < marks.length; i++) {
+        var m = marks[i];
+        var parent = m.parentNode;
+        if (!parent) continue;
+        while (m.firstChild) parent.insertBefore(m.firstChild, m);
+        parent.removeChild(m);
+      }
+      try {
+        previewEl.normalize();
+      } catch (e) { /* 忽略规范化失败 */ }
+    }
+    find.hits = [];
+    find.current = -1;
+    find.limit = false;
+    findCountEl.textContent = '0/0';
+    findLimitEl.hidden = true;
+  }
+
   // ---------- 渲染与模式 ----------
+
+  function reconcilePreview(html) {
+    var tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    var nextNodes = Array.prototype.slice.call(tpl.content.childNodes);
+    var oldNodes = Array.prototype.slice.call(previewEl.childNodes);
+    var common = Math.min(oldNodes.length, nextNodes.length);
+    for (var i = 0; i < common; i++) {
+      if (!oldNodes[i].isEqualNode(nextNodes[i])) {
+        previewEl.replaceChild(document.importNode(nextNodes[i], true), oldNodes[i]);
+      }
+    }
+    if (nextNodes.length > oldNodes.length) {
+      for (var j = oldNodes.length; j < nextNodes.length; j++) {
+        previewEl.appendChild(document.importNode(nextNodes[j], true));
+      }
+    } else if (oldNodes.length > nextNodes.length) {
+      for (var k = oldNodes.length - 1; k >= nextNodes.length; k--) {
+        previewEl.removeChild(oldNodes[k]);
+      }
+    }
+  }
 
   function renderPreview() {
     if (!MD) {
@@ -113,35 +318,99 @@
       toast('render.js 缺失或语法错误，无法渲染', true);
       return;
     }
-    previewEl.innerHTML = state.text.trim()
-      ? MD.renderMarkdown(state.text, { lineMap: true })
-      : '';
+    var prevCurrent = find.current;
+    clearFindMarks();
+    var html = '';
+    if (state.text.trim()) {
+      html = MD.renderMarkdown(state.text, {
+        lineMap: true,
+        anchors: true,
+        codeHighlight: true,
+        decorate: true
+      });
+    }
+    reconcilePreview(html);
     layoutCache.blocks = null;
     rebuildToc();
+    if (find.open && findInputEl.value) {
+      runFind({ noScroll: true, keepCurrent: prevCurrent });
+    }
+    updateTocActive();
   }
 
-  // ---------- 源码高亮 ----------
+  // ---------- 源码高亮（按行增量） ----------
+
+  var lineCache = { raw: [], html: [], nodes: [], large: false };
+
+  function sourceRawLines(src) {
+    var text = String(src == null ? '' : src).replace(/\r\n?/g, '\n');
+    var rows = text ? text.split('\n') : [];
+    // 与旧行为一致：末尾换行额外保留一行，保持与 textarea 行高对齐
+    if (src && /\n$/.test(src)) rows.push('');
+    return rows;
+  }
 
   // 高亮层逐行渲染成块：既能给每行着色，也能量出每行在编辑器里的真实偏移（折行也算准）
   function paintHighlight() {
-    if (!HL || !highlightEl) return;
+    if (!highlightEl) return;
     try {
       var src = editorEl.value;
-      var rows = HL.highlightLines(src);
-      var html = '';
-      for (var i = 0; i < rows.length; i++) {
-        // 空行给一个零宽空格，否则块高度会塌掉、行号对不齐
-        html += '<span class="cline" data-line="' + (i + 1) + '">' + (rows[i] || '\u200b') + '</span>';
+      var large = src.length > LARGE_DOC;
+      var raw = sourceRawLines(src);
+      var rows = null;
+      if (!large && HL) rows = HL.highlightLines(src);
+      var htmls = new Array(raw.length);
+      for (var i = 0; i < raw.length; i++) {
+        if (large || !rows) {
+          htmls[i] = escapeHtml(raw[i] || '') || '\u200b';
+        } else {
+          htmls[i] = rows[i] || '\u200b';
+        }
       }
-      // textarea 会把末尾换行算成一行空行，补一行保持两层高度一致
-      if (src && /\n$/.test(src)) html += '<span class="cline" data-line="' + (rows.length + 1) + '">\u200b</span>';
-      highlightEl.innerHTML = html;
+
+      var nodes = lineCache.nodes;
+      var oldLen = nodes.length;
+      var minLen = Math.min(oldLen, raw.length);
+      for (var j = 0; j < minLen; j++) {
+        if (lineCache.raw[j] !== raw[j] || lineCache.html[j] !== htmls[j]) {
+          nodes[j].innerHTML = htmls[j];
+        }
+      }
+      if (raw.length > oldLen) {
+        for (var a = oldLen; a < raw.length; a++) {
+          var span = document.createElement('span');
+          span.className = 'cline';
+          span.setAttribute('data-line', String(a + 1));
+          span.innerHTML = htmls[a];
+          highlightEl.appendChild(span);
+          nodes.push(span);
+        }
+      } else if (raw.length < oldLen) {
+        for (var b = oldLen - 1; b >= raw.length; b--) {
+          if (nodes[b].parentNode === highlightEl) highlightEl.removeChild(nodes[b]);
+        }
+        nodes.length = raw.length;
+      }
+      if (raw.length !== oldLen) {
+        for (var c = 0; c < nodes.length; c++) {
+          var lineNo = String(c + 1);
+          if (nodes[c].getAttribute('data-line') !== lineNo) nodes[c].setAttribute('data-line', lineNo);
+        }
+      }
+      lineCache.raw = raw;
+      lineCache.html = htmls;
+      lineCache.nodes = nodes;
+      lineCache.large = large;
+      highlightEl.dataset.large = large ? '1' : '0';
       highlightEl.scrollTop = editorEl.scrollTop;
       highlightEl.scrollLeft = editorEl.scrollLeft;
       layoutCache.lines = null;
     } catch (e) {
       // 着色失败不影响编辑，保留 textarea 的可用性
       highlightEl.textContent = editorEl.value;
+      lineCache.raw = [];
+      lineCache.html = [];
+      lineCache.nodes = [];
       layoutCache.lines = null;
     }
   }
@@ -163,7 +432,7 @@
   }
 
   // 每行在编辑器里的内容坐标，按首行归零——「第 1 行」就对应 scrollTop = 0，
-// 免得多出来的上内边距把两侧位置顶偏。
+  // 免得多出来的上内边距把两侧位置顶偏。
   function lineTops() {
     if (layoutCache.lines) return layoutCache.lines;
     var rows = highlightEl ? highlightEl.querySelectorAll('.cline') : [];
@@ -202,7 +471,6 @@
     var tops = lineTops();
     if (!tops.length) return 0;
     var y = editorEl.scrollTop;
-    // 二分找最后一行 top <= y
     var lo = 0;
     var hi = tops.length - 1;
     while (lo < hi) {
@@ -292,6 +560,173 @@
     highlightEl.scrollLeft = editorEl.scrollLeft;
   }
 
+  // ---------- 查找 ----------
+
+  function collectTextNodes(root) {
+    var out = [];
+    var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, null);
+    var n;
+    while ((n = walker.nextNode())) {
+      if (!n.nodeValue) continue;
+      var p = n.parentNode;
+      if (!p) continue;
+      var tag = p.nodeName;
+      if (tag === 'SCRIPT' || tag === 'STYLE') continue;
+      out.push(n);
+    }
+    return out;
+  }
+
+  function isWordChar(ch) {
+    return !!ch && /[A-Za-z0-9_\u4e00-\u9fff]/.test(ch);
+  }
+
+  function findInText(text, query, caseSensitive, whole) {
+    var res = [];
+    if (!query) return res;
+    var hay = caseSensitive ? text : text.toLowerCase();
+    var needle = caseSensitive ? query : query.toLowerCase();
+    if (!needle) return res;
+    var from = 0;
+    while (true) {
+      var idx = hay.indexOf(needle, from);
+      if (idx < 0) break;
+      var ok = true;
+      if (whole) {
+        if (isWordChar(needle.charAt(0)) && idx > 0 && isWordChar(text.charAt(idx - 1))) ok = false;
+        var after = idx + needle.length;
+        if (ok && isWordChar(needle.charAt(needle.length - 1)) &&
+          after < text.length && isWordChar(text.charAt(after))) {
+          ok = false;
+        }
+      }
+      if (ok) res.push({ start: idx, end: idx + needle.length });
+      from = idx + needle.length;
+    }
+    return res;
+  }
+
+  function scrollFindHit(el) {
+    if (previewWrapEl.hidden) return;
+    var rect = el.getBoundingClientRect();
+    var wrapRect = previewWrapEl.getBoundingClientRect();
+    var top = rect.top - wrapRect.top + previewWrapEl.scrollTop;
+    var target = top - previewWrapEl.clientHeight / 2 + rect.height / 2;
+    previewWrapEl.scrollTop = clampScroll(previewWrapEl, target);
+  }
+
+  function setCurrentFind(idx, scroll) {
+    if (!find.hits.length) {
+      find.current = -1;
+      updateFindCount();
+      return;
+    }
+    var n = find.hits.length;
+    idx = ((idx % n) + n) % n;
+    if (find.current >= 0 && find.hits[find.current]) {
+      find.hits[find.current].classList.remove('current');
+    }
+    find.current = idx;
+    var el = find.hits[idx];
+    el.classList.add('current');
+    updateFindCount();
+    if (scroll) scrollFindHit(el);
+  }
+
+  function runFind(opts) {
+    opts = opts || {};
+    clearFindMarks();
+    find.query = findInputEl.value;
+    if (!find.query) {
+      updateFindCount();
+      return;
+    }
+    var caseSensitive = !!findCaseEl.checked;
+    var whole = !!findWholeEl.checked;
+    var nodes = collectTextNodes(previewEl);
+    var remaining = 2000;
+    var plan = [];
+    var limit = false;
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var text = node.nodeValue;
+      var ms = findInText(text, find.query, caseSensitive, whole);
+      if (!ms.length) continue;
+      if (remaining <= 0) {
+        limit = true;
+        break;
+      }
+      if (ms.length > remaining) {
+        ms = ms.slice(0, remaining);
+        limit = true;
+      }
+      plan.push({ node: node, matches: ms });
+      remaining -= ms.length;
+      if (limit) break;
+    }
+
+    var hits = [];
+    for (var p = 0; p < plan.length; p++) {
+      var item = plan[p];
+      var source = item.node;
+      var srcText = source.nodeValue;
+      var frag = document.createDocumentFragment();
+      var pos = 0;
+      for (var q = 0; q < item.matches.length; q++) {
+        var m = item.matches[q];
+        if (m.start > pos) frag.appendChild(document.createTextNode(srcText.slice(pos, m.start)));
+        var mark = document.createElement('mark');
+        mark.className = 'find-hit';
+        mark.textContent = srcText.slice(m.start, m.end);
+        frag.appendChild(mark);
+        hits.push(mark);
+        pos = m.end;
+      }
+      if (pos < srcText.length) frag.appendChild(document.createTextNode(srcText.slice(pos)));
+      if (source.parentNode) source.parentNode.replaceChild(frag, source);
+    }
+
+    find.hits = hits;
+    find.limit = limit;
+    if (!hits.length) {
+      find.current = -1;
+      updateFindCount();
+      return;
+    }
+    var start = 0;
+    if (typeof opts.keepCurrent === 'number' && opts.keepCurrent >= 0) {
+      start = Math.min(opts.keepCurrent, hits.length - 1);
+    }
+    find.current = -1;
+    setCurrentFind(start, !opts.noScroll);
+  }
+
+  function stepFind(delta) {
+    if (!find.hits.length) return;
+    setCurrentFind(find.current + delta, true);
+  }
+
+  function openFind() {
+    if (state.mode === 'source') {
+      toast('源码模式下没有预览，请先切换到文档模式或编辑模式');
+      return;
+    }
+    find.open = true;
+    findBarEl.hidden = false;
+    findInputEl.focus();
+    try {
+      findInputEl.select();
+    } catch (e) { /* 忽略 */ }
+    if (findInputEl.value) runFind({});
+  }
+
+  function closeFind() {
+    clearTimeout(find.timer);
+    find.open = false;
+    findBarEl.hidden = true;
+    clearFindMarks();
+  }
+
   // ---------- 目录 ----------
 
   function tocHeadings() {
@@ -339,11 +774,29 @@
       item.textContent = heads[i].textContent.trim() || '（无标题）';
       item.title = item.textContent;
       item.setAttribute('data-toc', String(i));
+      if (heads[i].id) item.setAttribute('data-toc-id', heads[i].id);
       tocPanelEl.appendChild(item);
     }
     tocRailEl.hidden = false;
     setTocOpen(wasOpen);
     layoutToc();
+  }
+
+  function updateTocActive() {
+    var items = tocPanelEl.querySelectorAll('.toc-item');
+    if (!items.length) return;
+    var heads = tocHeadings();
+    var active = -1;
+    if (heads.length && !previewWrapEl.hidden) {
+      var wrapTop = previewWrapEl.getBoundingClientRect().top;
+      for (var i = 0; i < heads.length; i++) {
+        if (heads[i].getBoundingClientRect().top - wrapTop <= 24) active = i;
+      }
+    }
+    for (var j = 0; j < items.length; j++) {
+      var idx = +items[j].getAttribute('data-toc');
+      items[j].classList.toggle('active', idx === active);
+    }
   }
 
   function jumpToHeading(index) {
@@ -355,6 +808,7 @@
       previewWrapEl.scrollTop -
       12;
     previewWrapEl.scrollTop = offset > 0 ? offset : 0;
+    updateTocActive();
   }
 
   function updateEmpty() {
@@ -363,11 +817,10 @@
 
   function schedulePreview() {
     clearTimeout(schedulePreview._t);
+    var delay = state.text.length > LARGE_DOC ? 400 : 120;
     schedulePreview._t = setTimeout(function () {
       renderPreview();
-      // 输入触发的重渲染会把预览拉回顶部，这里按源码当前行重新对齐
-      pushToPreview();
-    }, 120);
+    }, delay);
   }
 
   function switchMode(next) {
@@ -398,12 +851,18 @@
     }
     if (showPreview) renderPreview();
     else hideToc();
+    if (next === 'source' && find.open) closeFind();
     updateEmpty();
     // 切进编辑模式：把预览对齐到源码当前所在位置
     if (next === 'split') pushToPreview();
+    if (showPreview) {
+      layoutToc();
+      updateTocActive();
+    }
   }
 
   function applyDoc(path, content, dirty, bytes) {
+    clearFindMarks();
     state.path = path || '';
     state.name = state.path ? baseName(state.path) : '未命名.md';
     state.text = content || '';
@@ -422,6 +881,20 @@
   function confirmDiscard() {
     if (!state.dirty) return true;
     return window.confirm('当前文档有未保存的修改，继续会丢弃它们。');
+  }
+
+  // ---------- 自动保存 ----------
+
+  var autosaveTimer = null;
+
+  function scheduleAutosave() {
+    clearTimeout(autosaveTimer);
+    if (!prefs.autosave || !state.path || !state.dirty || state.composing) return;
+    autosaveTimer = setTimeout(function () {
+      autosaveTimer = null;
+      if (!prefs.autosave || !state.path || !state.dirty || state.composing || state.saving) return;
+      save(true);
+    }, 1500);
   }
 
   // ---------- 外部修改检测 ----------
@@ -449,6 +922,18 @@
     }, state.bytes > POLL_SLOW_BYTES ? POLL_SLOW_MS : POLL_FAST_MS);
   }
 
+  function applyDocKeepScroll(path, content, bytes) {
+    var p = previewWrapEl.scrollTop;
+    var e = editorEl.scrollTop;
+    applyDoc(path, content, false, bytes);
+    previewWrapEl.scrollTop = p;
+    editorEl.scrollTop = e;
+    syncHighlightScroll();
+    expect.preview = previewWrapEl.scrollTop;
+    expect.editor = editorEl.scrollTop;
+    updateTocActive();
+  }
+
   function pollDisk() {
     // 窗口隐藏时不读盘；回到前台由 visibilitychange 立刻补一次
     if (document.visibilityState === 'hidden') return;
@@ -462,7 +947,14 @@
         state.bytes = res.bytes;
         if (state.path !== path || state.saving) return;
         if (res.content === state.lastDisk) return;
-        // 记成新基线：同一个改动不反复提示
+        if (!state.dirty) {
+          // 没有未保存的修改：自动刷新，保留阅读位置
+          applyDocKeepScroll(res.path || path, res.content, res.bytes);
+          setStatus('已自动重新加载', 'ok');
+          toast('已自动重新加载');
+          return;
+        }
+        // 有未保存修改：记成新基线，同一个改动不反复提示，由用户决定
         state.lastDisk = res.content;
         showExtBanner(
           state.dirty
@@ -481,7 +973,7 @@
     if (!confirmDiscard()) return;
     host.file.read(state.path)
       .then(function (res) {
-        applyDoc(res.path, res.content, false, res.bytes);
+        applyDocKeepScroll(res.path || state.path, res.content, res.bytes);
         setStatus('已重新加载 ' + baseName(res.path), 'ok');
         toast('已重新加载');
       })
@@ -531,15 +1023,19 @@
     setStatus('新建空白文档');
   }
 
-  function save() {
+  function save(auto) {
+    auto = !!auto;
+    clearTimeout(autosaveTimer);
     if (!host || !host.file || !host.file.write) {
-      toast('当前环境不支持保存文件', true);
+      if (!auto) toast('当前环境不支持保存文件', true);
       return;
     }
     if (!state.path) {
+      if (auto) return;
       saveAs();
       return;
     }
+    if (state.saving) return;
     var text = state.text;
     state.saving = true;
     host.file.write(state.path, text)
@@ -547,19 +1043,30 @@
         state.saving = false;
         state.lastDisk = text;
         state.bytes = res.bytes;
-        setDirty(false);
+        if (state.text === text) setDirty(false);
+        else scheduleAutosave();
         hideExtBanner();
-        setStatus('已保存 ' + baseName(res.path), 'ok');
-        toast('已保存');
+        if (auto) {
+          setStatus('已自动保存', 'ok');
+        } else {
+          setStatus('已保存 ' + baseName(res.path), 'ok');
+          toast('已保存');
+        }
       })
       .catch(function (e) {
         state.saving = false;
-        setStatus('保存失败', 'bad');
-        toast('保存失败：' + errText(e), true);
+        if (auto) {
+          // 自动保存失败不弹 toast，也不循环重试；状态栏标红并保留 dirty
+          setStatus('自动保存失败：' + errText(e), 'bad');
+        } else {
+          setStatus('保存失败', 'bad');
+          toast('保存失败：' + errText(e), true);
+        }
       });
   }
 
   function saveAs() {
+    clearTimeout(autosaveTimer);
     if (!host || !host.file || !host.file.saveAs) {
       toast('当前环境不支持保存文件', true);
       return;
@@ -576,11 +1083,12 @@
         state.path = p;
         state.name = baseName(p);
         state.lastDisk = text;
-        setDirty(false);
+        if (state.text === text) setDirty(false);
         hideExtBanner();
         updatePath();
         setStatus('已保存到 ' + p, 'ok');
         toast('已保存');
+        if (state.dirty) scheduleAutosave();
       })
       .catch(function (e) {
         state.saving = false;
@@ -594,7 +1102,7 @@
   var EXPORT_CSS = [
     'body{margin:0;padding:48px 28px;background:#fff;color:#1a1e28;',
     'font:15px/1.85 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;}',
-    'article{max-width:780px;margin:0 auto;word-wrap:break-word;}',
+    'article{max-width:780px;margin:0 auto;word-wrap:break-word;overflow-wrap:anywhere;}',
     'h1,h2,h3,h4,h5,h6{margin:1.6em 0 .6em;line-height:1.35;font-weight:650;}',
     'h1{font-size:1.85em;}h2{font-size:1.45em;}h3{font-size:1.22em;}',
     'h1,h2{padding-bottom:.3em;border-bottom:1px solid #e2e6ee;}',
@@ -603,6 +1111,10 @@
     'li.task{list-style:none;margin-left:-1.4em;}li.task input{margin-right:6px;}',
     'blockquote{margin:1em 0;padding:2px 16px;border-left:3px solid #b9c8ea;',
     'background:#f3f6fd;border-radius:0 8px 8px 0;color:#3f4657;}',
+    'blockquote.alert{padding:8px 16px 10px;border-left-width:4px;}',
+    'blockquote.alert .alert-title{margin:0 0 4px;font-size:.86em;font-weight:700;',
+    'letter-spacing:.04em;text-transform:uppercase;color:#3b6fe0;}',
+    'mark{padding:0 3px;border-radius:3px;background:#fff1a8;color:inherit;}',
     'code{padding:2px 6px;border-radius:5px;background:#f2f4f8;',
     'font:.9em/1.6 "Cascadia Code","Consolas",monospace;}',
     'pre{margin:1em 0;padding:14px 18px;overflow-x:auto;border-radius:9px;',
@@ -613,6 +1125,14 @@
     'hr{margin:1.8em 0;border:0;border-top:1px solid #d8dee9;}',
     'img{max-width:100%;border-radius:8px;}',
     'del{color:#8d95a8;}',
+    '.tok-com{color:#7a8397;font-style:italic;}.tok-str{color:#1f8a5b;}',
+    '.tok-num{color:#b35c00;}.tok-kw{color:#2f5fcc;font-weight:600;}',
+    '.tok-lit{color:#9a3fb5;}.tok-fn{color:#2a63b8;}.tok-var{color:#b35c00;}',
+    '.tok-op{color:#5d6678;}.tok-punc{color:#5d6678;}.tok-tag{color:#2f5fcc;}',
+    '.tok-attr{color:#9a6b2f;}.tok-prop{color:#2f5fcc;}',
+    '.fn-ref{font-size:.78em;vertical-align:super;}',
+    '.footnotes{margin-top:2em;padding-top:.8em;border-top:1px solid #d8dee9;',
+    'color:#3f4657;font-size:.92em;}',
     '@media print{body{padding:0;}}'
   ].join('');
 
@@ -629,7 +1149,7 @@
     return '<!doctype html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n' +
       '<meta name="viewport" content="width=device-width, initial-scale=1">\n' +
       '<title>' + esc(title) + '</title>\n<style>\n' + EXPORT_CSS + '\n</style>\n</head>\n' +
-      '<body>\n<article>\n' + MD.renderMarkdown(state.text) + '\n</article>\n</body>\n</html>\n';
+      '<body>\n<article>\n' + MD.renderMarkdown(state.text, { codeHighlight: true }) + '\n</article>\n</body>\n</html>\n';
   }
 
   function exportHtml() {
@@ -672,7 +1192,34 @@
     }, 80);
   }
 
-  // ---------- 插入工具栏 ----------
+  // ---------- 插入与编辑操作 ----------
+
+  var applyingEdit = false;
+
+  function replaceSelection(start, end, text, selStart, selEnd) {
+    editorEl.focus();
+    try {
+      editorEl.setSelectionRange(start, end);
+    } catch (e) { /* 忽略无效选区 */ }
+    var ok = false;
+    applyingEdit = true;
+    try {
+      ok = document.execCommand('insertText', false, text);
+    } catch (e) {
+      ok = false;
+    }
+    applyingEdit = false;
+    if (!ok) {
+      var v = editorEl.value;
+      editorEl.value = v.slice(0, start) + text + v.slice(end);
+    }
+    var s = typeof selStart === 'number' ? selStart : start + text.length;
+    var e2 = typeof selEnd === 'number' ? selEnd : s;
+    try {
+      editorEl.setSelectionRange(s, e2);
+    } catch (err) { /* 忽略 */ }
+    afterInsert();
+  }
 
   function afterInsert() {
     state.text = editorEl.value;
@@ -680,6 +1227,7 @@
     updateMeta();
     paintHighlight();
     if (state.mode === 'split') schedulePreview();
+    scheduleAutosave();
   }
 
   function surround(before, after, placeholder) {
@@ -689,11 +1237,7 @@
     var sel = v.slice(s, e);
     if (!sel) sel = placeholder || '';
     var text = before + sel + after;
-    editorEl.value = v.slice(0, s) + text + v.slice(e);
-    editorEl.selectionStart = s + before.length;
-    editorEl.selectionEnd = s + before.length + sel.length;
-    afterInsert();
-    editorEl.focus();
+    replaceSelection(s, e, text, s + before.length, s + before.length + sel.length);
   }
 
   function prefixLines(prefix) {
@@ -709,11 +1253,7 @@
         return (typeof prefix === 'function' ? prefix(i) : prefix) + line;
       })
       .join('\n');
-    editorEl.value = v.slice(0, start) + replaced + v.slice(end);
-    editorEl.selectionStart = start;
-    editorEl.selectionEnd = start + replaced.length;
-    afterInsert();
-    editorEl.focus();
+    replaceSelection(start, end, replaced, start, start + replaced.length);
   }
 
   function insertBlock(block) {
@@ -725,12 +1265,19 @@
     var text = block;
     if (before && !/\n$/.test(before)) text = '\n' + text;
     if (after && !/^\n/.test(after)) text = text + '\n';
-    editorEl.value = before + text + after;
     var caret = before.length + text.length;
-    editorEl.selectionStart = caret;
-    editorEl.selectionEnd = caret;
-    afterInsert();
-    editorEl.focus();
+    replaceSelection(s, e, text, caret, caret);
+  }
+
+  function applyEditorOp(op) {
+    if (!op) return;
+    if (op.value === editorEl.value) {
+      try {
+        editorEl.setSelectionRange(op.start, op.end);
+      } catch (e) { /* 忽略 */ }
+      return;
+    }
+    replaceSelection(op.from, op.to, op.insert, op.start, op.end);
   }
 
   function runAction(act) {
@@ -770,11 +1317,22 @@
   });
 
   editorEl.addEventListener('input', function () {
+    if (applyingEdit) return;
     state.text = editorEl.value;
     setDirty(true);
     updateMeta();
     paintHighlight();
     if (state.mode === 'split') schedulePreview();
+    scheduleAutosave();
+  });
+
+  editorEl.addEventListener('compositionstart', function () {
+    state.composing = true;
+  });
+
+  editorEl.addEventListener('compositionend', function () {
+    state.composing = false;
+    scheduleAutosave();
   });
 
   editorEl.addEventListener('scroll', function () {
@@ -789,6 +1347,7 @@
   });
 
   previewWrapEl.addEventListener('scroll', function () {
+    updateTocActive();
     if (expect.preview != null && Math.abs(previewWrapEl.scrollTop - expect.preview) <= 1) {
       expect.preview = null;
       return;
@@ -798,12 +1357,36 @@
   });
 
   // 尺寸变化后行高/块高都会变，缓存必须作废
-  window.addEventListener('resize', invalidateLayout);
+  window.addEventListener('resize', function () {
+    invalidateLayout();
+    layoutToc();
+    updateTocActive();
+  });
 
   editorEl.addEventListener('keydown', function (e) {
-    if (e.ctrlKey && (e.key === 's' || e.key === 'S')) {
-      e.preventDefault();
-      save();
+    if (e.isComposing || state.composing) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === 'Enter' && !e.shiftKey) {
+      if (!EOps || typeof EOps.handleEnter !== 'function') return;
+      var enterOp = EOps.handleEnter(editorEl.value, editorEl.selectionStart, editorEl.selectionEnd);
+      if (enterOp) {
+        e.preventDefault();
+        applyEditorOp(enterOp);
+      }
+      return;
+    }
+    if (e.key === 'Tab') {
+      if (!EOps || typeof EOps.handleTab !== 'function') return;
+      var tabOp = EOps.handleTab(
+        editorEl.value,
+        editorEl.selectionStart,
+        editorEl.selectionEnd,
+        e.shiftKey
+      );
+      if (tabOp) {
+        e.preventDefault();
+        applyEditorOp(tabOp);
+      }
     }
   });
 
@@ -815,6 +1398,55 @@
   emptyNew.addEventListener('click', newDoc);
   extReloadBtn.addEventListener('click', reloadFromDisk);
   extIgnoreBtn.addEventListener('click', hideExtBanner);
+
+  // 设置面板
+  settingsBtn.addEventListener('click', function () {
+    setSettingsOpen(settingsPanelEl.hidden);
+  });
+  settingsPanelEl.addEventListener('click', function (e) {
+    var btn = e.target && e.target.closest ? e.target.closest('.pref-opt') : null;
+    if (!btn) return;
+    var key = btn.getAttribute('data-pref');
+    var raw = btn.getAttribute('data-value');
+    var val = raw;
+    if (key === 'fontSize') val = parseInt(raw, 10);
+    else if (key === 'lineHeight') val = parseFloat(raw);
+    else if (key === 'autosave') val = raw === 'true';
+    setPref(key, val);
+  });
+  document.addEventListener('mousedown', function (e) {
+    if (settingsPanelEl.hidden) return;
+    var t = e.target;
+    if (settingsPanelEl.contains(t) || settingsBtn.contains(t)) return;
+    setSettingsOpen(false);
+  });
+
+  // 查找条
+  findInputEl.addEventListener('input', function () {
+    clearTimeout(find.timer);
+    find.timer = setTimeout(function () {
+      if (find.open) runFind({});
+    }, 80);
+  });
+  findInputEl.addEventListener('keydown', function (e) {
+    if (e.isComposing) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      stepFind(e.shiftKey ? -1 : 1);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      closeFind();
+    }
+  });
+  findCaseEl.addEventListener('change', function () {
+    if (find.open) runFind({});
+  });
+  findWholeEl.addEventListener('change', function () {
+    if (find.open) runFind({});
+  });
+  findPrevEl.addEventListener('click', function () { stepFind(-1); });
+  findNextEl.addEventListener('click', function () { stepFind(1); });
+  findCloseEl.addEventListener('click', closeFind);
 
   // 目录：移入展开、移出收起；点图标切换；Esc 收起
   tocRailEl.addEventListener('mouseenter', function () { setTocOpen(true); });
@@ -828,22 +1460,90 @@
     jumpToHeading(+btn.getAttribute('data-toc'));
     setTocOpen(false);
   });
-  document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !tocPanelEl.hidden) setTocOpen(false);
-  });
 
   // 窗口缩放 / 分栏变化后图标要重新贴回版心边缘
-  window.addEventListener('resize', layoutToc);
   if (typeof ResizeObserver === 'function') {
-    new ResizeObserver(layoutToc).observe(previewWrapEl);
+    new ResizeObserver(function () {
+      layoutToc();
+      updateTocActive();
+    }).observe(previewWrapEl);
   }
 
-  // 预览里的链接：外链交给系统浏览器，相对路径明确告知打不开
+  // 预览里的代码复制与链接
   previewEl.addEventListener('click', function (e) {
+    var copyBtn = e.target && e.target.closest ? e.target.closest('[data-copy-code]') : null;
+    if (copyBtn) {
+      e.preventDefault();
+      var block = copyBtn.closest ? copyBtn.closest('.code-block') : null;
+      var codeEl = block ? block.querySelector('pre code') : null;
+      var text = codeEl ? codeEl.textContent : '';
+      var done = function () {
+        var old = copyBtn.textContent;
+        copyBtn.textContent = '已复制';
+        copyBtn.classList.add('copied');
+        setTimeout(function () {
+          if (!copyBtn.isConnected) return;
+          copyBtn.textContent = old || '复制';
+          copyBtn.classList.remove('copied');
+        }, 1500);
+      };
+      var failed = function () {
+        toast('复制失败', true);
+      };
+      var hostOk = false;
+      if (host && typeof host.copyText === 'function') {
+        try {
+          hostOk = !!host.copyText(text);
+        } catch (err) {
+          hostOk = false;
+        }
+      }
+      if (hostOk) {
+        done();
+        return;
+      }
+      if (window.navigator && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text).then(done, failed);
+      } else {
+        failed();
+      }
+      return;
+    }
+
     var a = e.target && e.target.closest ? e.target.closest('a') : null;
     if (!a) return;
     var href = a.getAttribute('href') || '';
-    if (!href || href.charAt(0) === '#') return;
+    if (!href) return;
+    if (href.charAt(0) === '#') {
+      e.preventDefault();
+      if (href.length < 2) return;
+      var id = href.slice(1);
+      try {
+        id = decodeURIComponent(id);
+      } catch (err) { /* 保留原样 */ }
+      var target = null;
+      var withId = previewEl.querySelectorAll('[id]');
+      for (var i = 0; i < withId.length; i++) {
+        if (withId[i].id === id) {
+          target = withId[i];
+          break;
+        }
+      }
+      if (!target) {
+        var byId = document.getElementById(id);
+        if (byId && previewEl.contains(byId)) target = byId;
+      }
+      if (target) {
+        var offset =
+          target.getBoundingClientRect().top -
+          previewWrapEl.getBoundingClientRect().top +
+          previewWrapEl.scrollTop -
+          12;
+        previewWrapEl.scrollTop = offset > 0 ? offset : 0;
+        updateTocActive();
+      }
+      return;
+    }
     e.preventDefault();
     if (/^(https?:|mailto:)/i.test(href)) {
       if (host && host.openExternal) {
@@ -857,6 +1557,19 @@
   });
 
   document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      if (find.open) {
+        e.preventDefault();
+        closeFind();
+        return;
+      }
+      if (!settingsPanelEl.hidden) {
+        setSettingsOpen(false);
+        return;
+      }
+      if (!tocPanelEl.hidden) setTocOpen(false);
+      return;
+    }
     if (!(e.ctrlKey || e.metaKey)) return;
     var k = String(e.key || '').toLowerCase();
     if (k === 's') {
@@ -874,6 +1587,9 @@
       switchMode(
         state.mode === 'preview' ? 'split' : state.mode === 'split' ? 'source' : 'preview'
       );
+    } else if (k === 'f') {
+      e.preventDefault();
+      openFind();
     }
   });
 
@@ -915,6 +1631,7 @@
 
   // ---------- 初始化 ----------
 
+  applyPrefs();
   applyDoc('', '', false);
   switchMode('preview');
   schedulePoll();

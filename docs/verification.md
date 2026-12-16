@@ -2913,3 +2913,51 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/package-plugins.ps1 -Only 
 - Python 分支打包：`plugins/ocr/vendor`（onnxruntime + numpy + Pillow 约 123 MB）超过 64 MiB
   导入上限，发布 zip 不含 vendor；开发仓库可用 `plugins/ocr/vendor`，发布包使用 Python 离线识别
   需另行提供依赖（Node 分支已随包完整可用）。
+
+## Markdown 插件 P0 阅读与编辑升级（2026-12-16，Windows 无头 Edge + Node 实测）
+
+spec：`docs/specs/2026-12-16-markdown-p0-reading-upgrade.md`。纯插件前端改动，宿主与 SDK 零改动。
+
+### 实跑结果
+
+- `node --check plugins/markdown/{main,ui,render,highlight,code-highlight,editor-ops}.js` 全过。
+- `node plugins/markdown/tests/run-all.js` → **4/4 个测试文件通过**：
+  `render-test.js` 60 项（原有 27 项未改仍通过 + 新增 33 项：嵌套列表/引用、Alerts、Setext、脚注、
+  高亮/转义/自动链接、表格容错、`~~~` 与 info string、anchors 中文/重名/空标题、codeHighlight、
+  decorate、极端输入）、`highlight-test.js` 31 项（含嵌套列表与 `~~~` 往返）、
+  `code-highlight-test.js` 35 项（22 种语言去标签反转义与源码逐字符一致、恶意 HTML、未知/空/null
+  回退、只产出允许的 span/tok 类名、极端输入不抛错）、`editor-ops-test.js` 34 项
+  （无序/有序/任务续行与递增、空项退出、非列表/非行尾/非折叠选区不接管、Tab/Shift+Tab 选区与无选区）。
+- 无头 Edge 探针（临时 Node 静态服务器 + 桩 `window.efto` + `probe.html` 驱动 iframe，
+  `--headless=new --dump-dom --virtual-time-budget=30000`）：**52/52 passed**。
+  覆盖：
+  - 设置：选 `paper` 后 `html[data-theme]`、`17px` 字号、`1000px` 版心、`35.7px` 行距（2.1）、
+    `justify` 对齐均生效，`localStorage['efto.markdown.prefs.v1']` 写入并在新 iframe 恢复且 UI
+    选中态正确；`auto` 跟随 `host.isDarkMode()` 深/浅切换；380px 窄窗设置面板
+    `scrollWidth=clientWidth=318` 无横向溢出。
+  - 查找：`1/4` 计数与 4 个 `mark.find-hit`，next/Enter/Shift+Enter/prev 循环切换；
+    区分大小写 `1/1`；全词 `1/1` 对比默认 `1/6`；正则元字符 `(foo` 得 `0/0` 不抛错；
+    关闭清除全部标记；重渲染后按当前查询重跑 `1/5`；Esc 清除且正文完整。
+  - TOC scrollspy：条目 `data-toc-id` 依次为 `top,second,third`；滚到第二标题后 active 索引 1；
+    顶部 active=-1。
+  - 预览对账：未变化的 H1 与段落保持同一 DOM 节点引用，尾部变化块替换且内容更新。
+  - 大文档降级：224000 字符文档 `data-large='1'`、tok 节点 0、`.cline` 8002 行、首尾
+    `data-line` 正确、`<b>` 仍转义；输入后 220ms 预览未更新、420ms（400ms 防抖）后更新。
+  - 编辑：打开文件后停顿 1.5s 自动保存写入、dirty 清除、状态栏「已自动保存」；未 dirty 时
+    外部变化自动重载并提示「已自动重新加载」；dirty 时显示横幅；代码块复制走
+    `host.copyText` 且文本与 `pre code.textContent` 一致、按钮短暂显示「已复制」；工具栏粗体
+    包裹 `abc` 后原生 undo 恢复原文；Enter 在 `- item` 行尾续行为 `- item\n- `。
+- CLI：`./target/debug/efto-cli.exe plugins` 列出 `markdown v0.3.0`；
+  `./target/debug/efto-cli.exe plugin-run markdown md "# hi" --json` 返回
+  `{"ok":true,"running":true,"stopped":true,...,"lines":["[ui] cli 模式无窗口，已忽略","[ui→page:seed] {\"text\":\"# hi\"}"]}`。
+- `pwsh -ExecutionPolicy Bypass -File scripts/verify.ps1` 退出码 0，末尾 `ALL CHECKS PASSED`。
+
+### 未验证 / 边界（如实记录）
+
+- 未做真实 efto WebView2 窗口内的人工目视走查：排版观感、暖纸配色、字体渲染与 IME 组合态
+  自动保存的延后行为仅由探针/代码路径覆盖；探针中的 `window.efto` 为桩实现。
+- 真实 `host.copyText` 与真实剪贴板回退未在宿主中手测，探针验证了优先路径与文本内容；
+  `navigator.clipboard.writeText` 失败路径靠代码走读。
+- 无头 Edge 探针脚本为临时产物（位于系统临时目录，未入库，验证后已清理）；仓库内验证以
+  Node 单测 + CLI + `verify.ps1` 为准。
+- macOS 侧未在真机验证，见 `docs/macos-parity-todo.md`。
