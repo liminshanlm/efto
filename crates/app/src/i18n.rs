@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use efto_core::config::{Language, Settings};
+use efto_core::search::{HitPayload, SearchHit};
 use once_cell::sync::Lazy;
 
 const ZH_CN: &str = include_str!("../../../frontend/locales/zh-CN.json");
@@ -156,6 +157,23 @@ pub fn tr(lang: &str, key: &str) -> String {
     }
 }
 
+/// 内置动作命中按当前语言翻译标题与副标题。
+///
+/// 动作 id（[`efto_core::search::BuiltinAction::name`]）是稳定契约，标题只在搜索出口翻；
+/// 词典缺 key 时 `tr` 回退中文，`every_builtin_action_has_title_key` 测试守住 id 与 key 的对应。
+/// 副标题只在普通搜索结果里翻：默认面板的命中另有分组标题，卡片上也不展示副标题。
+pub fn localize_action_hits(hits: &mut [SearchHit], lang: &str) {
+    for hit in hits {
+        let HitPayload::Action { name } = &hit.payload else {
+            continue;
+        };
+        hit.title = tr(lang, &format!("action.{name}.title"));
+        if hit.group.is_none() && !hit.subtitle.is_empty() {
+            hit.subtitle = tr(lang, "action.subtitle");
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,5 +241,38 @@ mod tests {
     #[test]
     fn missing_key_falls_back_to_itself() {
         assert_eq!(tr("zh-CN", "no.such.key"), "no.such.key");
+    }
+
+    /// 内置动作 id 与词典 key 必须一一对应：漏一条会在英文界面回退成中文标题。
+    #[test]
+    fn every_builtin_action_has_title_key() {
+        let (zh, en) = &*DICTS;
+        for action in efto_core::search::BuiltinAction::ALL {
+            let key = format!("action.{}.title", action.name());
+            assert!(zh.contains_key(&key), "zh-CN 缺少 key: {key}");
+            assert!(en.contains_key(&key), "en-US 缺少 key: {key}");
+        }
+    }
+
+    #[test]
+    fn action_hits_follow_language() {
+        let mut hits = vec![
+            efto_core::search::SearchHit::new(
+                efto_core::ItemKind::Action,
+                "action:screenshot",
+                "截图",
+                1.0,
+                efto_core::search::HitPayload::Action {
+                    name: "screenshot".into(),
+                },
+            )
+            .subtitle("内置指令"),
+        ];
+        localize_action_hits(&mut hits, "en-US");
+        assert_eq!(hits[0].title, "Screenshot");
+        assert_eq!(hits[0].subtitle, "Built-in command");
+        localize_action_hits(&mut hits, "zh-CN");
+        assert_eq!(hits[0].title, "截图");
+        assert_eq!(hits[0].subtitle, "内置指令");
     }
 }

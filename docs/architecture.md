@@ -693,6 +693,10 @@ spawn(plugin)
   Windows 上再问 `GetUserDefaultUILanguage`，非中文回退 `en-US`；只在启动与切换设置时解析。
 - 页面用 `data-i18n` / `data-i18n-html` / `data-i18n-placeholder|title|aria-label`，
   脚本用 `window.eftoI18n.t/tf`；缺失 key 回退中文并记日志，不回显 key。
+- 内置动作的标题在 `crates/core` 里写死中文（`BuiltinAction::title`，动作名是稳定 id），
+  宿主在 `commands::search` 出口按 `action.<name>.title` 统一翻成当前语言：
+  默认面板的常用工具卡片、最近使用、普通搜索结果因此与界面语言一致。动作 id 与词典 key
+  的齐全性由 `i18n.rs` 的 `every_builtin_action_has_title_key` 测试守护，新增动作必须补两份词典。
 - 菜单文本无法原地修改，语言变更后重建托盘菜单；设置/剪贴板/帮助窗口的原生标题同步改，
   主窗口收到 `settings:language` 后整页重载。
 - `scripts/check-i18n.js` 接入 `verify.ps1`：key/占位符一致、HTML/JS 引用存在、

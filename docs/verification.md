@@ -2961,3 +2961,29 @@ spec：`docs/specs/2026-12-16-markdown-p0-reading-upgrade.md`。纯插件前端�
 - 无头 Edge 探针脚本为临时产物（位于系统临时目录，未入库，验证后已清理）；仓库内验证以
   Node 单测 + CLI + `verify.ps1` 为准。
 - macOS 侧未在真机验证，见 `docs/macos-parity-todo.md`。
+
+## 2026-12-16：切换语言后内置动作标题仍是中文
+
+### 根因
+
+`crates/core/src/search/service.rs` 的 `BuiltinAction::title()` 写死中文，前端词典只覆盖静态文案；
+`settings:language` 触发主窗口整页重载后，默认面板的常用工具卡片、最近使用与动作搜索结果仍显示中文标题。
+
+### 修复
+
+- `crates/app/src/i18n.rs` 新增 `localize_action_hits`：按 `payload.action.name`（稳定 id）查
+  `action.<name>.title` 与 `action.subtitle`，在 `commands::search` 出口统一翻译。
+- `frontend/locales/zh-CN.json` / `en-US.json` 补齐 16 个 `action.*.title` 与 `action.subtitle`。
+- 新增测试 `every_builtin_action_has_title_key`（`BuiltinAction::ALL` 与两份词典一一对应）、
+  `action_hits_follow_language`（en-US 出 `Screenshot` / `Built-in command`，zh-CN 还原中文）。
+
+### 实测
+
+```
+cargo test -p efto-app --lib i18n   → 7 passed（含上述 2 个新测试）
+node scripts/check-i18n.js          → OK (632 keys, 2 languages)
+```
+
+### 未验证
+
+- 真实 WebView2 窗口里切到 en-US 后逐项目视核对卡片宽度/截断未做；逻辑由单测与词典一致性守护。

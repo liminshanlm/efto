@@ -19,7 +19,11 @@ use crate::windows;
 /// 前端搜索。
 #[tauri::command]
 pub fn search(query: String, data: State<'_, Shared>) -> Vec<SearchHit> {
-    data.search(&query, None)
+    let mut hits = data.search(&query, None);
+    // 内置动作（截图/剪贴板/便签纸…）的标题在 core 里写死中文，按当前语言在出口翻。
+    let lang = crate::i18n::resolve(&data.settings.lock());
+    crate::i18n::localize_action_hits(&mut hits, lang);
+    hits
 }
 
 /// 文件检索（Everything）。单独一条异步命令：es 是子进程，必须离开 UI 线程；
