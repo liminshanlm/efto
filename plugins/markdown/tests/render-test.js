@@ -202,7 +202,53 @@ ok('decorate 输出语言头与复制按钮',
 html = md.renderMarkdown('```\nplain\n```', { codeHighlight: true, decorate: true });
 ok('无语言代码块也能装饰', html.includes('<span class="code-lang">text</span>'), html);
 
-// 21. 极端输入不抛错、不死循环
+// 21. YAML Front Matter
+const FM = '---\nname: expert-manager\nversion: 1.0.0\ntags: [agent, expert]\nalias:\n  - tpt\n  - ag\ndesc: "line one"\nnote: |\n  line a\n  line b\n---\n\n# 标题';
+const fmHtml = render(FM);
+ok('frontmatter 渲染为元信息卡片',
+  fmHtml.includes('<section class="frontmatter"><div class="fm-head">') &&
+    fmHtml.includes('<div class="fm-row"><dt>name</dt><dd><span class="fm-str">expert-manager</span></dd></div>') &&
+    fmHtml.includes('<dt>version</dt>') &&
+    !fmHtml.includes('<hr>') && !fmHtml.includes('<h2>') && fmHtml.includes('<h1>标题</h1>'),
+  fmHtml);
+ok('frontmatter 行内与块列表',
+  fmHtml.includes('<div class="fm-tags"><span class="fm-tag">agent</span><span class="fm-tag">expert</span></div>') &&
+    fmHtml.includes('<dt>alias</dt><dd><div class="fm-tags"><span class="fm-tag">tpt</span><span class="fm-tag">ag</span></div></dd>'),
+  fmHtml);
+ok('frontmatter 引号与块标量',
+  fmHtml.includes('<span class="fm-str">line one</span>') &&
+    fmHtml.includes('<div class="fm-block">line a\nline b</div>'),
+  fmHtml);
+html = render('---\ntitle: "<b>x</b> **y**"\n---\n\n正文');
+ok('frontmatter 不解析 Markdown 强调且转义 HTML',
+  html.includes('&lt;b&gt;x&lt;/b&gt; **y**') && !html.includes('<strong>') && !html.includes('<b>'),
+  html);
+html = render('---\ndesc: "hello\n  world"\nmeta:\n  author: efto\n  year: 2026\n---\n\n正文');
+ok('frontmatter 多行引号与嵌套映射',
+  html.includes('<span class="fm-str">hello world</span>') &&
+    html.includes('<div class="fm-sub"><span class="fm-sub-key">author</span>') &&
+    html.includes('<span class="fm-sub-key">year</span>'),
+  html);
+html = render('---\nname: ok\nnot a pair line\n---\n\n正文');
+ok('frontmatter 非法行降级为原文代码块',
+  html.includes('class="frontmatter fm-fallback"') &&
+    html.includes('<pre class="fm-raw"><code>name: ok') &&
+    !html.includes('<dt>'),
+  html);
+html = render('---\nname: x');
+ok('未闭合 --- 不当成 frontmatter', !html.includes('frontmatter'), html);
+const fmMapped = md.renderMarkdown('---\nname: x\n---\n\n段落', { lineMap: true });
+const fmPlain = md.renderMarkdown('---\nname: x\n---\n\n段落');
+ok('frontmatter lineMap 行号正确',
+  fmMapped.includes('<section class="frontmatter" data-line="1">') &&
+    fmMapped.includes('<p data-line="5">段落</p>') &&
+    fmPlain.replace(/ data-line="\d+"/g, '') === fmMapped.replace(/ data-line="\d+"/g, ''),
+  fmMapped);
+ok('空 frontmatter 不输出卡片',
+  render('---\n# 只是注释\n---\n\n正文') === '<p>正文</p>',
+  render('---\n# 只是注释\n---\n\n正文'));
+
+// 22. 极端输入不抛错、不死循环
 let threw = false;
 try {
   render('>'.repeat(200) + ' deep');

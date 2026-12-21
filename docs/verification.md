@@ -2987,3 +2987,39 @@ node scripts/check-i18n.js          → OK (632 keys, 2 languages)
 ### 未验证
 
 - 真实 WebView2 窗口里切到 en-US 后逐项目视核对卡片宽度/截断未做；逻辑由单测与词典一致性守护。
+## 2026-12-21：Markdown 文档模式 YAML Front Matter 渲染
+
+### 现象与根因
+
+带 YAML Front Matter 的 `.md` 在文档模式下，首行 `---` 被当成分割线 `<hr>`，紧随其后的 YAML
+键值行被 `---` 触发的 Setext 规则渲染成 `<h2>`，于是整段 frontmatter 变成一条超长粗体标题
+（或被普通段落逐行展示），既不美观也掩盖了元信息结构。
+
+### 修复
+
+- `plugins/markdown/render.js`：`render()` 开头的 `---` 行且后面存在闭合 `---`/`...` 时，先由
+  `detectFrontmatter` 截出正文、`parseYamlBody` 解析为键值条目；无法识别的行回退为原文
+  `<pre class="fm-raw">`；未闭合 `---`、空/仅注释 frontmatter 保持原有或隐藏行为。条目渲染为
+  `<section class="frontmatter">` 元信息卡片：`tags` 等行内/块列表显示为标签，引号/块标量/
+  一层嵌套映射各有排版，值只做转义不解析 Markdown；`lineMap` 模式下 section 带 `data-line="1"`，
+  后续块行号不变。
+- `plugins/markdown/style.css` 与 `ui.js` 的 `EXPORT_CSS`：新增 `.frontmatter` / `.fm-*` 样式，
+  全部走主题变量，深/浅/护眼主题与导出 HTML 一致。
+- `plugins/markdown/tests/render-test.js`：新增 9 项，覆盖卡片结构、列表标签、引号与块标量、
+  HTML 转义与不解析强调、多行引号与嵌套映射、非法行降级、未闭合回退、lineMap 行号、空块隐藏。
+
+### 实测
+
+```
+node --check plugins/markdown/render.js     → OK
+node --check plugins/markdown/ui.js         → OK
+node plugins/markdown/tests/run-all.js      → 4/4 个测试文件通过（render-test 69 项 / 共 169 项）
+无头 Edge 截图（900px 宽， dark + paper 主题）→ frontmatter 显示为键值卡片，后续标题/引用正常
+```
+
+### 未验证
+
+- 真实 WebView2 窗口里的文档/编辑模式目视走查与窄窗（< 400px）栅格换行未手测；插件回归测试与
+  无头 Edge 截图已覆盖渲染结构与主题配色。
+- 仅支持常见 YAML 子集（标量、引号、块标量、行内/块列表、一层嵌套映射）；锚点/别名、多文档、
+  流式对象等复杂语法走原文代码块降级。

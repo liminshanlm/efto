@@ -589,6 +589,111 @@ html[data-theme="paper"] .tok-link { color: #9a6b2f; }
 
 .markdown-body p { margin: 0.85em 0; }
 
+/* YAML Front Matter 元信息卡片 */
+.markdown-body .frontmatter {
+  margin: 0 0 1.5em;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--code-bg);
+  overflow: hidden;
+  font-size: 0.88em;
+  line-height: 1.65;
+  text-align: left;
+}
+
+.markdown-body .fm-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.markdown-body .fm-badge {
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.markdown-body .fm-list { margin: 0; padding: 4px 0; }
+
+.markdown-body .fm-row {
+  display: grid;
+  grid-template-columns: minmax(76px, 24%) minmax(0, 1fr);
+  gap: 0 16px;
+  padding: 5px 14px;
+}
+
+.markdown-body .fm-row + .fm-row { border-top: 1px solid var(--border); }
+
+.markdown-body .fm-row dt {
+  color: var(--text-2);
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.92em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body .fm-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.markdown-body .fm-str { white-space: pre-wrap; }
+.markdown-body .fm-empty { color: var(--text-3); }
+.markdown-body .fm-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.markdown-body .fm-tag {
+  padding: 1px 8px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  line-height: 1.55;
+}
+
+.markdown-body .fm-nested { display: grid; gap: 3px; }
+
+.markdown-body .fm-sub {
+  display: grid;
+  grid-template-columns: minmax(60px, max-content) minmax(0, 1fr);
+  gap: 0 10px;
+}
+
+.markdown-body .fm-sub-key {
+  color: var(--text-3);
+  font-family: "Cascadia Code", "Consolas", monospace;
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body .fm-sub-val { min-width: 0; overflow-wrap: anywhere; }
+
+.markdown-body .fm-block {
+  white-space: pre-wrap;
+  color: var(--text-2);
+  font: 0.92em/1.7 "Cascadia Code", "Consolas", monospace;
+}
+
+.markdown-body .fm-fallback pre,
+.markdown-body pre.fm-raw {
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
 .markdown-body a { color: var(--accent); text-decoration: none; }
 .markdown-body a:hover { text-decoration: underline; }
 .markdown-body strong { font-weight: 650; }

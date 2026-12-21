@@ -509,6 +509,356 @@
     return out;
   }
 
+  // ---------- YAML Front Matter ----------
+  // 文档以 --- 开头且后面有闭合的 --- / ... 行时按 Front Matter 解析，渲染成元信息卡片；
+  // 只支持常见写法（标量、引号、块标量、行内/块列表、一层嵌套映射）；遇到无法识别的行
+  // 降级为原文代码块，不丢内容。
+
+  function detectFrontmatter(lines) {
+    if (!lines.length) return null;
+    var first = lines[0].replace(/^\uFEFF/, '');
+    if (!/^---[ \t]*$/.test(first)) return null;
+    for (var j = 1; j < lines.length; j++) {
+      if (/^(---|\.\.\.)[ \t]*$/.test(lines[j])) {
+        return { start: 0, end: j, body: lines.slice(1, j) };
+      }
+    }
+    return null;
+  }
+
+  function yamlIndent(line) {
+    var m = /^[ \t]*/.exec(line);
+    return m ? m[0].length : 0;
+  }
+
+  function yamlDedent(lines) {
+    var min = Infinity;
+    for (var k = 0; k < lines.length; k++) {
+      if (lines[k].trim()) min = Math.min(min, yamlIndent(lines[k]));
+    }
+    if (min === Infinity) min = 0;
+    var out = [];
+    for (var j = 0; j < lines.length; j++) out.push(lines[j].slice(min));
+    return out;
+  }
+
+  function yamlLeadingQuote(s) {
+    var c = String(s).trim().charAt(0);
+    return c === '"' || c === "'" ? c : '';
+  }
+
+  // 返回引号闭合位置下标，未闭合返回 -1；双引号跳过转义，单引号跳过 '' 转义
+  function yamlQuoteEnd(s, q) {
+    for (var k = 1; k < s.length; k++) {
+      var ch = s.charAt(k);
+      if (q === '"' && ch === '\\') {
+        k++;
+        continue;
+      }
+      if (ch === q) {
+        if (q === "'" && s.charAt(k + 1) === "'") {
+          k++;
+          continue;
+        }
+        return k;
+      }
+    }
+    return -1;
+  }
+
+  function yamlUnquote(v) {
+    var s = String(v).trim();
+    if (s.length >= 2 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') {
+      return s.slice(1, -1).replace(/\\(u[0-9a-fA-F]{4}|["\\\/bfnrt])/g, function (_, c) {
+        if (c.charAt(0) === 'u') return String.fromCharCode(parseInt(c.slice(1), 16));
+        return { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' }[c];
+      });
+    }
+    if (s.length >= 2 && s.charAt(0) === "'" && s.charAt(s.length - 1) === "'") {
+      return s.slice(1, -1).replace(/''/g, "'");
+    }
+    return s;
+  }
+
+  function yamlStripComment(s) {
+    if (yamlLeadingQuote(s)) return String(s).trim();
+    return String(s).replace(/[ \t]+#.*$/, '').trim();
+  }
+
+  function yamlFlowList(text) {
+    var inner = String(text).trim();
+    if (inner.charAt(0) === '[') inner = inner.slice(1);
+    if (inner.charAt(inner.length - 1) === ']') inner = inner.slice(0, -1);
+    var items = [];
+    var cur = '';
+    var quote = '';
+    var depth = 0;
+    for (var k = 0; k < inner.length; k++) {
+      var ch = inner.charAt(k);
+      if (quote) {
+        cur += ch;
+        if (quote === '"' && ch === '\\' && k + 1 < inner.length) {
+          cur += inner.charAt(++k);
+          continue;
+        }
+        if (ch === quote) {
+          if (quote === "'" && inner.charAt(k + 1) === "'") {
+            cur += inner.charAt(++k);
+            continue;
+          }
+          quote = '';
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        cur += ch;
+        continue;
+      }
+      if (ch === '[' || ch === '{') {
+        depth++;
+        cur += ch;
+        continue;
+      }
+      if (ch === ']' || ch === '}') {
+        depth = Math.max(0, depth - 1);
+        cur += ch;
+        continue;
+      }
+      if (ch === ',' && depth === 0) {
+        if (cur.trim()) items.push(yamlUnquote(cur));
+        cur = '';
+        continue;
+      }
+      cur += ch;
+    }
+    if (cur.trim()) items.push(yamlUnquote(cur));
+    return items;
+  }
+
+  function yamlBlockScalar(style, indLines) {
+    var lines = yamlDedent(indLines);
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    if (style === '>') {
+      var out = [];
+      var prevBlank = true;
+      for (var k = 0; k < lines.length; k++) {
+        var t = lines[k].trim();
+        if (!t) {
+          out.push('\n');
+          prevBlank = true;
+          continue;
+        }
+        if (!prevBlank) out.push(' ');
+        out.push(t);
+        prevBlank = false;
+      }
+      return out.join('').replace(/\n+/g, '\n').trim();
+    }
+    return lines.join('\n');
+  }
+
+  function parseYamlList(indLines) {
+    var lines = yamlDedent(indLines);
+    var items = [];
+    var cur = null;
+    for (var k = 0; k < lines.length; k++) {
+      var ln = lines[k];
+      if (!ln.trim() || /^\s*#/.test(ln)) continue;
+      var m = /^[ \t]*-(?:[ \t]+(.*)|[ \t]*)$/.exec(ln);
+      if (m) {
+        if (cur !== null) items.push(yamlUnquote(yamlStripComment(cur)));
+        cur = m[1] == null ? '' : m[1];
+      } else if (cur !== null) {
+        cur += (cur ? ' ' : '') + ln.trim();
+      } else {
+        return null;
+      }
+    }
+    if (cur !== null) items.push(yamlUnquote(yamlStripComment(cur)));
+    return items;
+  }
+
+  function parseYamlBody(bodyLines) {
+    var entries = [];
+    var i = 0;
+    var n = bodyLines.length;
+    while (i < n) {
+      var raw = bodyLines[i];
+      if (!raw.trim() || /^\s*#/.test(raw)) {
+        i++;
+        continue;
+      }
+      if (/^[ \t]/.test(raw) || /^-[ \t]/.test(raw)) return null;
+      var m = /^([^\s:#][^:]*?)\s*:(?:[ \t]+(.*))?$/.exec(raw);
+      if (!m) return null;
+      var key = yamlUnquote(m[1]);
+      if (!key) return null;
+      var rest = m[2] == null ? '' : m[2];
+      var trimmedRest = rest.trim();
+      i++;
+
+      // 收集当前键名下的缩进续行（含中间空行，末尾空行丢弃）
+      var ind = [];
+      while (i < n) {
+        var ln = bodyLines[i];
+        if (!ln.trim()) {
+          ind.push(ln);
+          i++;
+          continue;
+        }
+        if (/^[ \t]/.test(ln)) {
+          ind.push(ln);
+          i++;
+          continue;
+        }
+        break;
+      }
+      while (ind.length && !ind[ind.length - 1].trim()) ind.pop();
+
+      var entry = { key: key, kind: 'string', value: '', items: null, children: null };
+
+      if (!trimmedRest || /^#/.test(trimmedRest)) {
+        if (!ind.length) {
+          entry.kind = 'empty';
+        } else {
+          var firstInd = '';
+          for (var a = 0; a < ind.length; a++) {
+            if (ind[a].trim()) {
+              firstInd = ind[a].trim();
+              break;
+            }
+          }
+          if (/^-(\s|$)/.test(firstInd)) {
+            var items = parseYamlList(ind);
+            if (!items) return null;
+            entry.kind = 'list';
+            entry.items = items;
+          } else {
+            var sub = parseYamlBody(yamlDedent(ind));
+            if (sub && sub.length) {
+              entry.kind = 'nested';
+              entry.children = sub;
+            } else {
+              entry.kind = 'block';
+              entry.value = yamlDedent(ind).join('\n').replace(/\s+$/, '');
+            }
+          }
+        }
+      } else if (/^[|>][+-]?[0-9]?[+-]?$/.test(trimmedRest)) {
+        entry.kind = 'block';
+        entry.value = yamlBlockScalar(trimmedRest.charAt(0), ind);
+      } else if (trimmedRest.charAt(0) === '[') {
+        var flow = trimmedRest;
+        if (flow.charAt(flow.length - 1) !== ']') {
+          for (var b = 0; b < ind.length && flow.charAt(flow.length - 1) !== ']'; b++) {
+            var part = ind[b].trim();
+            if (part) flow += ' ' + part;
+          }
+        }
+        if (flow.charAt(flow.length - 1) === ']') {
+          entry.kind = 'list';
+          entry.items = yamlFlowList(flow);
+        } else {
+          entry.value = yamlStripComment(trimmedRest);
+        }
+      } else {
+        var q = yamlLeadingQuote(trimmedRest);
+        if (q && yamlQuoteEnd(trimmedRest, q) < 0) {
+          var full = trimmedRest;
+          for (var c = 0; c < ind.length; c++) {
+            var join = ind[c].trim();
+            full += join ? ' ' + join : '\n';
+            if (yamlQuoteEnd(full, q) >= 0) break;
+          }
+          var endIdx = yamlQuoteEnd(full, q);
+          entry.value = yamlUnquote(endIdx >= 0 ? full.slice(0, endIdx + 1) : full);
+        } else if (q) {
+          var qi = yamlQuoteEnd(trimmedRest, q);
+          entry.value = yamlUnquote(qi >= 0 ? trimmedRest.slice(0, qi + 1) : trimmedRest);
+        } else {
+          var val = yamlStripComment(trimmedRest);
+          for (var d = 0; d < ind.length; d++) {
+            var cont = yamlStripComment(ind[d]);
+            if (cont) val += ' ' + cont;
+            else val += '\n';
+          }
+          entry.value = val.trim();
+        }
+      }
+      entries.push(entry);
+    }
+    return entries.length ? entries : null;
+  }
+
+  function fmValueHtml(entry) {
+    if (entry.kind === 'list') {
+      var tags = [];
+      for (var k = 0; k < entry.items.length; k++) {
+        tags.push('<span class="fm-tag">' + esc(entry.items[k]) + '</span>');
+      }
+      return tags.length
+        ? '<div class="fm-tags">' + tags.join('') + '</div>'
+        : '<span class="fm-empty">—</span>';
+    }
+    if (entry.kind === 'nested') {
+      var sub = [];
+      for (var s = 0; s < entry.children.length; s++) {
+        var child = entry.children[s];
+        sub.push(
+          '<div class="fm-sub"><span class="fm-sub-key">' +
+            esc(child.key) +
+            '</span><div class="fm-sub-val">' +
+            fmValueHtml(child) +
+            '</div></div>'
+        );
+      }
+      return '<div class="fm-nested">' + sub.join('') + '</div>';
+    }
+    if (entry.kind === 'block') {
+      return '<div class="fm-block">' + esc(entry.value) + '</div>';
+    }
+    if (entry.kind === 'empty' || entry.value === '') {
+      return '<span class="fm-empty">—</span>';
+    }
+    return '<span class="fm-str">' + esc(entry.value).replace(/\n/g, '<br>') + '</span>';
+  }
+
+  function renderFrontmatter(block, map) {
+    var body = block.body;
+    var hasContent = false;
+    for (var k = 0; k < body.length; k++) {
+      if (body[k].trim() && !/^\s*#/.test(body[k])) {
+        hasContent = true;
+        break;
+      }
+    }
+    if (!hasContent) return '';
+    var entries = parseYamlBody(body);
+    var head =
+      '<div class="fm-head"><span class="fm-badge">YAML</span>' +
+      '<span class="fm-label">Front Matter</span></div>';
+    var inner;
+    if (entries && entries.length) {
+      var rows = [];
+      for (var r = 0; r < entries.length; r++) {
+        var e = entries[r];
+        rows.push(
+          '<div class="fm-row"><dt>' + esc(e.key) + '</dt><dd>' + fmValueHtml(e) + '</dd></div>'
+        );
+      }
+      inner = head + '<dl class="fm-list">' + rows.join('') + '</dl>';
+    } else {
+      inner = head + '<pre class="fm-raw"><code>' + esc(body.join('\n')) + '</code></pre>';
+    }
+    var cls = entries && entries.length ? 'frontmatter' : 'frontmatter fm-fallback';
+    return (
+      '<section class="' + cls + '"' + (map ? ' data-line="' + (block.start + 1) + '"' : '') + '>' +
+      inner +
+      '</section>'
+    );
+  }
+
   function render(src, opts) {
     opts = opts || {};
     var map = !!opts.lineMap;
@@ -520,6 +870,12 @@
     var lines = String(src == null ? '' : src)
       .replace(/\r\n?/g, '\n')
       .split('\n');
+    var fmBlock = detectFrontmatter(lines);
+    var fmHtml = '';
+    if (fmBlock) {
+      fmHtml = renderFrontmatter(fmBlock, map);
+      for (var f = fmBlock.start; f <= fmBlock.end; f++) lines[f] = '';
+    }
     var ctx = {
       fnDefs: {},
       fnFirstLine: {},
@@ -565,6 +921,7 @@
     }
 
     var out = renderLines(lines, opt, ctx, map);
+    if (fmHtml) out.unshift(fmHtml);
     if (ctx.fnUsed.length) {
       var sec = '<section class="footnotes"><ol>';
       var ids = ctx.fnUsed.slice();
