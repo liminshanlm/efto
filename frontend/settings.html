@@ -62,6 +62,37 @@
                   <option value="en-US">English</option>
                 </select>
               </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.appearance.accent.label">强调色</div>
+                  <div class="desc" data-i18n="settings.appearance.accent.desc">十六进制 #rrggbb；留空使用内置强调色</div>
+                </div>
+                <span class="row-actions">
+                  <input id="appearanceAccent" class="text-input tiny" spellcheck="false" placeholder="#78a2ff" maxlength="7" />
+                  <button type="button" id="appearanceAccentReset" class="btn" data-i18n="settings.appearance.accent.reset">默认</button>
+                </span>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.appearance.opacity.label">面板不透明度</div>
+                  <div class="desc" data-i18n="settings.appearance.opacity.desc">仅搜索框主面板生效，60–100，默认 90</div>
+                </div>
+                <span class="row-actions">
+                  <input id="appearanceOpacity" type="range" min="60" max="100" step="1" value="90" />
+                  <span id="appearanceOpacityValue" class="hint">90%</span>
+                </span>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.appearance.scale.label">界面缩放</div>
+                  <div class="desc" data-i18n="settings.appearance.scale.desc">作用于内置窗口界面（截图等叠加层除外）</div>
+                </div>
+                <div class="seg" id="appearanceScaleSeg" role="radiogroup" aria-label="界面缩放" data-i18n-aria-label="settings.appearance.scale.aria">
+                  <button type="button" class="seg-item" data-scale="100" role="radio" aria-checked="false">100%</button>
+                  <button type="button" class="seg-item" data-scale="110" role="radio" aria-checked="false">110%</button>
+                  <button type="button" class="seg-item" data-scale="120" role="radio" aria-checked="false">120%</button>
+                </div>
+              </div>
             </div>
           </div>
 

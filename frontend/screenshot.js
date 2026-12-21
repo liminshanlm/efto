@@ -1566,6 +1566,7 @@
   });
 
   document.getElementById('btn-copy').addEventListener('click', function () { submit('copy'); });
+  document.getElementById('btn-ocr').addEventListener('click', function () { submit('ocr'); });
   document.getElementById('btn-long').addEventListener('click', startLong);
   document.getElementById('btn-save').addEventListener('click', function () { submit('save'); });
   document.getElementById('btn-pin').addEventListener('click', function () { submit('pin'); });

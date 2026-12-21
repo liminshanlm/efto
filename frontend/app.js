@@ -256,6 +256,7 @@
     if (hit.source === 'snippet') return T('main.source.snippet', '片段 · Enter 粘贴');
     if (hit.source === 'websearch') return T('main.source.websearch', '网页搜索 · Enter 打开');
     if (hit.source === 'system') return T('main.source.system', '系统命令 · Enter 执行');
+    if (hit.source === 'window') return T('main.source.window', '已开窗口 · Enter 切换');
     if (hit.kind === 'output') return T('main.source.output', '插件输出 · 单击复制');
     if (hit.source === 'url') return T('main.source.url', 'URL');
     if (hit.source === 'path') return T('main.source.path', '路径');

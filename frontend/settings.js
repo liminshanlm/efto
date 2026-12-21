@@ -218,6 +218,40 @@
     });
   }
 
+  function paintAppearanceScale(scale) {
+    document.querySelectorAll('#appearanceScaleSeg .seg-item').forEach(function (btn) {
+      var on = Number(btn.dataset.scale) === Number(scale);
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
+  }
+
+  function appearanceValue() {
+    var scaleBtn = document.querySelector('#appearanceScaleSeg .seg-item.active');
+    return {
+      accent_color: $('appearanceAccent').value.trim(),
+      panel_opacity: Number($('appearanceOpacity').value) || 90,
+      ui_scale: Number(scaleBtn ? scaleBtn.dataset.scale : 100) || 100
+    };
+  }
+
+  function paintAppearance(a) {
+    a = a || {};
+    $('appearanceAccent').value = a.accent_color || '';
+    $('appearanceOpacity').value = a.panel_opacity || 90;
+    $('appearanceOpacityValue').textContent = ($('appearanceOpacity').value || 90) + '%';
+    paintAppearanceScale(a.ui_scale || 100);
+  }
+
+  // 外观即时生效：先重画当前窗口，再落盘（后端会把同一个对象广播给其它窗口）
+  function applyAppearance() {
+    var a = appearanceValue();
+    if (window.eftoTheme && window.eftoTheme.setAppearance) window.eftoTheme.setAppearance(a);
+    invoke('set_settings', { patch: { appearance: a } }).catch(function (e) {
+      toast(T('settings.toast.saveThemeFailed', '保存主题失败：') + e, true);
+    });
+  }
+
   function paintCommandMode(mode) {
     document.querySelectorAll('#commandModeSeg .seg-item').forEach(function (btn) {
       var on = btn.dataset.mode === mode;
@@ -275,6 +309,7 @@
 
   function renderSettings(s) {
     paintTheme(s.theme || 'system');
+    paintAppearance(s.appearance);
     $('languageSelect').value = s.language || 'auto';
     $('hotkey').value = s.hotkey || '';
     $('maxResults').value = s.max_results;
@@ -670,7 +705,8 @@
           shot_name_template: $('shotNameTemplate').value.trim(),
           shot_long_name_template: $('shotLongNameTemplate').value.trim(),
           shot_also_save_on_copy: $('shotAlsoSave').checked,
-          shot_detect_mode: shotDetectValue()
+          shot_detect_mode: shotDetectValue(),
+          appearance: appearanceValue()
         };
         return invoke('set_settings', { patch: patch });
       })
@@ -1548,6 +1584,23 @@
     var btn = e.target.closest('.seg-item');
     if (!btn) return;
     chooseTheme(btn.dataset.theme);
+  });
+
+  // 外观三项即时生效，不依赖底部“保存”
+  $('appearanceAccent').addEventListener('change', applyAppearance);
+  $('appearanceAccentReset').addEventListener('click', function () {
+    $('appearanceAccent').value = '';
+    applyAppearance();
+  });
+  $('appearanceOpacity').addEventListener('input', function () {
+    $('appearanceOpacityValue').textContent = $('appearanceOpacity').value + '%';
+  });
+  $('appearanceOpacity').addEventListener('change', applyAppearance);
+  $('appearanceScaleSeg').addEventListener('click', function (e) {
+    var btn = e.target.closest('.seg-item');
+    if (!btn) return;
+    paintAppearanceScale(Number(btn.dataset.scale));
+    applyAppearance();
   });
 
   $('commandModeSeg').addEventListener('click', function (e) {

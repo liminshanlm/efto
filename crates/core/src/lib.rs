@@ -59,4 +59,6 @@ pub enum ItemKind {
     Bookmark,
     /// 用户配置的片段（Snippets），关键词精确命中
     Snippet,
+    /// 当前已打开的可切换窗口（搜索框里直接输入窗口标题命中）
+    Window,
 }

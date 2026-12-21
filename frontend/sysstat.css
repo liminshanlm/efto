@@ -10,7 +10,8 @@
   --fg: #eef1f7;
   --fg-dim: #8d95a8;
   --accent: #78a2ff;
-  --accent-soft: rgba(120, 162, 255, 0.16);
+  --accent-rgb: 120, 162, 255;
+  --accent-soft: rgba(var(--accent-rgb), 0.16);
   --ok: #58c98b;
   --warn: #e2b455;
   --crit: #e2705f;
@@ -27,7 +28,8 @@ html[data-theme="light"] {
   --fg: #1a1e28;
   --fg-dim: #6b7385;
   --accent: #3b6fe0;
-  --accent-soft: rgba(59, 111, 224, 0.12);
+  --accent-rgb: 59, 111, 224;
+  --accent-soft: rgba(var(--accent-rgb), 0.12);
   --ok: #1f9d63;
   --warn: #b07d12;
   --crit: #c0412f;

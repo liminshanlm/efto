@@ -41,6 +41,7 @@ mod universal;
 mod windows;
 mod winclip;
 mod winproc;
+mod winsource;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -331,6 +332,7 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::autostart_status,
             commands::set_autostart,
             commands::theme_mode,
+            commands::appearance_settings,
             commands::ui_language,
             commands::runtime_status,
             commands::runtime_check,

@@ -289,6 +289,19 @@ pub fn run_op(main_hwnd: Option<isize>, op: Op, dry_run: bool) -> Result<Report,
     }
 }
 
+/// 当前可见、可切换的顶层窗口：与「平铺窗口」共用同一套过滤（排除最小化、工具窗口、
+/// owned 窗口、桌面/任务栏、其他虚拟桌面的 cloaked 窗口与 efto 自身）。
+pub fn visible_candidates() -> Vec<Candidate> {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        enumerate(None, None).0
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(windows)]
 fn monitor_of(main_hwnd: Option<isize>) -> *mut core::ffi::c_void {
     use windows_sys::Win32::Foundation::POINT;

@@ -2987,6 +2987,7 @@ node scripts/check-i18n.js          → OK (632 keys, 2 languages)
 ### 未验证
 
 - 真实 WebView2 窗口里切到 en-US 后逐项目视核对卡片宽度/截断未做；逻辑由单测与词典一致性守护。
+
 ## 2026-12-21：Markdown 文档模式 YAML Front Matter 渲染
 
 ### 现象与根因

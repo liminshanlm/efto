@@ -20,6 +20,21 @@ use crate::windows;
 #[tauri::command]
 pub fn search(query: String, data: State<'_, Shared>) -> Vec<SearchHit> {
     let mut hits = data.search(&query, None);
+    // 已开窗口作为低分补充源：命令/网页搜索/系统命令/设置页前缀命中时让路；
+    // 与文件源一样只追加在后面，不重新排序。
+    let settings = data.settings.lock().clone();
+    #[allow(unused_mut)]
+    let mut blocked = efto_core::search::command::parse(&query, &settings).is_some()
+        || efto_core::websearch::parse(&query, &settings.web_searches).is_some()
+        || efto_core::system::parse(&query).is_some();
+    #[cfg(windows)]
+    {
+        blocked = blocked || efto_core::search::win_settings::is_query(&query);
+    }
+    if !blocked {
+        // 与文件源一致：追加在应用结果之后，不改动已有结果
+        hits.extend(crate::winsource::hits(&query));
+    }
     // 内置动作（截图/剪贴板/便签纸…）的标题在 core 里写死中文，按当前语言在出口翻。
     let lang = crate::i18n::resolve(&data.settings.lock());
     crate::i18n::localize_action_hits(&mut hits, lang);
@@ -146,6 +161,15 @@ pub fn invoke_hit(
             windows::hide_main(&app);
             let msg = crate::system::run(action)?;
             Ok(InvokeOutcome::now(msg))
+        }
+        HitPayload::FocusWindow { pid, hwnd } => {
+            // 按句柄重新取一次：结果行是枚举时的快照，窗口可能已经关了。
+            let w = crate::winproc::info(*hwnd)
+                .filter(|w| w.pid == *pid)
+                .ok_or_else(|| "该窗口已关闭或已不可见".to_string())?;
+            crate::winproc::activate(&w)?;
+            windows::hide_main(&app);
+            Ok(InvokeOutcome::now(format!("已切换到 {}", w.title)))
         }
         HitPayload::RunCommand { command } => {
             let settings = data.settings.lock().clone();
@@ -1140,6 +1164,27 @@ pub fn screenshot_finish(
                 }
             } else {
                 Ok("已复制到剪贴板".into())
+            }
+        }
+        "ocr" => {
+            // OCR 插件未安装/停用/无入口时直接报错，覆盖层保留，用户可改点复制或取消。
+            let has_plugin = {
+                let registry = data.registry.read();
+                registry.get("ocr").map(|p| p.has_backend() || p.has_ui()).unwrap_or(false)
+            };
+            if !has_plugin {
+                return Err("OCR 插件未安装或不可用".into());
+            }
+            let dir = std::env::temp_dir().join("efto");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+            let path = dir.join(format!("shot-ocr-{}.png", now.timestamp_millis()));
+            std::fs::write(&path, crate::screenshot::png_bytes(&img)?)
+                .map_err(|e| format!("写入临时图片失败: {e}"))?;
+            windows::close_screenshot_overlays(&app);
+            let path = path.to_string_lossy().to_string();
+            match open_plugin(&app, &data, "ocr", "ocr", &path) {
+                Ok(out) => Ok(out.message),
+                Err(e) => Err(e),
             }
         }
         "save" => {
@@ -3095,6 +3140,12 @@ pub fn theme_mode(data: State<'_, Shared>) -> efto_core::config::ThemeMode {
     data.settings.lock().theme
 }
 
+/// 当前外观参数。页面启动时用它对齐磁盘设置（本地缓存只负责避免首帧闪动）。
+#[tauri::command]
+pub fn appearance_settings(data: State<'_, Shared>) -> efto_core::config::Appearance {
+    data.settings.lock().appearance.clone()
+}
+
 /// 解析后的界面语言；前端 i18n 用它决定加载哪个词典。
 #[tauri::command]
 pub fn ui_language(data: State<'_, Shared>) -> Value {
@@ -3123,6 +3174,9 @@ pub struct SettingsPatch {
     /// 界面主题：system / dark / light。
     #[serde(default)]
     pub theme: Option<efto_core::config::ThemeMode>,
+    /// 外观自定义（整体替换；非法值由后端收敛）。
+    #[serde(default)]
+    pub appearance: Option<efto_core::config::Appearance>,
     #[serde(default)]
     pub hide_on_blur: Option<bool>,
     #[serde(default)]
@@ -3215,10 +3269,11 @@ pub struct SettingsPatch {
 
 #[tauri::command]
 pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared>) -> Result<String, String> {
-    let (hotkey_changed, theme_changed, language_changed) = {
+    let (hotkey_changed, theme_changed, language_changed, appearance_changed) = {
         let mut s = data.settings.lock();
         let before = s.hotkey.clone();
         let before_theme = s.theme;
+        let before_appearance = s.appearance.clone();
         let before_language = s.language;
         let before_ua = (
             s.universal_actions_enabled,
@@ -3246,6 +3301,9 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
         }
         if let Some(v) = patch.theme {
             s.theme = v;
+        }
+        if let Some(v) = patch.appearance {
+            s.appearance = v;
         }
         if let Some(v) = patch.hide_on_blur {
             s.hide_on_blur = v;
@@ -3358,6 +3416,7 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
         s.normalize_web_searches();
         s.normalize_tool_hotkeys();
         s.normalize_shot_settings();
+        s.normalize_appearance();
         s.save().map_err(|e| e.to_string())?;
         let ua_changed = before_ua
             != (
@@ -3371,6 +3430,7 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
                 || s.tool_hotkeys != before_tool_hk,
             s.theme != before_theme,
             s.language != before_language,
+            s.appearance != before_appearance,
         )
     };
     if hotkey_changed {
@@ -3381,6 +3441,10 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
         // 原生标题栏跟着变；各页面收到广播后用同一模式重画内容区
         crate::windows::apply_theme(&app, theme);
         let _ = app.emit("settings:theme", theme);
+    }
+    if appearance_changed {
+        let appearance = data.settings.lock().appearance.clone();
+        let _ = app.emit("settings:appearance", appearance);
     }
     if language_changed {
         // 托盘菜单文本无法原地修改，只能重建；窗口标题同步，页面收到广播后重载。

@@ -425,9 +425,10 @@ fn parse_kinds(raw: &str) -> Result<Vec<ItemKind>, String> {
             "file" => ItemKind::File,
             "external" => ItemKind::External,
             "bookmark" => ItemKind::Bookmark,
+            "window" => ItemKind::Window,
             other => {
                 return Err(format!(
-                    "未知 --kind: {other}（可用 app/plugin/output/action/calc/time/command/file/external/bookmark）"
+                    "未知 --kind: {other}（可用 app/plugin/output/action/calc/time/command/file/external/bookmark/window）"
                 ))
             }
         };
@@ -635,6 +636,19 @@ fn cmd_search(settings: &Settings, f: &CliFlags) -> i32 {
         );
         #[cfg(not(any(windows, target_os = "macos")))]
         let _ = room;
+    }
+    // 已开窗口：低分补充源，与 GUI 搜索同一套让路规则与开关。
+    let wants_windows = !is_command
+        && !f.exact
+        && !win_settings_query
+        && efto_core::websearch::parse(&query, &settings.web_searches).is_none()
+        && efto_core::system::parse(&query).is_none()
+        && f.kinds
+            .as_ref()
+            .map_or(true, |k| k.contains(&ItemKind::Window));
+    if wants_windows {
+        let room = limit.saturating_sub(hits.len());
+        hits.extend(crate::winsource::hits(&query).into_iter().take(room));
     }
     if f.as_json {
         println!(

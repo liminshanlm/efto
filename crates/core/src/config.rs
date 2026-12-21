@@ -58,6 +58,58 @@ impl Default for ThemeMode {
     }
 }
 
+/// 外观自定义：强调色、搜索框面板不透明度、界面缩放。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    /// 强调色 `#rrggbb`；空字符串表示使用内置强调色。
+    pub accent_color: String,
+    /// 搜索框主面板不透明度（百分比，60–100）。
+    pub panel_opacity: u8,
+    /// 界面缩放百分比，只接受 100 / 110 / 120。
+    pub ui_scale: u16,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            accent_color: String::new(),
+            panel_opacity: DEFAULT_PANEL_OPACITY,
+            ui_scale: DEFAULT_UI_SCALE,
+        }
+    }
+}
+
+/// 搜索框主面板不透明度范围。
+pub const MIN_PANEL_OPACITY: u8 = 60;
+pub const MAX_PANEL_OPACITY: u8 = 100;
+pub const DEFAULT_PANEL_OPACITY: u8 = 90;
+/// 界面缩放默认值与可选档位。
+pub const DEFAULT_UI_SCALE: u16 = 100;
+pub const UI_SCALE_STEPS: [u16; 3] = [100, 110, 120];
+
+/// 判断 `#rrggbb`（大小写均可）。
+fn is_hex_color(s: &str) -> bool {
+    s.len() == 7
+        && s.as_bytes()[0] == b'#'
+        && s.as_bytes()[1..].iter().all(|b| b.is_ascii_hexdigit())
+}
+
+impl Appearance {
+    /// 收敛外观参数：非法强调色清空（回落内置色），不透明度夹到 60–100，
+    /// 缩放只接受 100/110/120，其余回落默认档。
+    pub fn normalize(&mut self) {
+        let raw = self.accent_color.trim().to_ascii_lowercase();
+        self.accent_color = if is_hex_color(&raw) { raw } else { String::new() };
+        self.panel_opacity = self
+            .panel_opacity
+            .clamp(MIN_PANEL_OPACITY, MAX_PANEL_OPACITY);
+        if !UI_SCALE_STEPS.contains(&self.ui_scale) {
+            self.ui_scale = DEFAULT_UI_SCALE;
+        }
+    }
+}
+
 /// 截图输出格式。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -318,6 +370,8 @@ pub struct Settings {
     pub everything_es_path: Option<String>,
     /// 界面主题，默认跟随系统明暗。
     pub theme: ThemeMode,
+    /// 外观自定义（强调色 / 搜索框面板不透明度 / 界面缩放）。
+    pub appearance: Appearance,
     /// 窗口失焦自动隐藏。
     pub hide_on_blur: bool,
     /// 置顶显示。
@@ -502,6 +556,7 @@ impl Default for Settings {
             enable_dir_scan: true,
             enable_bookmarks: false,
             theme: ThemeMode::System,
+            appearance: Appearance::default(),
             hide_on_blur: true,
             always_on_top: true,
             tools: DEFAULT_TOOLS.iter().map(|s| (*s).to_string()).collect(),
@@ -559,6 +614,7 @@ impl Settings {
                     v.normalize_web_searches();
                     v.normalize_tool_hotkeys();
                     v.normalize_shot_settings();
+                    v.normalize_appearance();
                     v
                 }
                 Err(e) => {
@@ -615,6 +671,11 @@ impl Settings {
         self.command_shell_path = blank_to_none(self.command_shell_path.take());
         self.command_wsl_distro = blank_to_none(self.command_wsl_distro.take());
         self.command_custom_args = self.command_custom_args.trim().to_string();
+    }
+
+    /// 加载与保存时收敛外观参数，避免手改 settings.json 后落脏值。
+    pub fn normalize_appearance(&mut self) {
+        self.appearance.normalize();
     }
 
     /// 收敛截图输出设置：质量夹到 60–100；目录去首尾空白、空则视为未配置；
@@ -1437,6 +1498,40 @@ mod tests {
         assert_eq!(dup, 1, "同一目录应去重：{all:?}");
 
         std::env::remove_var("EFTO_PLUGIN_DIRS");
+    }
+
+    #[test]
+    fn appearance_normalizes_invalid_values() {
+        let mut s = Settings::default();
+        assert_eq!(s.appearance, Appearance::default());
+        assert_eq!(s.appearance.panel_opacity, DEFAULT_PANEL_OPACITY);
+        assert_eq!(s.appearance.ui_scale, DEFAULT_UI_SCALE);
+
+        s.appearance.accent_color = "  #AbCdEf ".into();
+        s.appearance.panel_opacity = 10;
+        s.appearance.ui_scale = 105;
+        s.normalize_appearance();
+        assert_eq!(s.appearance.accent_color, "#abcdef");
+        assert_eq!(s.appearance.panel_opacity, MIN_PANEL_OPACITY);
+        assert_eq!(s.appearance.ui_scale, DEFAULT_UI_SCALE);
+
+        s.appearance.accent_color = "red".into();
+        s.appearance.panel_opacity = 255;
+        s.appearance.ui_scale = 120;
+        s.normalize_appearance();
+        assert_eq!(s.appearance.accent_color, "");
+        assert_eq!(s.appearance.panel_opacity, MAX_PANEL_OPACITY);
+        assert_eq!(s.appearance.ui_scale, 120);
+
+        s.appearance.accent_color = "#12345".into();
+        s.normalize_appearance();
+        assert_eq!(s.appearance.accent_color, "");
+    }
+
+    #[test]
+    fn appearance_missing_fields_use_defaults() {
+        let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+        assert_eq!(s.appearance, Appearance::default());
     }
 
     /// 数据目录固定在用户主目录下的 `.efto`，不再跟随 %APPDATA%。

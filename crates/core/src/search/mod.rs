@@ -103,6 +103,8 @@ pub enum HitPayload {
     WebSearch { url: String },
     /// 系统命令：`action` 取 [`crate::system::SystemAction::id`]。
     SystemAction { action: String },
+    /// 已打开窗口：把 `pid` 对应的窗口切到前台（最小化时先还原）。
+    FocusWindow { pid: u32, hwnd: isize },
 }
 
 /// 前端唯一需要的结果结构。
