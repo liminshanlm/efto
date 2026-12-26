@@ -129,7 +129,7 @@ const vm = require('node:vm');
 const read = path => require('node:fs').readFileSync(require.resolve(path),'utf8');
 test('only an explicit matching ai query is marked for immediate delivery',()=>{
   const app = read('../../../frontend/app.js');
-  const mark = vm.runInNewContext(app.slice(app.indexOf('  function searchInvocation'),app.indexOf('  function run(i)'))+';searchInvocation');
+  const mark = vm.runInNewContext(app.slice(app.indexOf('  function searchInvocation'),app.indexOf('  function run('))+';searchInvocation');
   const hit = {payload:{plugin_id:'ai-chat',cmd:'ai',feature:'hello'}};
   assert.equal(mark(hit,'ai hello').payload.cmd,'ai-search');
   for (const q of ['ai','ai  ','','ai stale','other hello']) assert.equal(mark(hit,q),hit);

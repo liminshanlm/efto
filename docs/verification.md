@@ -737,8 +737,10 @@ WARN 共享连接处理失败（10.10.174.110:65431）：无法立即完成一�
   `path`/`interpreter`/`program`/`command`/`shell`/`cwd`/`env`/`file` 一律拒绝；
   `args` 必须是字符串数组；未知 runtime 只回 "只支持 node / python"。
 - `missing_fields_use_defaults`：旧 settings.json 没有运行时字段时默认未配置（`None`）。
-- `detect_skips_dirs_without_a_working_interpreter`（2026-11-22）：PATH 探测只认文件名还不够，
-  同名占位文件（不是可执行解释器）必须被 `--version` 判据跳过，而不是写进设置。
+- （2026-12-26 移除）原 `detect_skips_dirs_without_a_working_interpreter` 会在临时目录写出
+  名为 `node.exe` 的假文件并调用它做探测，Windows 上每次跑测试都会弹出「不支持的 16 位应用程序」
+  系统对话框，已删除该测试；`probe_interpreter` 的失败判据仍由
+  `probe_interpreter_rejects_empty_and_missing` 覆盖。
 
 ### 2026-11-22 运行时未配置自动探测
 
@@ -3194,3 +3196,642 @@ mac 真机 GUI 手测（2026-12-25/26）：外观设置（强调色输入+默认
 macOS 运行 `bash scripts/cargo.sh "test --workspace"`，518 通过、2 忽略。运行 `node --test plugins/ai-chat/tests/agent.test.js`，21 通过。覆盖环境变量绑定、粘贴文件隔离、模拟确认页、模型请求和自动回传、模式切换、历史和重新生成。详见 docs/specs/2026-12-26-ai-chat-agent-local-attachments.md。
 
 真机待测：先开启 Agent，拖入带空格的文档并粘贴两张图片，移除其中一张，要求只统计大小。确认窗口应展示两个本地变量映射。拒绝一次后重新生成并批准，核对结果。切回普通聊天不应重发历史附件。Windows 使用 pwsh。未向外部模型发送真实附件。
+## 快速输入与执行一致性（2026-12-26，Windows 侧）
+
+spec: `docs/specs/2026-12-26-search-consistency.md`（status: done）；note:
+`.agents/notes/implemented/feature/2026-12-26-search-consistency.md`。
+
+改动：`frontend/query-consistency.js`（查询代次闸门纯逻辑，UMD）、`frontend/app.js`（主查询/文件追加/
+面板接管/Enter/鼠标与 `Alt+1..9` 带代次、`main:hide` 与 `visibilitychange` 作废旧请求）、
+`frontend/index.html`（引入脚本）、`crates/app/src/windows.rs`（`hide_main` 隐藏前推 `main:hide`
++ 守卫测试 `hide_main_notifies_page_before_hiding`）、`scripts/check-query-consistency.js`（新增）。
+
+```text
+pwsh -File scripts/cargo.ps1 -Cmd "test --workspace"   -> app 155 passed / 1 ignored、core 287 passed、jsrt 49 passed，0 failed
+pwsh -File scripts/cargo.ps1 -Cmd "test -p efto-app"   -> 156 passed / 1 ignored / 0 failed（含 hide_main_notifies_page_before_hiding）
+node scripts/check-query-consistency.js                -> QUERY CONSISTENCY: ALL 16 CHECKS PASSED（纯逻辑 8 + 真实 app.js 集成 8）
+node scripts/check-frontend.js                         -> 前端守卫检查通过（2 个 .hidden 控制的元素，2 类单击即复制的行）
+node scripts/check-i18n.js                             -> OK (643 keys, 2 languages)
+node scripts/check-shot-geom.js                        -> 8 组通过
+node --check frontend/{app,query-consistency}.js        -> 通过
+pwsh -File scripts/verify.ps1                           -> ALL CHECKS PASSED（含新守卫 search query consistency guard）
+```
+
+无头 Edge（`msedge.exe --headless=new --dump-dom --virtual-time-budget=8000`）跑与真相框同构的临时页
+（`.agent-tmp/edge-smoke.html`，桩 `__TAURI_INTERNALS__` 延迟应答，不进仓库），13 条输出实测：
+
+```text
+S1 titles=new-A -> after stale=new-A          # A→B→A 逆序：旧 A 不覆盖列表
+S1 status=1 条结果 -> after stale=1 条结果       # 旧 A / 旧 B 失败不改状态
+S1 searchQueries=A,B,A
+S2 freshRequests=1                             # 连按回车只发一次查询
+S2 invokeCount=1 / invokedId=app:target-fresh   # 只执行新目标一次
+S2 searchDelta=1                               # Enter 跳过 40ms 防抖
+S2 afterFailInvokeDelta=0 / afterFailStatus=搜索失败   # 失败不兜底打开路径
+S3 composingEnterDelta=0 / afterCompositionEnterDelta=1
+S3 pendingThenEscDelta=0                       # 挂起后 Esc 取消
+S3 fallbackDelta=1 / fallbackSource=path       # 最新主查询成功且无结果才兜底
+S4 rowCount=4 / activeTitle=app3               # 文件追加保持当前选中 ID（去重 1 行）
+```
+
+### 未验证
+
+- macOS 侧未在真机复跑（同一份纯前端 + 共享 `main:hide` 事件）；mac 需实测 `main:hide` 在
+  `hide_main_native` 前到达页面、WKWebView 下组合期间 Enter 的 `isComposing`/`keyCode 229`。
+- 未做真 GUI 手测：IME 组合手感、40ms 防抖与连按回车的真实按键时序。
+
+## 启动器性能基线与回归（第 2 项）
+
+- 探针默认关闭：`settings.json` 的 `perf_probe_enabled`、环境变量 `EFTO_PERF_PROBE=1`、
+  `bench --probe on|off|auto` 三种开启方式；关闭时不建目录、不写样本文件。
+- 样本 `~/.efto/perf/samples.jsonl` 每行 `{"session","name","ms","ok"}`，不含查询词/路径/参数。
+- 分段与建议 P95 预算（首版只告警，超标报 `over_by_ms`）：`cache_to_searchable` 500ms、
+  `wake_to_focus` 80ms、`input_to_frame` 50ms、`plugin_first` 150ms、`plugin_reuse` 30ms。
+- 跨时钟只按匿名会话 ID 关联：`show_main` 分配 `s1`/`s2`…，随 `main:show` 下发，
+  前端回传 `wake_focus` / `input_to_frame`，报告里 `wake_to_focus` 由同会话两段毫秒相加。
+
+实跑证据（Windows，12 线程 Intel64，debug 构建）：
+
+```
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/bench-launcher.ps1 `
+  -Samples 50 -Warmup 5 -Cold 20 -Plugin reuse -Probe on -Out target\bench-2.json
+ok=true samples=50 cold_runs=20 warmup=5 fixture_apps=1000 samples_written=90
+cache_to_searchable  n=20 p50=40.2ms  p95=48.9ms  budget=500ms over=-
+wake_to_focus        n=0  (untested: 无 GUI 通道)
+input_to_frame       n=50 p50=1.8ms   p95=3.1ms   budget=50ms  over=-
+plugin_first         n=20 p50=0.35ms  p95=0.53ms  budget=150ms over=-
+plugin_reuse         n=20 p50=0.003ms p95=0.006ms budget=30ms  over=-
+over_budget_groups=0
+
+bench --probe off -> probe_enabled=false samples_written=0，~/.efto/perf/samples.jsonl 不存在
+```
+
+测试：`cargo test -p efto-core bench`（9 项）、`cargo test -p efto-app --lib perf`（3 项）、
+`cargo test --workspace`（app 159 / core 296 / jsrt 49，0 failed）、`scripts/verify.ps1`
+（新增 `bench --probe off` 检查，ALL CHECKS PASSED）。
+
+### 未验证
+
+- `wake_to_focus` 的真实 GUI 采样链路（CLI 无 GUI，报告 `untested` 如实标注）；前端
+  `input_to_frame` 只在最小桩与单测层面确认，未在真实 WebView2 里量。
+- 未在 macOS 复跑（探针为跨平台 Rust + 纯前端，同一份逻辑）。
+
+## 本地查询习惯学习（第 3 项）
+
+- 默认关闭（`settings.json` 的 `query_learning_enabled`，设置页「常规 → 查询习惯」开关 + 「清空」）。
+- 存储 `~/.efto/query_learning.json`：`词 → {last_ts, 目标 id → [成功时间戳…]}`；词经
+  `normalize_word`（去首尾空格、转小写、1–16 位字母数字）过滤，命令/路径/插件参数/失败一律不记。
+- 计数窗口 30 天；最多 500 个词，超出按 `last_ts` 淘汰最久未用；只记应用启动成功之后的一次。
+- 重排 `search::service::apply_query_learning`：只对 `ItemKind::App` 且 `reason` 相同的行、
+  在它们原本占用的槽位间交换；同分（次数相同）稳定排序沿用原序；零计数快路径原样返回。
+  GUI（`AppData::search`）与 CLI（`cmd_search`）走同一函数。
+
+实跑证据：
+
+```
+cargo test -p efto-core query_learning      -> 7 passed
+cargo test -p efto-core learning            -> 12 passed (含 5 项重排边界)
+cargo test -p efto-app --lib query_learning -> 2 passed
+cargo test --workspace                      -> app 161 / core 308 / jsrt 49，0 failed
+check-frontend -> 通过；check-i18n -> 654 keys，2 languages
+efto-cli search "notepad" --limit 3 --json  -> 开关关闭，结果顺序与改动前一致
+verify.ps1 -> ALL CHECKS PASSED
+```
+
+验收对应：`learning_promotes_second_app_after_two_successes`（两次后次位升首位、别词不变）、
+`learning_expires_after_31_days_and_clears`（31 天/关闭/清空恢复基础排序）、
+`persists_across_restart_and_survives_bad_json`（重启保留 + 坏文件回空）、
+`learning_keeps_exact_above_fuzzy_and_other_sources_fixed`、
+`learning_leaves_non_app_slots_untouched_even_between_apps`（文件/计算/插件位置不动）、
+`lru_evicts_oldest_word_beyond_500`。
+
+### 未验证
+
+- 真实 GUI 里「启动应用后下次搜索顺序变化」的手测（需真实启动与时间窗口）。
+- macOS 未复跑（跨平台 Rust + 纯前端，同一套规则）。
+
+## 应用索引增量更新与失败恢复（第 4 项）
+
+- `crates/core/src/apps/watch.rs`（新建，纯逻辑）：
+  - `dir_fingerprint`：目录树每文件的 路径+修改时间毫秒+长度，排序拼串；指纹不变即不重扫。
+  - `scan_dir`：目录不可读返回错误（不当作空集），只有确实为空才允许清空来源。
+  - `IncrementalIndex`：按目录持有指纹与条目，`poll` 只重扫变化目录，`raw_entries` 交出原始条目。
+  - `GenerationBoard`：发号只增不减，`commit` 只接受严格更大的代次（旧扫描晚到被丢弃）。
+  - `merge_with_untouched_sources`：被监听的三个来源只取增量结果，注册表/系统工具/手动保留。
+  - `registry_fingerprint` / `rescan_registry`：Uninstall 子键名集合指纹决定是否重扫注册表。
+- `crates/app/src/lib.rs::spawn_index_watch`：每 1 秒轮询一遍目录与注册表指纹；
+  检测到变化后睡 `COALESCE_MS = 500` 再 poll 一次取最终状态（突发事件只重建一次）；按代次提交。
+- `crates/app/src/state.rs`：`index_generation`、`index_watch`（watching / last_error /
+  last_generation / last_count）、`commit_index_snapshot`；`rebuild` 也走同一个代次门。
+- `index_status` 命令新增 `watch` 字段；设置页「索引 → 变更监听」显示运行状态或回退原因。
+- `refresh_interval_secs == 0` 时监听与定时一起关闭，只留手动重建（spec 开放问题的默认方案）。
+
+实跑证据：
+
+```
+cargo test -p efto-core apps::watch        -> 11 passed
+cargo test -p efto-app --lib incremental   -> 1 passed（新增快捷方式立即搜到 + 旧代次不覆盖）
+cargo test -p efto-app --lib index         -> 4 passed
+cargo test --workspace                     -> app 164 / core 319 / jsrt 49，0 failed
+check-frontend / check-i18n（659 keys）     -> 通过
+efto-cli index --json                      -> 874 条（start_menu 179 / desktop 39 / registry 56 / dir_scan 1091 / system 14）
+verify.ps1                                 -> ALL CHECKS PASSED
+```
+
+验收对应：`add_rename_delete_is_visible_within_one_poll` + `poll_rescans_only_changed_dirs_and_merges_new_entries`
+（新增/改名/删除一轮可见、未变来源不重扫）、`deleting_one_of_two_sources_keeps_target_launchable` +
+`incremental_result_matches_full_rebuild_after_changes`（双来源删除其一可启动、事件风暴后与全量一致）、
+`poll_keeps_old_entries_when_scanner_denies_access` + `stale_generation_commit_is_rejected`
+（访问拒绝保留旧快照、旧扫描晚到被拒）。
+
+### 未验证
+
+- 真实 GUI 下「新建开始菜单快捷方式 → 5 秒内搜到」与「监听失败回退提示」的可视手测。
+- macOS 未复跑（无 Windows 注册表来源；目录部分同一套路径逻辑）。
+
+## 插件超时与故障隔离（第 5 项）
+
+- `crates/jsrt/src/watchdog.rs`（新建）：
+  - 每段 JS 执行领代次（`begin_exec`）+ 跨线程 `TerminateHandle`，默认连续执行 3 秒到点
+    `terminate_execution()`；等事件（空闲 UI / 等用户输入）不在执行里、不计时。
+  - 旧计时器醒来先比对 `current_exec_gen() == token`，不符即不动作（旧计时器不得终止下一次调用）。
+  - 异步能力调用独立限时：默认 30 秒；带 `timeoutMs`/`timeout_ms`/`timeoutSecs` 就沿用期限
+    （+2 秒余量，上限 10 分钟）；到点回 `Reply{ok:false}` 让 Promise reject，并记入作废集合，
+    之后到达的宿主结果按 id 丢弃（只失败一次）。
+  - 被终止的实例退出事件循环、释放挂起回调，下次唤起按新实例重建。
+- 可区分错误：`plugin:error` 事件带 `timeout` 字段（前端专用文案 `main.plugin.timeout`）；
+  `plugin-run --json` 给 `exec_timeout` / `capability_timeout`，执行超时退出码 `4`；`capabilities`
+  的 `exit_codes` 增加 `timeout: 4`。
+- `scripts/verify.ps1` 新增死循环插件检查（退出码 4 + `exec_timeout:true`）。
+
+实跑证据：
+
+```
+cargo test -p efto-jsrt -- --test-threads=2  -> 59 passed / 0 failed
+cargo test --workspace                       -> app 164 / core 318 / jsrt 59，0 failed
+efto-cli plugin-run wd-loop --wait-ms 5000 --json
+  -> {"exec_timeout":true,"capability_timeout":false,"errors":1}, exit 4
+efto-cli plugin-run timestamp-ts --wait-ms 400 --json -> ok, exit 0
+check-frontend / check-i18n（660 keys） / node --check -> 通过
+verify.ps1 -> ALL CHECKS PASSED（含 watchdog 检查）
+```
+
+验收对应：`infinite_loop_is_terminated_within_four_seconds_and_other_plugin_still_runs`、
+`slow_capability_fails_once_and_late_reply_is_dropped` + `idle_longer_than_exec_timeout_is_not_terminated`、
+`plugin_can_restart_after_watchdog_termination` + `rapid_repeated_calls_are_not_mis_killed_by_old_timers`。
+
+### 未验证
+
+- 真实 GUI 里死循环插件的 toast 文案与主窗口仍可交互（需真 WebView2 手测）。
+- macOS 未复跑（同一份 jsrt 代码）。
+
+## 主窗口多显示器定位与焦点恢复（第 6 项）
+
+- 设置（常规 → 启动器）：`monitor_placement`（沿用现状 `current`（默认）/ 跟随指针 `pointer` /
+  跟随前台窗口 `foreground` / 固定显示器 `fixed` + `fixed_monitor` 编号 0–15）、
+  `restore_focus_on_cancel`（默认开）。只影响搜索主窗口。
+- 纯几何 `crates/core/src/placement.rs`：工作区 + DPI 换算（520×320 逻辑像素 × scale）、
+  居中并限制不越界（窗口比工作区大时左上对齐、i64 中间运算防溢出）；
+  固定屏失联回退主屏并标 `fell_back`（不改偏好，插回自然恢复）。
+- 应用层 `crates/app/src/mainplacement.rs`：`show_main` 显示前记前台窗口（pid + 中心点），
+  用 `available_monitors()`/`primary_monitor()`/`cursor_position()` 取物理几何算位置。
+- 焦点恢复：`hide_main_with(app, action)` 只在 `FocusAction::Cancelled`（Esc → `cancel_main`、
+  再按热键 → `toggle_main`）且隐藏前 `is_focused()` 为真、且唤起前有前台进程记录时，
+  在隐藏之后把前台还给原窗口；失焦隐藏、启动条目、焦点已切走、原窗口失效都不抢焦点。
+
+实跑证据：
+
+```
+cargo test -p efto-core placement            -> 8 passed
+cargo test -p efto-app --lib mainplacement   -> 2 passed
+cargo test -p efto-app --lib windows         -> 7 passed（含隐藏前推 main:hide、仅取消恢复焦点守卫）
+cargo test --workspace                       -> app 167 / core 326 / jsrt 59，0 failed
+check-frontend / check-i18n（668 keys）      -> 通过
+verify.ps1                                   -> ALL CHECKS PASSED
+```
+
+验收对应：`each_mode_picks_expected_monitor` + `clamp_centers_in_work_area_and_never_leaves_it`
+（双屏 100%/150% 含负坐标、逐模式不越界）、`fixed_monitor_falls_back_to_primary_and_returns_when_back`
++ `single_screen_behaves_like_current`（拔插回退与恢复、单屏一致）、
+`focus_restores_only_on_cancelled_with_our_focus_and_known_target` +
+`hide_main_with_only_restores_focus_on_cancel`（Esc 返回原应用，切走/启动不抢焦点）。
+
+### 未验证
+
+- 真实双屏 100%/150% 混合缩放下的唤起位置与「逐模式可直接输入」手测（需真实多显示器）。
+- 真实 GUI 的焦点恢复（Esc 后前台回到原应用）与失焦隐藏不抢焦点的手测。
+- macOS 未复跑（显示器信息走 tauri 跨平台 API）。
+
+## 上下文识别与动作推荐（第 7 项）
+
+- `crates/core/src/context.rs`（新建）：五类上下文（url/json/text/image/file）、
+  `recommended_actions` 按类型给动作（copy 始终兜底）、`ContextRefs` 会话引用
+  （创建 / `authorize(id, action)` 校验 / `cancel` 释放）、`SessionSummary` 无正文投影。
+  分类：整串合法 `http(s)://` → URL；可完整解析的 JSON 对象/数组 → JSON（残缺解析失败退回文本）；
+  文件按扩展名分 Image/File（与预览同一份扩展名表）。
+- 会话只由两种入口创建：通用动作热键（选区文本）与 `pick_context_files`（真实文件选择框）。
+  文本里的路径不自动读盘、不变成 File。
+- 抓取判据 `universal::picked_selection(before, after)`：剪贴板前后有变化才算抓到；
+  失败/超时返回空串 → 不建会话、释放旧引用，**不复用旧剪贴板**。
+- `actions_data` 返回 `context_kind`/`context_source`/`context_id`；`actions_run` 带
+  `context_id` 执行前按引用校验；`hide_actions` 释放引用（旧 id 立即失效）。
+- 新动作：`preview`（图片）、`copy_path`、`reveal`；`actions.js` 传 `context_id`。
+
+实跑证据：
+
+```
+cargo test -p efto-core context            -> 8 passed
+cargo test -p efto-app --lib universal      -> 6 passed
+cargo test -p efto-app --lib context        -> 2 passed
+cargo test --workspace                      -> app 170 / core 334 / jsrt 59，0 failed
+check-frontend / check-i18n（674 keys） / node --check -> 通过
+verify.ps1                                  -> ALL CHECKS PASSED
+```
+
+验收对应：`classifies_url_json_and_text_in_order` + `classifies_image_and_plain_files_by_extension`
++ `recommended_actions_per_kind_keep_copy_fallback`（五类与残缺 JSON）、
+`failed_capture_with_stale_clipboard_yields_nothing`（旧剪贴板不生成推荐）、
+`cancel_releases_ref_and_invalidates_old_ids` + `state::tests::context_session_cancel_invalidates_old_reference`
+（取消后旧引用失效）。
+
+### 未验证
+
+- 真实 GUI 的通用动作菜单逐类型渲染与点选（需真 WebView2 手测）。
+- `pick_context_files` 的真实系统文件选择框交互。
+- macOS 未复跑（分类与会话为跨平台 Rust）。
+
+## 插件标准列表与表单（第 12 项）
+
+- `crates/core/src/plugin_view.rs`（新建）：`parse_list` / `parse_form`（重复 id、未知类型、
+  非法默认值明确报错）、`validate_form_submit`（必填缺失阻止提交、值类型校验、未知字段丢弃）、
+  `validate_list_pick`。一切文本按纯文本（不解析 HTML）。
+- `crates/app/src/plugin_view.rs`（新建）：`ViewState`/`PendingView`/`settle`，一次一个请求，
+  `request_id` 防串线，取消/关窗/被新请求覆盖都结算为 `null` 且只结算一次；
+  窗口就绪前渲染指令排队，握手后补发。
+- `crates/app/src/host.rs`：`ui.showList` / `ui.showForm` 异步能力（自己接管 reply，
+  不落函数末尾的 reply_event 提前结算）。
+- `crates/app/src/windows.rs::open_plugin_view_window`：独立线程建窗（`plugin-view.html`）。
+- `crates/jsrt/src/prelude.rs`：`efto.ui.showList` / `efto.ui.showForm`。
+- `frontend/plugin-view.{html,js,css}`：共享视图窗口，复用 theme.js（主题/缩放）与 i18n.js；
+  纯文本渲染（`textContent`）；键盘 ↑↓/Tab/Enter/Esc；输入法组合期间不提交。
+- `plugin-sdk/efto.d.ts` 新增 `efto.ui` 与四个接口；`scripts/check-frontend.js` 新增
+  plugin-view.js 禁 innerHTML 守卫。
+
+实跑证据：
+
+```
+cargo test -p efto-core plugin_view         -> 5 passed
+cargo test -p efto-app --lib plugin_view    -> 4 passed
+cargo test -p efto-jsrt declarative_view    -> 1 passed
+cargo test --workspace                      -> app 174 / core 339 / jsrt 60，0 failed
+check-frontend / check-i18n（680 keys）     -> 通过
+verify.ps1                                  -> ALL CHECKS PASSED
+```
+
+验收对应：`declarative_view_apis_exist_and_resolve_promises` + `settle_once_only_and_reject_duplicates`
+（纯 JS 完成选择/表单、取消只结算一次）、`text_is_plain_string_never_html` +
+`form_submit_enforces_required_and_value_types` + 前端守卫（恶意标签按文字、必填阻止提交、非法结构报错）、
+`stale_request_id_cannot_settle_new_request` + `request_ids_are_unique_and_increasing`（并发不串线）。
+
+### 未验证
+
+- 真实 GUI 的共享视图窗口渲染与键盘交互（需真 WebView2 手测）。
+- macOS 未复跑。
+
+## 插件脚手架与开发模式（第 13 项）
+
+- `crates/core/src/plugins/scaffold.rs`（新建）：`plugin_name_from_dir`、`scaffold_files`
+  （模板刻意只用类型注解/interface，避开 enum/装饰器/JSX）、`ensure_empty_target`（非空目录拒绝、
+  一字节不改）、`write_scaffold`。4 个单测。
+- `crates/app/src/cli.rs`：新增 `plugin-init` / `plugin-check` / `plugin-dev` 三个子命令。
+  - `plugin-check` 复用 `manifest::load_descriptor` + `jsrt::transpile_ts`（与运行时同一规则），
+    校验清单、入口、转译与清单声明的 logo 文件；报错带行列。
+  - `plugin-dev` 用目录指纹（路径 + mtime 毫秒 + 长度，跳过隐藏项与 node_modules）做变更合并，
+    通过才 `stop + start`，并断言活动实例数为 1；失败保留最后可用版本；
+    每轮输出 `{ok, stage, files, problems, elapsed_ms}`；退出即 stop。
+  - `logo_png_bytes`：最小 PNG 编码器（stored deflate + CRC32），生成 64×64 透明底圆角图标，
+    不引入 image crate。
+- `scripts/verify.ps1` 新增 6 条 plugin-init/check/dev 检查；`USAGE` 与 `capabilities` 同步。
+
+实跑证据（全部经 PowerShell 脚本）：
+
+```
+efto-cli plugin-init .agent-tmp/demo-plugin --json   -> ok:true，生成 5 个文件
+efto-cli plugin-check <dir> --json                    -> ok:true
+efto-cli plugin-run demo-plugin demo-plugin hello     -> ok:true，lines 含「demo plugin：你好，hello」
+再跑 plugin-init（非空）                               -> exit 1, target_not_empty，keep.txt 未变
+enum 的 main.ts                                        -> exit 1，problems 指名 main.ts：enum
+两次保存后 plugin-dev --wait-ms 2600                   -> reloaded=3 failed=0，instances=1，退出后进程数 0
+cargo test --workspace                                 -> app 177 / core 343 / jsrt 60，0 failed
+scripts/verify.ps1                                     -> ALL CHECKS PASSED
+```
+
+验收对应：无 Node 初始化 + 校验 + 运行成功、非空目录不变（`ensure_empty_target_refuses_non_empty_dir` +
+实跑）；两次保存仅一个实例、退出无残留（每个 report 的 `instances=1` + 退出后 `Get-Process` 为 0 +
+`dev_fingerprint_changes_only_when_a_file_changes`）；含 enum 校验非零退出定位文件、修复后恢复
+（`plugin-check` 实跑 + `verify.ps1` 检查块）。
+
+### 未验证
+
+- 真实 GUI 下的插件开发体验（终端日志是本轮唯一通道，图形调试面板按 spec 开放问题后置）。
+- macOS 未复跑。
+
+## 插件权限声明与授权管理（第 14 项）
+
+- `crates/core/src/plugins/grants.rs`（新建）：`Permission` 六类（network / exec / file / clipboard /
+  context / ui）、`permission_for`（唯一能力归属表）、`Verdict`（三种拒绝各不相同）、
+  `GrantsFile`（按 id + 内容摘要保存授权，`approve`/`revoke`/`revoke_permission`）、
+  `content_digest`（源文件 sha256，跳过隐藏项与 node_modules）。7 个单测。
+- `manifest.rs`：`permissions` 解析 + 未知项拒绝；`permissions_declared` 区分「没写字段」
+  （旧插件待审）与「显式写 `[]`」（声明不需要受控能力）。
+- `host.rs`：`permission_verdict` 纯函数 + `TauriHost::check_permission`；`call` 与 `call_async`
+  入口统一校验；`fileapi` 的 `plugin_file_*` 走同一张表；`cli.rs` 的 `CliHost` 同样校验
+  （非交互：无授权直接报错，不挂起）。
+- `plugin-grant` CLI 子命令（列出 / `--permissions` / `--revoke`）；`list_plugin_grants` /
+  `approve_plugin_grants` / `revoke_plugin_grants` 三个 Tauri 命令；设置页插件卡片加「权限」区块。
+- 12 个仓库插件清单补 `permissions`；`verify.ps1` 新增 6 条权限检查（并备份/还原用户
+  `~/.efto/plugin-grants.json`）。
+
+实跑证据：
+
+```
+cargo test -p efto-core grants     -> 7 passed
+cargo test -p efto-app --lib host  -> 17 passed
+cargo test --workspace             -> app 181 / core 351 / jsrt 60，0 failed
+check-i18n（687 keys）             -> 通过
+scripts/verify.ps1                 -> ALL CHECKS PASSED（6 条新权限检查全过）
+```
+
+验收对应：四态逐能力覆盖 + JS/UI 同表（`every_controlled_capability_has_four_verdicts_identical_across_channels`、
+`ui_only_channels_share_the_same_capability_table`）；换内容不继承旧授权（`content_change_revokes_inheritance_until_reapproved` +
+实跑 d1→d2 拒绝→重新批准恢复）；伪造来源/直接调用被拒 + CLI 不挂起（`plugin-grant` 的 `not_declared`、
+`CliHost::check_permission` 错误文案含「cli 非交互，无法弹窗授权」）。
+
+### 未验证
+
+- 真实 GUI 下设置页权限区块的交互（勾选、确认、撤销），需真 WebView2 手测。
+- macOS 未复跑。
+
+## 统一结果动作与插件扩展（第 8 项）
+
+- `crates/core/src/actions.rs`（新建）：`TargetKind`（app/file/window/selection）、
+  `Action`（命名空间 ID / 标题 / 适用类型 / 来源 / 所需能力）、`ActionRegistry`
+  （`register` 重复 ID 拒绝、`for_target` 内置在前 + 同组稳定 ID 序、`from_manifest`
+  纯数据解析不运行插件、`builtin()` 内置动作表含 9 个文件动作 + 选区/应用/窗口动作）、
+  `ExecCheck` + `check_execute`（动作存在 / 目标还在 / 插件启用 / 权限仍够）。9 个单测。
+- `crates/app/src/actions.rs`（新建）：`registry_of`（内置 + 清单声明，跳过不可用插件与重名动作）、
+  `actions_for` / `find_action` / `recheck`。4 个单测。
+- `crates/app/src/commands.rs`：`result_actions(target)` / `result_action_check` /
+  `result_action_run`（插件动作先复查再转 `PluginEnter`，`cmd = action:<id>`）。
+- `frontend/app.js`：文件菜单走 `result_actions('file')` 并追加插件动作（保留既有顺序与短名映射）；
+  窗口行 `Tab` 展开菜单、`Esc` 退一级并恢复展开前的选中行；`placeMenu` 抽出复用。
+- `manifest.rs` 加 `actions` 字段；`plugin-sdk/efto.d.ts` 加 `EftoManifestAction`；
+  词典 6 个新 key。
+
+实跑证据：
+
+```
+cargo test -p efto-core actions     -> 9 passed
+cargo test -p efto-app --lib actions -> 4 passed
+cargo test --workspace               -> app 185 / core 357 / jsrt 60，0 failed
+check-frontend / check-i18n（693 keys） / node --check app.js -> 通过
+scripts/verify.ps1                   -> ALL CHECKS PASSED
+```
+
+验收对应：`file_buffer_short_names_match_unified_action_ids` + `builtin_registry_has_the_documented_ids_and_order`
+（同一动作 ID 一致、Ctrl+Enter 分支未变）；`app.js` 的 `rowMenuRestore` + `closeRowMenu(true)`
+与 `recheck_reports_unknown_action_and_stale_target`（取消恢复原行、失效明确报错）；
+`duplicate_id_is_rejected_builtin_and_plugin_alike` + `execute_recheck_covers_missing_stale_disabled_and_denied`
+（重复 ID 拒绝、停用/撤权后旧菜单失败）。
+
+### 未验证
+
+- 真实 GUI 下文件 / 窗口行的菜单展开与 Esc 恢复（需真 WebView2 手测）。
+- 插件声明的动作在真实插件上点选（本轮用单测与纯数据解析覆盖）。
+- macOS 未复跑。
+
+## 跨插件显式内容传递（第 10 项）
+
+- `crates/core/src/plugins/pipeline.rs`（新建）：`ContentKind`（text/file/image）、`OfferBoard`
+  （只留一条待领取引用；新提交替换旧的并清掉接收方绑定）、`Offer`、`TakeError`（8 类明确错误）、
+  `parse_accepts`（未知取值报错）、`validate_offer`（≤ 1 MiB、类型与内容一致）、
+  `bind_receiver` / `take`（一次性、只允许绑定接收方、消费后即失效）/ `cancel` / `drop_from` /
+  `expire`。9 个单测。
+- `crates/app/src/pipeline.rs`（新建）：`offer`（参数 + 路径授权校验、只记 id/类型/字节数）、
+  `receivers_for`（按 `accepts` + `usable()` 过滤）、`state`（投影不含正文）、`bind_receiver`
+  （绑定并结算挂起的 take）、`begin_take`（挂起等用户选接收方）、`cancel` / `expire_due` /
+  `drop_plugin`。6 个单测。
+- `manifest.rs` 加 `accepts`；`prelude.rs` 加 `efto.pipeline.offer/take`；`bridge.rs` 把 `pipeline`
+  归入异步模块；`host.rs` 接 `pipeline.offer`（同步）与 `pipeline.take`（异步挂起）；
+  `commands.rs` 加 `pipeline_state` / `pipeline_bind` / `pipeline_cancel`；
+  `lib.rs` 起 `spawn_pipeline_gc`（每秒清理过期）；`set_plugin_enabled` 停用时 `drop_plugin`。
+- `grants.rs`：`pipeline.offer` / `pipeline.take` 归 `context` 权限。
+- `plugin-sdk/efto.d.ts` 加 `EftoPipeline*`；文档 architecture / help / plugin-development 同步。
+
+实跑证据：
+
+```
+cargo test -p efto-core pipeline     -> 9 passed
+cargo test -p efto-app --lib pipeline -> 6 passed
+cargo test --workspace               -> app 191 / core 366 / jsrt 60，0 failed
+scripts/verify.ps1                   -> ALL CHECKS PASSED
+```
+
+验收对应：`only_matching_receivers_appear_and_consumption_is_once`（三个夹具插件 A/B/C：
+B 收到一次原文、C 不出现、消费后再领报不存在）、`offer_rejects_bad_shapes_and_records_without_logging_body`
+（超限 / 非法参数报错、状态不含正文）、`file_offer_requires_an_authorized_path` +
+`undeclared_plugins_keep_their_output_and_files_are_referenced_only`（越权拒绝、图片只传引用不改原件）、
+`cancel_and_expire_invalidate_current_offer` + `producer_unload_drops_its_offer`（取消/过期/停用失效）。
+
+### 未验证
+
+- 真实 GUI 里「下一步」菜单的呈现与点选（本轮以命令层 + 单测覆盖，菜单 UI 未做）。
+- 真实 V8 插件跑 `efto.pipeline.offer/take` 全链路（prelude 与 host 均已接线，jsrt 测试未覆盖该模块）。
+- macOS 未复跑。
+
+## 关键词绑定与结果管理（第 9 项）
+
+- `crates/core/src/result_prefs.rs`（新建）：`ResultPrefs`（别名 / 固定 / 隐藏）、`Alias`、`Pin`、
+  `PrefError`（空值 / 重复 / 隐藏目标 / 保留词 / 非绑定类型）、`normalize_word`、`is_reserved_word`
+  （与计算器 / 系统时间 / 时间戳 / 系统设置前缀同一口径）、`is_bindable_kind`、
+  `apply_prefs`（隐藏 + 精确别名）、`apply_pin`（固定，**在学习之后**）、`raise_to_group_head`。
+  10 个单测。
+- `crates/app/src/state.rs`：`result_prefs` 字段；`search()` 出口顺序
+  「隐藏 → 别名 → 学习 → 固定」；2 个单测（固定压过学习、隐藏后可恢复）。
+- `crates/app/src/commands.rs`：7 个命令（state / add_alias / add_pin / hide / unhide /
+  remove_alias / remove_pin）+ `find_hit_for_pref` + `save_result_prefs`
+  （落盘 `~/.efto/result-prefs.json`）。
+- `frontend/app.js`：结果行 `Tab` 菜单末尾追加三项（只对可绑定类型）；应用行也能 `Tab` 展开。
+- `frontend/settings.{html,js}`：常规页「结果偏好」区块（列出 / 解除 / 恢复）；13 个新词典 key。
+
+实跑证据：
+
+```
+cargo test -p efto-core result_prefs         -> 10 passed
+cargo test -p efto-app --lib pin_outranks    -> 1 passed
+cargo test -p efto-app --lib hidden_target   -> 1 passed
+cargo test --workspace                       -> app 193 / core 376 / jsrt 60，0 failed
+check-i18n（706 keys） / check-frontend      -> 通过
+scripts/verify.ps1                           -> ALL CHECKS PASSED
+```
+
+验收对应：`prefs_roundtrip_through_disk` + `alias_binds_exact_word` + `apply_hides_targets_and_raises_alias_to_group_head`
+（重启仍命中、解除恢复原序）；`pin_wins_over_alias_and_target_absent_is_noop` +
+`state::tests::pin_outranks_query_learning_in_search`（固定在真实搜索里压过学习）；
+`hide_filters_out_everywhere` + `state::tests::hidden_target_disappears_and_returns_after_unhide`
+（隐藏后搜不出、设置可恢复）；`rejects_empty_duplicate_reserved_and_hidden_targets`（冲突提示且不动旧配置）、
+`file_and_time_rows_keep_their_slots`（计算/时间行槽位不变）。
+
+### 未验证
+
+- 真实 GUI 下 `Tab` 菜单三项与设置页「结果偏好」的交互（需真 WebView2 手测）。
+- 跨重启的实机手测（以「写盘 → 读回」测试代替）。
+- macOS 未复跑。
+
+## 轻量串行工作流（第 11 项）
+
+- `crates/core/src/workflow.rs`（新建）：`Transform`（固定可编排目录：wf.upper / wf.lower / wf.trim /
+  wf.json.pretty / wf.length，全 text→text）、`Step` / `StepInput`（常量 | 上一步）、`Workflow`、
+  `WorkflowError`（12 类）、`validate`（步数 1–10、同名冲突、保留词、未知/不可编排动作、
+  自引用、第一步 previous、空常量）、`run`（逐步「允许吗 → 取消了吗 → 执行」，
+  失败/撤权/取消立即停、不重试不回滚）。7 个单测。
+- `crates/app/src/workflow.rs`（新建）：`WorkflowStore`（`~/.efto/workflows.json`）、`parse_workflow`、
+  `save_workflow` / `replace_workflow` / `remove_workflow` / `run_workflow`（逐步复核 `context` 权限）/
+  `cancel_run` / `state`。4 个单测（备份还原真实文件 + 串行锁）。
+- `crates/app/src/{state,host,commands,lib,cli}.rs`：状态字段、`workflow.*` 能力（GUI 与 CLI 各一份，
+  同一份 workflows.json）、6 个命令。
+- `crates/core/src/plugins/grants.rs`：`workflow.*` → `context` 权限。
+- `crates/jsrt/src/prelude.rs`：`efto.workflow.{state,save,replace,remove,run,cancel}`。
+- `plugins/workflows/`（新建）：清单（permissions context、main.ts、cmds 工作流/wf）、main.ts、logo.png。
+- `plugin-sdk/efto.d.ts`：`EftoWorkflow*` 类型。
+
+实跑证据：
+
+```
+cargo test -p efto-core workflow             -> 7 passed
+cargo test -p efto-app --lib workflow        -> 4 passed
+efto-cli plugin-check plugins/workflows      -> ok:true
+efto-cli plugin-run workflows wf zw（已授权） -> 输出「整理文本：HELLO」
+efto-cli plugin-run workflows wf（未授权）    -> 报「权限 context 尚未授权」
+cargo test --workspace                       -> app 197 / core 383 / jsrt 60，0 failed
+scripts/verify.ps1                           -> ALL CHECKS PASSED
+```
+
+验收对应：`two_step_text_processing_produces_expected_output` + `two_step_workflow_runs_and_survives_a_reload`
++ 实跑（两步输出 HELLO、重启后配置在）；`rejects_type_mismatch_self_reference_and_eleventh_step` +
+`invalid_definitions_are_refused_without_writing`（拒绝且不写入）；`failure_revocation_or_cancel_stops_before_the_third_step`
++ `unauthorized_run_stops_at_the_first_checked_step`（第三步执行计数为 0）。
+
+### 未验证
+
+- 真实 GUI 下的工作流编辑界面（首版插件只有后端 + 列表式输出，没有专门 UI 页面）。
+- macOS 未复跑。
+
+## 官方插件集合与兼容验收（第 15 项）
+
+- `docs/official-plugins.md`（新建）：首批三件套目录页（`timestamp-ts` / `text-beautify` / `markdown`）——
+ 用途、入口、离线能力、依赖、支持平台、最小权限、打包与导入、升级与停用。
+- `scripts/package-plugins.ps1`：**发布闸门** —— 缺 `logo` 字段 / 图标文件不存在 / 没有可运行入口
+（main 与 index.html 都没有）时 `throw` 并指出插件 id；新增 `-PluginsRoot` 供夹具测试。
+- `plugins/markdown/efto-plugin.json`：补 `permissions: ["clipboard"]`（它的 UI 用了 `host.copyText`）。
+- `crates/app/src/actions.rs`：新测试 `disabled_plugin_actions_are_not_listed`（停用后动作入口消失）。
+- `scripts/verify.ps1`：新增 6 条官方集合检查（三包各自打包、解压后逐个 `plugin-check`、
+缺图标报错并指出 id、三个插件的示例 `plugin-run`）。
+- 文档：`docs/plugin-development.md`（首批三件套小节）、`docs/help.{zh,en}`、`docs/architecture.md`、
+`docs/verification.md`、`docs/macos-parity-todo.md`、`docs/todo.md`。
+
+实跑证据：
+
+```
+scripts/verify.ps1（official plugin set 块） ->
+  OK (three packages built independently)
+  OK (each unpacked package validates in a clean directory)
+  OK (missing icon aborts packaging and names the plugin id)
+  OK (timestamp-ts / text-beautify / markdown example runs)
+scripts/package-plugins.ps1 -OutDir ... -Only 'timestamp-ts,text-beautify,markdown' -> 3 个 zip
+夹具缺 logo.png -> 退出码 1，输出 "plugin timestamp-ts: logo file not found: logo.png"
+cargo test --workspace -> app 198 / core 383 / jsrt 60，0 failed
+scripts/verify.ps1 -> ALL CHECKS PASSED
+```
+
+验收对应：干净目录导入三包 + 各一条示例（verify.ps1 的解压 + plugin-check + 三次 plugin-run）；
+升级后关键词与数据可用、停用后入口消失（`disabled_plugins_are_listed_but_not_searchable` +
+`disabled_plugin_actions_are_not_listed` + 目录页写明"同名拒绝导入，需先删旧目录"）；
+缺图标打包失败并指出插件 id（verify.ps1 夹具 + 其它包独立构建）。
+
+### 未验证
+
+- 真实 GUI 里「设置 → 插件 → 导入 zip」的界面流程（本轮以解压 + `plugin-check` 等价验证）。
+- macOS 未复跑。
+
+## 插件来源、分发与更新（第 16 项）
+
+- `crates/core/src/plugins/distribution.rs`（新建）：`InstallSource` / `InstallRecord` / `InstallLedger`、
+  `RemoteSource` / `SourceConfig`（默认空 = 零请求）、`IndexEntry` / `SourceIndex`、
+  `UpdateError`（12 类）、`parse_version` / `compare_version` / `check_source_url` / `sha256_hex`、
+  `verify_index_signature`（Ed25519，用 `ring`）、`base64_{de,en}code`、
+  `PendingUpdate` / `evaluate_update`、`generate_keypair` / `sign_bytes`。9 个单测。
+- `crates/core/Cargo.toml`：加 `ring = "0.17"`（离线缓存已有；离线编译通过）。
+- `crates/app/src/source.rs`（新建）：`record_local_install`、`check_updates`（只在启用源时联网：
+  HTTPS + 验签 + 摘要）、`apply_update`（下载 → 摘要 → 暂存校验 → 备份 → 切换）、
+  `switch_with_backup`、`installed_sources`。12 个单测。
+- 命令 `plugin_sources` / `plugin_sources_save` / `plugin_sources_check` / `plugin_sources_apply`；
+  `import_plugin` 记录来源与摘要；设置页「来源与更新」分组；10 个新词典 key。
+
+实跑证据：
+
+```
+cargo test -p efto-core --offline distribution   -> 9 passed
+cargo test -p efto-app --lib --offline source::  -> 12 passed
+cargo test --workspace --offline                 -> app 204 / core 392 / jsrt 60，0 failed
+check-i18n（715 keys） / check-frontend          -> 通过
+scripts/verify.ps1                               -> ALL CHECKS PASSED
+```
+
+验收对应：`source_config_is_off_by_default` + `default_has_no_sources_and_check_refuses_without_any_request`
+（默认零请求、只在确认时更新）；`signature_verifies_and_tampering_is_rejected` +
+`new_permissions_must_be_approved_first` + `downgrade_and_same_version_change_are_rejected`
+（篡改/权限/降级都保留原版本）；`switch_failure_restores_the_old_version` +
+`local_install_is_recorded_and_listed_offline`（切换失败旧版仍可用、离线可查看来源）。
+
+### 未验证
+
+- 真实 HTTPS 源 + 真签名的端到端联网检查（本轮用本地生成的 Ed25519 密钥对做验签测试，
+  未对公网源实测）。
+- 设置页「来源与更新」的真实 GUI 交互。
+- macOS 未复跑。
+
+## 配置迁移与跨平台兼容（第 17 项）
+
+- `crates/core/src/portable.rs`（新建）：`PortableConfig`（白名单：外观 / 快捷键 / `cmd_aliases` /
+  `result_prefs` / 界面偏好 / 插件清单）、`FORMAT_VERSION`、`ImportError`（损坏 / 高版本 / 缺版本）、
+  `parse_import`、`NON_PORTABLE_FIELDS` + `non_portable_fields`、`PreviewAction` / `PreviewItem` /
+  `ImportPreview`、`preview`、`apply`（冲突保留本机、快捷键冲突跳过、缺插件只列清单）、
+  `export` / `export_json`。7 个单测。
+- `crates/app/src/portable.rs`（新建）：`apply_import`（备份 → 写设置 → 写结果偏好 → 重新应用热键，
+  任一步失败回滚）。4 个单测。
+- 命令 `portable_export` / `portable_pick_file` / `portable_preview` / `portable_apply`；
+  设置页关于 tab 的「配置迁移」分组；`.row[hidden]` 规则；11 个新词典 key。
+
+实跑证据：
+
+```
+cargo test -p efto-core --offline portable      -> 7 passed
+cargo test -p efto-app --lib --offline portable:: -> 4 passed
+cargo test --workspace --offline                -> app 208 / core 399 / jsrt 60，0 failed
+check-i18n（726 keys） / check-frontend         -> 通过
+scripts/verify.ps1                              -> ALL CHECKS PASSED
+```
+
+验收对应：`roundtrip_between_two_isolated_configs_keeps_portable_fields` +
+`export_whitelists_only_portable_fields_and_leaks_no_secrets`（往返一致、哨兵未导出）；
+`foreign_fixture_fields_are_listed_and_never_applied` + `apply_skips_conflicts_and_keeps_local_on_overwrite`
+（跨平台夹具：非白名单字段列出且不应用、冲突保留本机不误绑）；`failed_write_leaves_settings_untouched` +
+`failed_rebind_rolls_back_configuration` + `rejects_unknown_high_version_and_malformed_files`
+（写入/热键失败回滚、损坏与高版本拒绝、取消不改配置）。
+
+### 未验证
+
+- 真实 GUI 里「导出… / 导入…」的保存与打开对话框、预览行显隐与「应用导入」按钮。
+- 真机上跨 Windows ↔ macOS 的实际文件互导（以双份隔离 `Settings` 夹具代替）。
+- macOS 未复跑。

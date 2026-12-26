@@ -229,4 +229,19 @@ mod tests {
         assert_eq!(stripped, efto_core::fsutil::sanitize_key(id));
         assert!(!stripped.contains('/'));
     }
+
+    /// 共享视图（ui.showList / showForm）在 UI 侧也必须受限（伪造来源不能绕过）：
+    /// `ui::call` 走到 `TauriHost::call`，那里第一件事就是 `check_permission`；
+    /// 而 `ui.showList` 在能力表里归 ui 权限。
+    #[test]
+    fn shared_view_capabilities_are_in_the_capability_table() {
+        assert_eq!(
+            efto_core::plugins::grants::permission_for("ui", "showList"),
+            Some(efto_core::plugins::Permission::Ui)
+        );
+        assert_eq!(
+            efto_core::plugins::grants::permission_for("ui", "showForm"),
+            Some(efto_core::plugins::Permission::Ui)
+        );
+    }
 }

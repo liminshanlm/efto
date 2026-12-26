@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title data-i18n="window.pluginView">efto 插件视图</title>
+    <script src="theme.js"></script>
+    <script src="i18n.js"></script>
+    <link rel="stylesheet" href="plugin-view.css" />
+  </head>
+  <body>
+    <header class="pv-head">
+      <div class="pv-brand">efto</div>
+      <div class="pv-title" id="pvTitle"></div>
+    </header>
+    <main class="pv-body">
+      <!-- 列表视图 -->
+      <ul id="pvList" class="pv-list" hidden></ul>
+      <!-- 表单视图 -->
+      <form id="pvForm" class="pv-form" hidden></form>
+      <div id="pvEmpty" class="pv-empty" hidden></div>
+    </main>
+    <footer class="pv-foot">
+      <span id="pvHint" class="pv-hint"></span>
+      <span class="pv-actions">
+        <button type="button" id="pvCancel" class="pv-btn" data-i18n="pv.cancel">取消</button>
+        <button type="button" id="pvOk" class="pv-btn primary" data-i18n="pv.ok">确定</button>
+      </span>
+    </footer>
+    <div id="pvError" class="pv-error" hidden></div>
+    <script src="plugin-view.js"></script>
+  </body>
+</html>

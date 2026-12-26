@@ -12,6 +12,7 @@
 //! 任何宿主能力都不得同步等待插件线程，插件线程也不得等待主线程（UI 类能力一律异步投递）。
 
 pub mod cli;
+mod actions;
 mod ai;
 mod clipwatch;
 mod commands;
@@ -25,13 +26,19 @@ mod host;
 mod http;
 mod i18n;
 mod icons;
+mod mainplacement;
 mod notes;
+mod perf;
+mod pipeline;
+mod plugin_view;
+mod portable;
 mod protocol;
 mod pump;
 mod permissions;
 mod preview;
 mod screenshot;
 mod scroll;
+mod source;
 mod state;
 mod system;
 mod sysstat;
@@ -40,6 +47,7 @@ mod tray;
 mod ui;
 mod universal;
 mod windows;
+mod workflow;
 mod winclip;
 mod winproc;
 mod winsource;
@@ -146,6 +154,7 @@ pub fn run_with_file(path: String, plugin: Option<String>) {
 }
 
 fn run_app(initial_file: Option<(String, Option<String>)>) {
+    crate::perf::mark_process_start();
     init_tracing();
     adopt_accessory_mode();
     tracing::info!("efto {} 启动", env!("CARGO_PKG_VERSION"));
@@ -176,7 +185,15 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
                 }
             }
             let host = Arc::new(TauriHost::new(handle.clone()));
+            let boot_started = crate::perf::process_start();
             let data: Shared = Arc::new(AppData::new(host));
+            // 进程入口 → 缓存/索引可搜索（仅探针开启时落样本）
+            {
+                let boot_ms = boot_started.elapsed().as_secs_f64() * 1000.0;
+                let probe = data.perf.lock();
+                let session = probe.new_session();
+                probe.record(&session, "cache_to_searchable", boot_ms, true);
+            }
             app.manage(data.clone());
 
             // 开机启动已开启时把 Run 值校准到当前 exe：换目录/重建 debug 版之后
@@ -214,6 +231,8 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             pump::start(&handle);
             clipwatch::start(handle.clone());
             spawn_refresher(handle.clone(), data.clone());
+            spawn_index_watch(data.clone());
+            spawn_pipeline_gc(data.clone());
             // Windows 上预热预览窗口很便宜（WebView2 初始化快）；macOS 上建一个
             // WKWebView 要占用主线程 1~3 秒，正好会和"唤起启动器后立刻点截图"撞上
             // ——hide_main 的投递排队、启动器被拍进底图、甚至截图界面起不来。
@@ -251,11 +270,14 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             agent::agent_review,
             commands::search,
             commands::platform_info,
+            commands::perf_report,
             commands::permission_status,
             commands::request_permission,
             commands::open_permission_settings,
             commands::search_files,
             commands::clear_recent,
+            commands::clear_query_learning,
+            commands::query_learning_status,
             commands::invoke_hit,
             commands::cancel_command,
             commands::preview_show,
@@ -316,6 +338,41 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::file_buffer_clear,
             commands::file_buffer_action,
             commands::show_file_buffer,
+            commands::plugin_view_data,
+            commands::plugin_view_ready,
+            commands::plugin_view_submit,
+            commands::plugin_view_cancel,
+            commands::list_plugin_grants,
+            commands::approve_plugin_grants,
+            commands::revoke_plugin_grants,
+            commands::result_actions,
+            commands::result_action_check,
+            commands::result_action_run,
+            commands::pipeline_state,
+            commands::pipeline_bind,
+            commands::pipeline_cancel,
+            commands::result_prefs_state,
+            commands::result_pref_add_alias,
+            commands::result_pref_add_pin,
+            commands::result_pref_hide,
+            commands::result_pref_unhide,
+            commands::result_pref_remove_alias,
+            commands::result_pref_remove_pin,
+            commands::workflow_state,
+            commands::workflow_save,
+            commands::workflow_replace,
+            commands::workflow_remove,
+            commands::workflow_run,
+            commands::workflow_cancel,
+            commands::plugin_sources,
+            commands::plugin_sources_save,
+            commands::plugin_sources_check,
+            commands::plugin_sources_apply,
+            commands::portable_export,
+            commands::portable_pick_file,
+            commands::portable_preview,
+            commands::portable_apply,
+            commands::pick_context_files,
             commands::hide_files,
             commands::actions_data,
             commands::actions_run,
@@ -349,6 +406,7 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::model_check,
             commands::show_main,
             commands::hide_main,
+            commands::cancel_main,
             commands::quit,
             ui::plugin_db_get,
             ui::plugin_db_set,
@@ -421,6 +479,16 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                }
+                return;
+            }
+            if window.label() == crate::plugin_view::VIEW_LABEL {
+                // 共享视图窗口：请求被新请求/取消结算后就没用了；关窗等同取消（结算为 null）。
+                // 必须走 `cancel_current`：不结算的话插件的 Promise 会永远挂着。
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let handle = window.app_handle().clone();
+                    crate::plugin_view::cancel_current(&handle, None);
                 }
                 return;
             }
@@ -530,6 +598,144 @@ fn spawn_refresher(_app: tauri::AppHandle, data: Shared) {
                 } else {
                     consecutive_failures = 0;
                 }
+            }
+        });
+}
+
+/// 索引增量监听：轮询开始菜单/桌面/自定义目录与注册表来源的指纹，
+/// 500ms 合并突发事件，只重扫变了的目录，按代次原子替换快照。
+///
+/// 轮询间隔 1 秒（远小于验收的 5 秒可查）；`refresh_interval_secs == 0` 时连同监听一起关掉，
+/// 只保留手动刷新（spec 开放问题的默认方案）。任何监听/扫描失败都回退到原有的定时策略，
+/// 并把原因写进 `AppData.index_watch` 供界面提示 —— 不静默失效。
+/// 跨插件传递的过期清理：1 秒一轮，过期引用与挂起的领取都拿到明确错误。
+///
+/// 引用有效期 60 秒（`pipeline::REF_TTL_SECS`）；这里只管清理，不做其它事 —— 开销极小。
+fn spawn_pipeline_gc(data: Shared) {
+    let _ = std::thread::Builder::new()
+        .name("efto-pipeline-gc".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(1000));
+            crate::pipeline::expire_due(&data);
+        });
+}
+
+fn spawn_index_watch(data: Shared) {
+    let _ = std::thread::Builder::new()
+        .name("efto-index-watch".into())
+        .spawn(move || {
+            use efto_core::apps::watch::{self, IncrementalIndex, COALESCE_MS};
+            let mut inc = IncrementalIndex::new();
+            let mut registry_fp: Option<String> = None;
+            loop {
+                let settings = data.settings.lock().clone();
+                if settings.refresh_interval_secs == 0 {
+                    // 监听与定时一起关闭，只留手动重建
+                    let mut w = data.index_watch.lock();
+                    if w.watching {
+                        w.watching = false;
+                        w.last_error = Some("自动刷新间隔为 0：索引监听已关闭".into());
+                    }
+                    drop(w);
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                }
+                let ignore = efto_core::apps::startmenu::IgnoreMatcher::new(&settings.ignore_globs);
+                // 需要监听的目录：开始菜单 + 桌面 + 自定义目录（各自深度与全量扫描一致）
+                let mut dirs: Vec<(std::path::PathBuf, usize)> = Vec::new();
+                for d in efto_core::apps::startmenu::start_menu_dirs() {
+                    dirs.push((d, usize::MAX));
+                }
+                for d in efto_core::apps::startmenu::desktop_dirs() {
+                    dirs.push((d, 4));
+                }
+                if settings.enable_dir_scan {
+                    for d in &settings.extra_dirs {
+                        dirs.push((std::path::PathBuf::from(d), efto_core::apps::scanner::MAX_DEPTH));
+                    }
+                }
+                let scan_ignore = ignore;
+                let outcome = inc.poll(&dirs, |dir, depth| {
+                    watch::scan_dir(dir, &scan_ignore, depth)
+                });
+                // 注册表来源：按 Uninstall 键名集合的指纹决定是否重扫
+                let mut registry_changed = false;
+                if settings.enable_registry {
+                    match watch::registry_fingerprint() {
+                        Ok(fp) => {
+                            if registry_fp.as_deref() != Some(fp.as_str()) {
+                                registry_fp = Some(fp);
+                                registry_changed = true;
+                            }
+                        }
+                        Err(e) => {
+                            tracing::debug!("注册表指纹读取失败: {e}");
+                        }
+                    }
+                }
+                if !outcome.errors.is_empty() {
+                    // 目录读不到（含权限/占用）：保留旧快照，记录原因，继续按定时重试
+                    let mut w = data.index_watch.lock();
+                    w.last_error = Some(format!(
+                        "{} 个目录读取失败，已保留旧快照：{}",
+                        outcome.errors.len(),
+                        outcome
+                            .errors
+                            .iter()
+                            .map(|(d, e)| format!("{}（{e}）", d.display()))
+                            .collect::<Vec<_>>()
+                            .join("；")
+                    ));
+                    w.watching = false;
+                } else {
+                    let mut w = data.index_watch.lock();
+                    w.watching = true;
+                    w.last_error = None;
+                }
+                if outcome.changed || registry_changed {
+                    // 500ms 合并窗口：突发事件（解压安装器一次写几十个快捷方式）只重建一次
+                    std::thread::sleep(Duration::from_millis(COALESCE_MS));
+                    // 在合并窗口里继续吸收新变化：再 poll 一次拿到最终状态
+                    let mut inc2 = std::mem::take(&mut inc);
+                    let outcome2 = inc2.poll(&dirs, |dir, depth| {
+                        watch::scan_dir(dir, &scan_ignore, depth)
+                    });
+                    inc = inc2;
+                    if !outcome2.errors.is_empty() {
+                        continue;
+                    }
+                    let generation = {
+                        let mut board = data.index_generation.lock();
+                        board.begin()
+                    };
+                    let registry_rescan = if registry_changed {
+                        Some(watch::rescan_registry())
+                    } else {
+                        None
+                    };
+                    let raw = {
+                        let cur = data.index.read();
+                        watch::merge_with_untouched_sources(
+                            inc.raw_entries(),
+                            cur.entries(),
+                            registry_rescan,
+                        )
+                    };
+                    let usage = data.usage.lock().clone();
+                    let mut index = efto_core::apps::indexer::AppIndex::from_entries(raw);
+                    for e in index.entries_mut() {
+                        if let Some(rec) = usage.get(&e.id) {
+                            e.use_count = rec.count;
+                            e.last_used_ts = rec.last_ts;
+                        }
+                    }
+                    let mut report = data.report.lock().clone();
+                    report.merged = index.len();
+                    report.dropped_duplicates = index.dropped_duplicates();
+                    report.built_at = efto_core::apps::indexer::unix_now();
+                    let _ = data.commit_index_snapshot(generation, index, report);
+                }
+                std::thread::sleep(Duration::from_secs(1));
             }
         });
 }

@@ -1,0 +1,84 @@
+/* 插件声明式视图（列表 / 表单）：继承主题与界面缩放（theme.js 负责）。 */
+:root {
+  --pv-bg: #f7f8fb;
+  --pv-fg: #1b1f27;
+  --pv-muted: #6b7280;
+  --pv-border: #d9dce3;
+  --pv-accent: #3b6ef5;
+}
+html[data-theme='dark'] {
+  --pv-bg: #14161d;
+  --pv-fg: #e6e8ee;
+  --pv-muted: #9aa1ae;
+  --pv-border: #2a2e39;
+  --pv-accent: #6f96ff;
+}
+* { box-sizing: border-box; }
+/* 本页用 .hidden 切换列表/表单/空态：UA 的 [hidden] 优先级低于类里的 display，必须显式压住 */
+[hidden] { display: none !important; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--pv-bg);
+  color: var(--pv-fg);
+  font: 13px/1.5 system-ui, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+}
+.pv-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--pv-border);
+}
+.pv-brand { font-weight: 700; color: var(--pv-accent); }
+.pv-title { font-weight: 600; }
+.pv-body { flex: 1; overflow: auto; padding: 10px 14px; }
+.pv-list { list-style: none; margin: 0; padding: 0; }
+.pv-item {
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.pv-item:hover { background: rgba(127, 127, 127, 0.08); }
+.pv-item.active { border-color: var(--pv-accent); }
+.pv-item-sub { color: var(--pv-muted); font-size: 12px; }
+.pv-form { display: flex; flex-direction: column; gap: 10px; }
+.pv-field { display: flex; flex-direction: column; gap: 4px; }
+.pv-field-label { color: var(--pv-muted); font-size: 12px; }
+.pv-input, .pv-select {
+  padding: 6px 8px;
+  border: 1px solid var(--pv-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+}
+.pv-checkbox { width: 18px; height: 18px; }
+.pv-empty { color: var(--pv-muted); }
+.pv-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--pv-border);
+}
+.pv-hint { color: var(--pv-muted); font-size: 12px; }
+.pv-actions { display: flex; gap: 8px; }
+.pv-btn {
+  padding: 6px 12px;
+  border: 1px solid var(--pv-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.pv-btn.primary { background: var(--pv-accent); border-color: var(--pv-accent); color: #fff; }
+.pv-error {
+  padding: 6px 14px;
+  color: #fff;
+  background: #c0392b;
+  font-size: 12px;
+}

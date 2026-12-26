@@ -107,6 +107,11 @@ node (Join-Path $root 'scripts\check-shot-geom.js')
 if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: screenshot geometry guard reported a problem' -ForegroundColor Red }
 else { Write-Host '  OK' -ForegroundColor Green }
 
+Write-Host '==> search query consistency guard (node scripts/check-query-consistency.js)'
+node (Join-Path $root 'scripts\check-query-consistency.js')
+if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: query consistency guard reported a problem' -ForegroundColor Red }
+else { Write-Host '  OK' -ForegroundColor Green }
+
 # i18n: both dictionaries must agree on keys/placeholders, and every key used by
 # pages or scripts must exist. Missing keys silently fall back to Chinese at
 # runtime, so a static check is the only way to catch drift before release.
@@ -217,6 +222,291 @@ if ($code -eq 0 -and $text -match 'hello world') {
 }
 Check 'plugin-run: unknown plugin must fail loudly' @('plugin-run', 'nope', 'x', 'y') $true
 
+# Watchdog: an infinite loop must be terminated by the 3s execution budget and
+# reported as a distinct exit code (4), not as a generic failure (1).
+$loopDir = Join-Path $work 'loop-plugin'
+New-Item -ItemType Directory -Force -Path $loopDir | Out-Null
+[System.IO.File]::WriteAllText(
+  (Join-Path $loopDir 'efto-plugin.json'),
+  '{"name":"verify-loop","version":"0.0.1","main":"main.js"}',
+  $utf8NoBom)
+[System.IO.File]::WriteAllText(
+  (Join-Path $loopDir 'main.js'),
+  "exports.onPluginEnter = function () { while (true) {} };",
+  $utf8NoBom)
+$env:EFTO_PLUGIN_DIRS = $env:EFTO_PLUGIN_DIRS + ';' + $loopDir
+Write-Host '==> watchdog: infinite loop exits 4 with exec_timeout'
+$f = Join-Path $work 'loop.txt'
+$code = Run @('plugin-run', 'verify-loop', 'go', 'x', '--wait-ms', '4500', '--json') $f
+$text = ReadOut $f
+if ($code -eq 4 -and $text -match '"exec_timeout":true' -and $text -match 'exec') {
+  Write-Host '  OK (execution timeout reported distinctly)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+
+# Official plugin set: each of the three plugins packages independently, a missing
+# icon aborts packaging with the plugin id named, and each plugin still runs its
+# documented example.
+Write-Host '==> official plugin set (package + examples)'
+$packOut = Join-Path $work 'pack-out'
+if (Test-Path -LiteralPath $packOut) { Remove-Item -Recurse -Force -LiteralPath $packOut }
+$packScript = Join-Path $PSScriptRoot 'package-plugins.ps1'
+pwsh -NoProfile -ExecutionPolicy Bypass -File $packScript -OutDir $packOut -Only 'timestamp-ts,text-beautify,markdown' 2>&1 | Out-Null
+$zipNames = @()
+if (Test-Path -LiteralPath $packOut) { $zipNames = @(Get-ChildItem -LiteralPath $packOut -Filter '*.zip' | ForEach-Object { $_.Name }) }
+$hasAll = ($zipNames -match '^timestamp-ts-') -and ($zipNames -match '^text-beautify-') -and ($zipNames -match '^markdown-')
+if ($hasAll) {
+  Write-Host '  OK (three packages built independently)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host ('  FAIL: missing zips: ' + ($zipNames -join ',')) -ForegroundColor Red
+}
+# A missing icon must abort packaging and name the plugin id.
+$cleanDir = Join-Path $work 'clean-import'
+if (Test-Path -LiteralPath $cleanDir) { Remove-Item -Recurse -Force -LiteralPath $cleanDir }
+New-Item -ItemType Directory -Force -Path $cleanDir | Out-Null
+$cleanOk = $true
+foreach ($z in (Get-ChildItem -LiteralPath $packOut -Filter '*.zip' -ErrorAction SilentlyContinue)) {
+  $dest = Join-Path $cleanDir ($z.BaseName)
+  Expand-Archive -LiteralPath $z.FullName -DestinationPath $dest -Force
+  $cf = Join-Path $work ('check-' + $z.BaseName + '.txt')
+  $cc = Run @('plugin-check', $dest, '--json') $cf
+  $ct = ReadOut $cf
+  if ($cc -ne 0 -or $ct -notmatch '"ok":true') {
+    $cleanOk = $false
+    Write-Host ("  FAIL: unpacked package failed plugin-check: " + $z.Name) -ForegroundColor Red
+    Write-Host (([string]$ct).Trim())
+  }
+}
+if ($cleanOk) {
+  Write-Host '  OK (each unpacked package validates in a clean directory)' -ForegroundColor Green
+} else {
+  $fail++
+}
+$badRoot = Join-Path $work 'bad-plugins'
+if (Test-Path -LiteralPath $badRoot) { Remove-Item -Recurse -Force -LiteralPath $badRoot }
+New-Item -ItemType Directory -Force -Path $badRoot | Out-Null
+Copy-Item -Recurse -LiteralPath (Join-Path $root 'plugins\timestamp-ts') -Destination (Join-Path $badRoot 'timestamp-ts') -Force
+Remove-Item -LiteralPath (Join-Path $badRoot 'timestamp-ts\logo.png') -Force
+$badOut = Join-Path $work 'bad-pack-out'
+$badLog = Join-Path $work 'bad-pack.txt'
+$badLine = '"' + (Get-Command pwsh).Source + '" -NoProfile -ExecutionPolicy Bypass -File "' + $packScript + '" -OutDir "' + $badOut + '" -PluginsRoot "' + $badRoot + '" > "' + $badLog + '" 2>&1'
+cmd /c $badLine | Out-Null
+$badCode = $LASTEXITCODE
+$badText = ReadOut $badLog
+if ($badCode -ne 0 -and $badText -match 'timestamp-ts' -and $badText -match 'logo') {
+  Write-Host '  OK (missing icon aborts packaging and names the plugin id)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: missing icon did not abort packaging (exit $badCode)" -ForegroundColor Red
+  Write-Host (([string]$badText).Trim())
+}
+# Each plugin runs its documented example through the CLI without a GUI.
+$f = Join-Path $work 'official-ts.txt'
+$code = Run @('plugin-run', 'timestamp-ts', 'ts', '2026-11-17T14:30:00+08:00', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true') {
+  Write-Host '  OK (timestamp-ts example runs)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+$f = Join-Path $work 'official-tb.txt'
+$code = Run @('plugin-run', 'text-beautify', 'format', '{"a":1}', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true') {
+  Write-Host '  OK (text-beautify example runs)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+$f = Join-Path $work 'official-md.txt'
+$code = Run @('plugin-run', 'markdown', 'md', 'hello', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true') {
+  Write-Host '  OK (markdown example runs)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+
+# everything: pure JS logic (CSV parsing, noise filter, es arg building) runs
+# Plugin scaffolding and dev mode: init produces a runnable TS plugin without
+# Node, refuses to overwrite a non-empty dir, check rejects enum, dev reloads
+# only when the edited source is valid.
+Write-Host '==> plugin-init / plugin-check / plugin-dev'
+$scaffoldDir = Join-Path $work 'dev-plugin'
+if (Test-Path -LiteralPath $scaffoldDir) { Remove-Item -Recurse -Force -LiteralPath $scaffoldDir }
+$f = Join-Path $work 'pinit.txt'
+$code = Run @('plugin-init', $scaffoldDir, '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true' -and (Test-Path (Join-Path $scaffoldDir 'logo.png')) -and (Test-Path (Join-Path $scaffoldDir 'main.ts'))) {
+  Write-Host '  OK (scaffold written with logo.png and main.ts)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# Re-running init on the non-empty directory must fail and keep the contents.
+$f = Join-Path $work 'pinit2.txt'
+$code = Run @('plugin-init', $scaffoldDir, '--json') $f
+$text = ReadOut $f
+if ($code -ne 0 -and $text -match 'target_not_empty') {
+  Write-Host '  OK (non-empty dir refused)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: non-empty target was not refused (exit $code)" -ForegroundColor Red
+}
+# plugin-check passes on the generated TS plugin.
+$f = Join-Path $work 'pcheck.txt'
+$code = Run @('plugin-check', $scaffoldDir, '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true') {
+  Write-Host '  OK (generated plugin validates)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# A TS file that uses enum must fail validation and name the source file.
+$mainTs = Join-Path $scaffoldDir 'main.ts'
+$origMain = [System.IO.File]::ReadAllText($mainTs)
+[System.IO.File]::WriteAllText($mainTs, $origMain + "`nconst enum Bad { A = 1 }`n", $utf8NoBom)
+$f = Join-Path $work 'pcheck-enum.txt'
+$code = Run @('plugin-check', $scaffoldDir, '--json') $f
+$text = ReadOut $f
+if ($code -ne 0 -and $text -match 'enum' -and $text -match 'main\.ts') {
+  Write-Host '  OK (enum rejected with a located file)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: enum was not rejected with a file location (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# Fixing the source makes check pass again, and dev mode reports the reload.
+[System.IO.File]::WriteAllText($mainTs, $origMain, $utf8NoBom)
+$f = Join-Path $work 'pcheck-fixed.txt'
+$code = Run @('plugin-check', $scaffoldDir, '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true') {
+  Write-Host '  OK (fixing the file restores validation)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+}
+$f = Join-Path $work 'pdev.txt'
+$code = Run @('plugin-dev', $scaffoldDir, '--wait-ms', '1200', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"reloaded":[1-9]' -and $text -match '"instances":1') {
+  Write-Host '  OK (dev mode reloads one instance)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+
+# Plugin capability grants: an undeclared/unapproved capability must be refused
+# with an explicit error (never silently allowed, never hanging), approving makes
+# it pass, and changing the plugin body invalidates the old grant.
+Write-Host '==> plugin capability grants'
+$grantDir = Join-Path $work 'grant-plugin'
+if (Test-Path -LiteralPath $grantDir) { Remove-Item -Recurse -Force -LiteralPath $grantDir }
+New-Item -ItemType Directory -Force -Path $grantDir | Out-Null
+[System.IO.File]::WriteAllText(
+  (Join-Path $grantDir 'efto-plugin.json'),
+  '{"name":"verify-grant","version":"0.0.1","main":"main.js","permissions":["clipboard"]}',
+  $utf8NoBom)
+[System.IO.File]::WriteAllText(
+  (Join-Path $grantDir 'main.js'),
+  "exports.onPluginEnter = function () { try { efto.copyText('x'); console.log('GRANT copied'); } catch (e) { console.log('GRANT denied: ' + String(e)); } };",
+  $utf8NoBom)
+$env:EFTO_PLUGIN_DIRS = $env:EFTO_PLUGIN_DIRS + ';' + $grantDir
+# Make sure no stale grant from an earlier run is left behind.
+$grantsFile = Join-Path $env:USERPROFILE '.efto\plugin-grants.json'
+$grantsBackup = ''
+if (Test-Path -LiteralPath $grantsFile) {
+  $grantsBackup = [System.IO.File]::ReadAllText($grantsFile)
+  Remove-Item -Force -LiteralPath $grantsFile
+}
+$f = Join-Path $work 'grant-deny.txt'
+$code = Run @('plugin-run', 'verify-grant', 'go', 'x', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match 'GRANT denied' -and $text -notmatch 'GRANT copied') {
+  Write-Host '  OK (unapproved capability refused with an explicit error)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: expected an explicit refusal (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# Approve the declared capability, then the same call must pass.
+$f = Join-Path $work 'grant-approve.txt'
+$code = Run @('plugin-grant', 'verify-grant', '--permissions', 'clipboard', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true') {
+  Write-Host '  OK (grant approved)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+$f = Join-Path $work 'grant-allow.txt'
+$code = Run @('plugin-run', 'verify-grant', 'go', 'x', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match 'GRANT copied') {
+  Write-Host '  OK (granted capability allowed)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: granted capability was still refused (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# Replace the plugin body under the same id: the old grant must NOT be inherited.
+[System.IO.File]::WriteAllText(
+  (Join-Path $grantDir 'main.js'),
+  "exports.onPluginEnter = function () { try { efto.copyText('x'); console.log('GRANT copied-v2'); } catch (e) { console.log('GRANT denied: ' + String(e)); } };",
+  $utf8NoBom)
+$f = Join-Path $work 'grant-replace.txt'
+$code = Run @('plugin-run', 'verify-grant', 'go', 'x', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match 'GRANT denied' -and $text -notmatch 'copied-v2') {
+  Write-Host '  OK (replaced plugin does not inherit the old grant)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: old grant was inherited after the content changed (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# Revoke is idempotent and reported.
+$f = Join-Path $work 'grant-revoke.txt'
+$code = Run @('plugin-grant', 'verify-grant', '--revoke', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"revoked":true') {
+  Write-Host '  OK (grant revoked)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# List mode reports the pending/declared state.
+$f = Join-Path $work 'grant-list.txt'
+$code = Run @('plugin-grant', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match 'verify-grant' -and $text -match 'pending_review') {
+  Write-Host '  OK (list reports declared/granted state)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+}
+# Restore the user's grants file exactly as it was.
+if ($grantsBackup -ne '') {
+  [System.IO.File]::WriteAllText($grantsFile, $grantsBackup, $utf8NoBom)
+} elseif (Test-Path -LiteralPath $grantsFile) {
+  Remove-Item -Force -LiteralPath $grantsFile
+}
+
 # everything: pure JS logic (CSV parsing, noise filter, es arg building) runs
 # against a captured real es sample, and checks every capability name the plugin calls
 # actually exists in the prelude / UI SDK -- a typo'd capability fails silently at runtime.
@@ -263,6 +553,20 @@ $code = Run @('capabilities', '--json') $f
 $text = ReadOut $f
 if ($code -eq 0 -and $text -match '"not_found": 3' -and $text -match '"--dry-run"') {
   Write-Host '  OK (subcommands, exit codes and dry-run surface advertised)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+
+# --dry-run must report without executing: this file must stay unopened.
+# bench with the probe off must not write samples: the JSON has to say so.
+Write-Host '==> bench --probe off (no samples written)'
+$f = Join-Path $work 'bench.txt'
+$code = Run @('bench', '--json', '--samples', '1', '--warmup', '0', '--cold', '0', '--plugin', 'none', '--probe', 'off') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"probe_enabled": false' -and $text -match '"samples_written": 0' -and $text -match '"fixture_apps": 1000') {
+  Write-Host '  OK (probe off: no sample file, fixture and report fields present)' -ForegroundColor Green
 } else {
   $fail++
   Write-Host "  FAIL (exit $code)" -ForegroundColor Red

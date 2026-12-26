@@ -201,6 +201,21 @@ impl PluginRuntime {
     pub fn plugin_count(&self) -> usize {
         self.handles.len()
     }
+
+    /// 某个插件当前等待回包的能力请求数（诊断/测试用）。
+    pub fn pending_capabilities(&self, plugin_id: &str) -> usize {
+        self.handles
+            .get(plugin_id)
+            .map(|h| h.shared.pending_capabilities())
+            .unwrap_or(0)
+    }
+
+    /// 设置某插件的连续执行超时（毫秒）；宿主按设置调整时用。
+    pub fn set_exec_timeout_ms(&self, plugin_id: &str, ms: u64) {
+        if let Some(h) = self.handles.get(plugin_id) {
+            h.shared.watchdog.set_exec_timeout_ms(ms);
+        }
+    }
 }
 
 impl Drop for PluginRuntime {
@@ -787,5 +802,434 @@ setTimeout(function () { clearInterval(h); }, 90);
         let src = prepare_source(&root.join("main.js"), "unit").unwrap();
         assert!(!src.starts_with("#!"), "{src}");
         assert!(src.contains("exports.a"));
+    }
+
+    // ---------- 看门狗（spec 2026-12-26-plugin-watchdog） ----------
+
+    /// 验收 1：无限循环在 4 秒内报执行超时，另一个插件仍正常运行。
+    #[test]
+    fn infinite_loop_is_terminated_within_four_seconds_and_other_plugin_still_runs() {
+        let bad = tmp_plugin(&[(
+            "main.js",
+            "exports.onPluginEnter = function () { while (true) {} };",
+        )]);
+        let good = tmp_plugin(&[(
+            "main.js",
+            r#"exports.onPluginEnter = function () { efto.copyText('alive'); };"#,
+        )]);
+        let (host, rec) = RecordingHost::new();
+        let mut rt = PluginRuntime::new(Arc::new(host));
+        rt.start(StartRequest {
+            ctx: ctx(&bad),
+            entry: bad.join("main.js"),
+        })
+        .unwrap();
+        let mut good_ctx = ctx(&good);
+        good_ctx.plugin_id = "good".into();
+        rt.start(StartRequest {
+            ctx: good_ctx,
+            entry: good.join("main.js"),
+        })
+        .unwrap();
+
+        let started = std::time::Instant::now();
+        rt.enter("unit", "go", Value::Null).unwrap();
+        rt.enter("good", "go", Value::Null).unwrap();
+        // 等看门狗终止（默认 3 秒，留 1 秒余量 → 4 秒内必有结果）
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut saw_timeout = false;
+        while std::time::Instant::now() < deadline {
+            for ev in rt.drain_events() {
+                if let PluginEvent::Error { stage, message, .. } = &ev.event {
+                    if ev.plugin == "unit" || stage == "dispatch" || stage == "timer" {
+                        if message.contains("执行超时") || message.contains("看门狗") {
+                            saw_timeout = true;
+                        }
+                    }
+                }
+            }
+            if saw_timeout {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(
+            saw_timeout,
+            "死循环插件应在 4 秒内报执行超时（实际耗时 {:?}，事件见上方）",
+            started.elapsed()
+        );
+        // 另一个插件仍在正常跑
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(3);
+        let mut good_alive = false;
+        while std::time::Instant::now() < deadline2 {
+            if rec
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(m, me, _)| m == "system" && me == "copyText")
+            {
+                good_alive = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(good_alive, "其它插件应仍能正常调用能力");
+        let _ = rt.stop("unit");
+        let _ = rt.stop("good");
+    }
+
+    /// 验收 2（第一部分）：能力请求等待超时后只失败一次，迟到回复无效。
+    #[test]
+    fn slow_capability_fails_once_and_late_reply_is_dropped() {
+        struct SlowHost {
+            calls: Arc<MutexVec>,
+            release: crossbeam_channel::Receiver<()>,
+        }
+        impl Host for SlowHost {
+            fn call(&self, _: &str, module: &str, method: &str, args: &[Value]) -> Result<Value, String> {
+                self.calls.0.lock().unwrap().push((
+                    module.to_string(),
+                    method.to_string(),
+                    args.to_vec(),
+                ));
+                Ok(Value::Null)
+            }
+            fn call_async(
+                &self,
+                _: &str,
+                module: &str,
+                method: &str,
+                args: &[Value],
+                reply: ReplyTo,
+                id: u64,
+            ) {
+                // 故意很慢：先等外部释放信号再回包
+                self.calls.0.lock().unwrap().push((
+                    module.to_string(),
+                    method.to_string(),
+                    args.to_vec(),
+                ));
+                // 一直等到测试放行（上限 6 秒），保证回包一定晚于看门狗的超时时刻
+                let _ = self.release.recv_timeout(Duration::from_millis(6000));
+                let _ = reply.send(HostEvent::Reply {
+                    id,
+                    ok: true,
+                    result: json!({ "late": true }),
+                });
+            }
+            fn send_to_ui(&self, _: &str, _: &str, _: &Value) {}
+        }
+        let root = tmp_plugin(&[(
+            "main.js",
+            r#"
+exports.onPluginEnter = function () {
+  efto.ai.chat({ messages: [{ role: 'user', content: 'x' }], timeoutSecs: 0.12 })
+    .then(function () { efto.copyText('resolved'); })
+    .catch(function (e) { efto.copyText('rejected:' + String(e.message || e)); });
+};
+"#,
+        )]);
+        let (rel_tx, rel_rx) = crossbeam_channel::bounded::<()>(1);
+        let calls = Arc::new(MutexVec::default());
+        let host = Arc::new(SlowHost {
+            calls: calls.clone(),
+            release: rel_rx,
+        });
+        let mut rt = PluginRuntime::new(host);
+        rt.start(StartRequest {
+            ctx: ctx(&root),
+            entry: root.join("main.js"),
+        })
+        .unwrap();
+        rt.enter("unit", "go", Value::Null).unwrap();
+        // 等能力调用被发出并超时（120ms 明确期限 + 2 秒余量 → ~2.1 秒）
+        std::thread::sleep(Duration::from_millis(2500));
+        // 现在放行慢宿主：迟到的 Reply 应被丢弃（JS 侧不会再 resolve）
+        let _ = rel_tx.send(());
+        std::thread::sleep(Duration::from_millis(300));
+        let texts: Vec<String> = calls
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, me, _)| m == "system" && me == "copyText")
+            .filter_map(|(_, _, a)| a.first().and_then(|v| v.as_str()).map(str::to_string))
+            .collect();
+        assert!(
+            texts.iter().any(|t| t.starts_with("rejected")),
+            "超时应让 Promise reject：{texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t == "resolved"),
+            "迟到回复不得让 Promise resolve：{texts:?}"
+        );
+        assert_eq!(
+            texts.iter().filter(|t| t.starts_with("rejected")).count(),
+            1,
+            "只失败一次：{texts:?}"
+        );
+        let _ = rt.stop("unit");
+    }
+
+    /// 验收 3：超时终止后，同插件再次唤起（重启）能正常工作。
+    #[test]
+    fn plugin_can_restart_after_watchdog_termination() {
+        let root = tmp_plugin(&[(
+            "main.js",
+            r#"
+exports.onPluginEnter = function (info) {
+  if (String(info.payload) === 'boom') { while (true) {} }
+  efto.copyText('ok:' + String(info.payload));
+};
+"#,
+        )]);
+        let (host, rec) = RecordingHost::new();
+        let mut rt = PluginRuntime::new(Arc::new(host));
+        let req = StartRequest {
+            ctx: ctx(&root),
+            entry: root.join("main.js"),
+        };
+        rt.start(req.clone()).unwrap();
+        // payload（feature）才是插件看到的 info.payload；cmd 是 info.code
+        rt.enter("unit", "go", json!("boom")).unwrap();
+        // 等看门狗终止该死循环
+        let deadline = std::time::Instant::now() + Duration::from_secs(4);
+        let mut timed_out = false;
+        while std::time::Instant::now() < deadline {
+            for ev in rt.drain_events() {
+                if let PluginEvent::Error { message, .. } = &ev.event {
+                    if message.contains("执行超时") {
+                        timed_out = true;
+                    }
+                }
+            }
+            if timed_out {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(30));
+        }
+        assert!(timed_out, "死循环应被看门狗终止");
+        // 停止并重启同插件
+        let _ = rt.stop("unit");
+        rt.start(req).unwrap();
+        rec.0.lock().unwrap().clear();
+        rt.enter("unit", "go", json!("again")).unwrap();
+        let deadline2 = std::time::Instant::now() + Duration::from_secs(3);
+        let mut ok = false;
+        while std::time::Instant::now() < deadline2 {
+            if rec.0.lock().unwrap().iter().any(|(m, me, a)| {
+                m == "system"
+                    && me == "copyText"
+                    && a.first().and_then(|v| v.as_str()) == Some("ok:again")
+            }) {
+                ok = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(ok, "终止后同插件重启应能正常工作");
+        let _ = rt.stop("unit");
+    }
+
+    /// 验收 2（第二部分）：静置（等待事件、不做 JS 执行）超过 3 秒不应被看门狗终止。
+    #[test]
+    fn idle_longer_than_exec_timeout_is_not_terminated() {
+        let root = tmp_plugin(&[(
+            "main.js",
+            r#"
+exports.onPluginEnter = function () { efto.copyText('entered'); };
+exports.onMainMessage = function (msg) { efto.copyText('pong:' + msg.name); };
+"#,
+        )]);
+        let (host, rec) = RecordingHost::new();
+        let mut rt = PluginRuntime::new(Arc::new(host));
+        rt.start(StartRequest {
+            ctx: ctx(&root),
+            entry: root.join("main.js"),
+        })
+        .unwrap();
+        rt.enter("unit", "go", Value::Null).unwrap();
+        // 静置 4 秒（远超 3 秒连续执行上限）：插件线程在等事件，不是在执行 JS
+        std::thread::sleep(Duration::from_millis(4000));
+        // 看门狗不该报任何超时
+        let events = rt.drain_events();
+        let timeout_events: Vec<_> = events
+            .iter()
+            .filter(|e| {
+                matches!(&e.event, PluginEvent::Error { message, .. } if message.contains("执行超时"))
+            })
+            .collect();
+        assert!(timeout_events.is_empty(), "空闲等待不算连续执行：{timeout_events:?}");
+        assert!(rt.is_running("unit"), "静置后插件应仍在运行");
+        // 静置后仍可交互
+        rec.0.lock().unwrap().clear();
+        rt.main_message("unit", "ping", Value::Null).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut pong = false;
+        while std::time::Instant::now() < deadline {
+            if rec.0.lock().unwrap().iter().any(|(m, me, a)| {
+                m == "system"
+                    && me == "copyText"
+                    && a.first().and_then(|v| v.as_str()) == Some("pong:ping")
+            }) {
+                pong = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(pong, "静置超过 3 秒后仍应能交互");
+        let _ = rt.stop("unit");
+    }
+
+    /// 验收 3（第二部分）：连续快速调用不应被旧计时器误杀（旧代次计时器不得终止新调用）。
+    #[test]
+    fn rapid_repeated_calls_are_not_mis_killed_by_old_timers() {
+        let root = tmp_plugin(&[(
+            "main.js",
+            r#"
+exports.onPluginEnter = function (info) { efto.copyText('call:' + String(info.payload)); };
+"#,
+        )]);
+        let (host, rec) = RecordingHost::new();
+        let mut rt = PluginRuntime::new(Arc::new(host));
+        rt.start(StartRequest {
+            ctx: ctx(&root),
+            entry: root.join("main.js"),
+        })
+        .unwrap();
+        // 每 100ms 一次，连续 20 次（跨 2 秒，覆盖多个计时器窗口）
+        for i in 0..20 {
+            rt.enter("unit", "go", json!(i.to_string())).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        std::thread::sleep(Duration::from_millis(400));
+        let texts: Vec<String> = rec
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, me, _)| m == "system" && me == "copyText")
+            .filter_map(|(_, _, a)| a.first().and_then(|v| v.as_str()).map(str::to_string))
+            .collect();
+        assert_eq!(texts.len(), 20, "每次调用都应执行：{texts:?}");
+        assert!(texts.iter().enumerate().all(|(i, t)| *t == format!("call:{i}")), "{texts:?}");
+        // 没有任何超时错误
+        let skipped: Vec<_> = rt
+            .drain_events()
+            .into_iter()
+            .filter(|e| {
+                matches!(&e.event, PluginEvent::Error { message, .. } if message.contains("执行超时"))
+            })
+            .collect();
+        assert!(skipped.is_empty(), "连续快速调用不得被误杀：{skipped:?}");
+        assert!(rt.is_running("unit"));
+        let _ = rt.stop("unit");
+    }
+
+    /// 声明式视图 API（spec 2026-12-26-plugin-standard-ui）：
+    /// `efto.ui.showList` / `showForm` 必须走 `ui` 异步能力，返回 Promise，
+    /// 宿主回 `null`（取消）时 Promise resolve(null)，回结果时 resolve 结果。
+    #[test]
+    fn declarative_view_apis_exist_and_resolve_promises() {
+        let root = tmp_plugin(&[(
+            "main.js",
+            r#"
+exports.onPluginEnter = function () {
+  if (typeof efto.ui !== 'object' || !efto.ui) { efto.copyText('no-ui'); return; }
+  efto.ui.showList({ items: [{ id: 'a', title: 'A' }] }).then(function (picked) {
+    efto.copyText('list:' + JSON.stringify(picked));
+  });
+  efto.ui.showForm({ fields: [{ id: 'n', label: 'N', type: 'text' }] }).then(function (v) {
+    efto.copyText('form:' + JSON.stringify(v));
+  });
+};
+"#,
+        )]);
+        // 宿主实现 ui.showList → 回 { kind: 'list', id: 'a' }；ui.showForm → 回 null（取消）
+        struct ViewHost {
+            calls: Arc<MutexVec>,
+        }
+        impl Host for ViewHost {
+            fn call(&self, _: &str, module: &str, method: &str, args: &[Value]) -> Result<Value, String> {
+                self.calls.0.lock().unwrap().push((
+                    module.to_string(),
+                    method.to_string(),
+                    args.to_vec(),
+                ));
+                Ok(Value::Null)
+            }
+            fn call_async(
+                &self,
+                _: &str,
+                module: &str,
+                method: &str,
+                args: &[Value],
+                reply: ReplyTo,
+                id: u64,
+            ) {
+                self.calls.0.lock().unwrap().push((
+                    module.to_string(),
+                    method.to_string(),
+                    args.to_vec(),
+                ));
+                let result = match method {
+                    "showList" => json!({ "kind": "list", "id": "a" }),
+                    "showForm" => Value::Null,
+                    _ => Value::Null,
+                };
+                let _ = reply.send(HostEvent::Reply { id, ok: true, result });
+            }
+            fn send_to_ui(&self, _: &str, _: &str, _: &Value) {}
+        }
+        let calls = Arc::new(MutexVec::default());
+        let host = Arc::new(ViewHost { calls: calls.clone() });
+        let mut rt = PluginRuntime::new(host);
+        rt.start(StartRequest {
+            ctx: ctx(&root),
+            entry: root.join("main.js"),
+        })
+        .unwrap();
+        rt.enter("unit", "go", Value::Null).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let mut seen: Vec<String> = Vec::new();
+        while std::time::Instant::now() < deadline {
+            seen = calls
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, me, _)| m == "system" && me == "copyText")
+                .filter_map(|(_, _, a)| a.first().and_then(|v| v.as_str()).map(str::to_string))
+                .collect();
+            if seen.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // 结果按 JSON 语义比较（键顺序在 JS 侧会被重排）
+        let list_ok = seen.iter().any(|s| {
+            s.strip_prefix("list:")
+                .and_then(|j| serde_json::from_str::<Value>(j).ok())
+                .map(|v| v["kind"] == "list" && v["id"] == "a")
+                .unwrap_or(false)
+        });
+        assert!(list_ok, "showList 应 resolve 宿主给的结果：{seen:?}");
+        assert!(
+            seen.iter().any(|s| s == "form:null"),
+            "showForm 取消应 resolve(null)：{seen:?}"
+        );
+        // 宿主确实收到 ui.showList / ui.showForm 调用
+        let async_calls: Vec<String> = calls
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _, _)| m == "ui")
+            .map(|(m, me, _)| format!("{m}.{me}"))
+            .collect();
+        assert!(async_calls.contains(&"ui.showList".to_string()), "{async_calls:?}");
+        assert!(async_calls.contains(&"ui.showForm".to_string()), "{async_calls:?}");
+        let _ = rt.stop("unit");
     }
 }

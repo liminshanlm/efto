@@ -9,6 +9,7 @@ pub mod model;
 pub mod registry;
 pub mod scanner;
 pub mod startmenu;
+pub mod watch;
 
 pub use indexer::{AppIndex, Indexer, ScanReport};
 pub use launch::{launch, shell_open, split_args};

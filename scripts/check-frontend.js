@@ -100,6 +100,27 @@ for (const kind of copyKinds) {
   }
 }
 
+// 4) 插件声明式视图页（plugin-view.js）必须只用 textContent 写插件内容：
+//    任何 innerHTML/insertAdjacentHTML/outerHTML 都可能让恶意标签变成可执行节点。
+{
+  const pvPath = path.join(root, 'plugin-view.js');
+  if (fs.existsSync(pvPath)) {
+    const pv = fs.readFileSync(pvPath, 'utf8');
+    // 去掉注释再查，注释里提到 innerHTML 不算
+    const code = pv.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+    for (const bad of ['innerHTML', 'insertAdjacentHTML', 'outerHTML', 'document.write']) {
+      if (new RegExp('\\b' + bad + '\\b').test(code)) {
+        console.log('PROBLEM: plugin-view.js 使用了 ' + bad + '；插件文本必须用 textContent 渲染');
+        problems++;
+      }
+    }
+    if (!/\.textContent\s*=/.test(code)) {
+      console.log('PROBLEM: plugin-view.js 没有用 textContent 渲染文本');
+      problems++;
+    }
+  }
+}
+
 if (problems) {
   console.log('\n检查未通过：' + problems + ' 处');
   process.exit(1);

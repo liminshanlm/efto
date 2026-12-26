@@ -144,6 +144,28 @@
                 </div>
                 <label class="switch"><input id="alwaysOnTop" type="checkbox" /><span></span></label>
               </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.monitor.label">主窗口显示器</div>
+                  <div class="desc" data-i18n="settings.monitor.desc">只影响搜索主窗口；跟随指针/前台窗口按目标屏工作区与缩放居中，不越界；固定屏失联时临时回退主屏</div>
+                </div>
+                <span class="row-actions">
+                  <select id="monitorPlacement" class="text-input short">
+                    <option value="current" data-i18n="settings.monitor.current">沿用现状</option>
+                    <option value="pointer" data-i18n="settings.monitor.pointer">跟随指针</option>
+                    <option value="foreground" data-i18n="settings.monitor.foreground">跟随前台窗口</option>
+                    <option value="fixed" data-i18n="settings.monitor.fixed">固定显示器</option>
+                  </select>
+                  <input id="fixedMonitor" class="text-input tiny" type="number" min="0" max="15" />
+                </span>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.restoreFocus.label">取消后恢复原窗口焦点</div>
+                  <div class="desc" data-i18n="settings.restoreFocus.desc">按 Esc 或再按热键收起时把焦点还给唤起前的窗口；点到别处或启动新应用时不抢焦点</div>
+                </div>
+                <label class="switch"><input id="restoreFocusOnCancel" type="checkbox" /><span></span></label>
+              </div>
               <div class="row" id="autostartRow" hidden>
                 <div class="row-text">
                   <div class="label" data-i18n="settings.autostart.label">开机启动</div>
@@ -151,6 +173,43 @@
                 </div>
                 <label class="switch"><input id="autostart" type="checkbox" /><span></span></label>
               </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.group.learning">查询习惯</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.learning.label">记住同一缩写词下你选的应用</div>
+                  <div class="desc" data-i18n="settings.learning.desc">默认关闭；开启后只在本机记 1–16 位字母数字词与所选应用，只用于同匹配等级内调整顺序，不记命令、路径与失败</div>
+                </div>
+                <label class="switch"><input id="queryLearning" type="checkbox" /><span></span></label>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.learning.clear.label">清空学习记录</div>
+                  <div class="desc" id="queryLearningDesc" data-i18n="settings.learning.clear.desc">清空后恢复基础排序</div>
+                </div>
+                <button type="button" id="clearQueryLearning" class="btn" data-i18n="settings.learning.clear.button">清空</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.resultPrefs.label">结果偏好</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="desc" data-i18n="settings.resultPrefs.desc">别名、固定首选与隐藏：按稳定 ID 保存，不改插件清单；隐藏可从下方恢复</div>
+                </div>
+              </div>
+              <div class="row" id="resultPrefsEmpty" hidden>
+                <div class="row-text">
+                  <div class="desc" data-i18n="settings.resultPrefs.empty">还没有别名 / 固定 / 隐藏，在结果上按 Tab 展开菜单即可设置</div>
+                </div>
+              </div>
+              <div id="resultPrefsList"></div>
             </div>
           </div>
 
@@ -290,6 +349,12 @@
                   <div class="desc" data-i18n="settings.index.refresh.desc">间隔秒数，0 表示仅手动重建</div>
                 </div>
                 <input id="refreshInterval" class="text-input tiny" type="number" min="0" />
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.index.watch.label">变更监听</div>
+                  <div class="desc" id="indexWatchDesc" data-i18n="settings.index.watch.desc">开始菜单与已索引目录变动后自动增量更新；监听不可用时回退到上面的定时策略</div>
+                </div>
               </div>
               <div class="row">
                 <div class="row-text">
@@ -782,6 +847,21 @@
             </div>
             <div class="plugin-list" id="pluginList"></div>
           </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.group.sources">来源与更新</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.sources.desc">插件默认不联网。配置 HTTPS 源并「检查更新」后才访问网络；更新需逐个确认，失败保留旧版本。</div>
+                </div>
+                <span class="row-actions">
+                  <button class="btn ghost" id="sourcesCheck" data-i18n="settings.sources.check">检查更新</button>
+                </span>
+              </div>
+            </div>
+            <div class="plugin-list" id="sourcesList"></div>
+          </div>
         </section>
 
         <!-- 运行时 -->
@@ -915,6 +995,44 @@
                   <div class="desc" data-i18n="settings.about.product.desc">应用快速启动 + JS/TS 插件运行时</div>
                 </div>
                 <span class="pill" id="aboutVersion">—</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.portable.title">配置迁移</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.portable.label">导出 / 导入可携带配置</div>
+                  <div class="desc" data-i18n="settings.portable.desc">只含外观、快捷键、别名、固定项与插件清单（ID 与版本）；不含密钥、授权、历史、剪贴板、索引与本机路径。导入先预览，确认后才应用。</div>
+                </div>
+                <span class="row-actions">
+                  <button type="button" class="btn ghost" id="portableExport" data-i18n="settings.portable.export">导出…</button>
+                  <button type="button" class="btn ghost" id="portableImport" data-i18n="settings.portable.import">导入…</button>
+                </span>
+              </div>
+              <div class="row" id="portablePreviewRow" hidden>
+                <div class="row-text">
+                  <div class="desc" id="portablePreview"></div>
+                </div>
+                <span class="row-actions">
+                  <button type="button" class="btn" id="portableApply" data-i18n="settings.portable.apply">应用导入</button>
+                  <button type="button" class="btn ghost" id="portableCancel" data-i18n="settings.portable.cancel">取消</button>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.group.perf">性能探针</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.perf.probe.label">记录启动与搜索分段耗时</div>
+                  <div class="desc" data-i18n="settings.perf.probe.desc">默认关闭；开启后只写匿名会话编号、分段名与毫秒数，不采集查询词、不上传</div>
+                </div>
+                <label class="switch"><input id="perfProbe" type="checkbox" /><span></span></label>
               </div>
             </div>
           </div>

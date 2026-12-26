@@ -240,6 +240,18 @@ pub fn show_main(app: &AppHandle) {
         tracing::info!("全屏覆盖层会话进行中，忽略主窗口显示请求");
         return;
     }
+    // 性能探针：唤起分段按会话 ID 关联（探针关闭时 new_session 不落盘、不建文件）
+    let session = app
+        .try_state::<crate::state::Shared>()
+        .map(|d| d.perf.lock().new_session());
+    // 唤起前记录前台窗口（多显示器定位用：跟随前台窗口模式；也供焦点恢复用）。
+    // 必须在显示主窗口之前做，否则前台已经是 efto 自己。
+    let fg_target = crate::mainplacement::foreground_target();
+    let fg_center = fg_target.as_ref().and_then(|(_, c)| *c);
+    // 焦点恢复目标：唤起前的前台进程号（0 = 没有记录）。每次唤起刷新。
+    let fg_pid = fg_target.map(|(pid, _)| pid).unwrap_or(0);
+    record_focus_target(fg_pid);
+    let t0 = std::time::Instant::now();
     // run_on_main_thread 借用 self，闭包又要拥有句柄：必须用另一个克隆体
     let inner = app.clone();
     let _ = app.run_on_main_thread(move || {
@@ -247,9 +259,29 @@ pub fn show_main(app: &AppHandle) {
             #[cfg(target_os = "macos")]
             restore_alpha(&w);
             restore_after_park(&w);
+            // 多显示器定位（spec 2026-12-26-monitor-focus）：按设置模式选目标屏并按 DPI/工作区
+            // 换算限制边界；`current` 模式不动窗口（沿用现状，默认）。
+            if let Some(data) = inner.try_state::<crate::state::Shared>() {
+                let settings = data.settings.lock().clone();
+                if let Some(p) =
+                    crate::mainplacement::plan_main_placement(&w, &settings, fg_center)
+                {
+                    let fixed = crate::mainplacement::is_fixed_mode(&settings);
+                    crate::mainplacement::apply_placement(&w, p, fixed);
+                }
+            }
             let _ = w.show();
             let _ = w.set_focus();
-            let _ = w.emit_to(EventTarget::window(MAIN_LABEL), "main:show", ());
+            let _ = w.emit_to(
+                EventTarget::window(MAIN_LABEL),
+                "main:show",
+                json!({ "perf_session": session.clone() }),
+            );
+            if let (Some(s), Some(data)) = (session.as_deref(), inner.try_state::<crate::state::Shared>()) {
+                let probe = data.perf.lock();
+                // 唤起分发耗时：本次显示请求到事件投递完成（前端随后上报 wake_focus）
+                probe.record(s, "wake_dispatch", t0.elapsed().as_secs_f64() * 1000.0, true);
+            }
         } else {
             tracing::warn!("主窗口不存在，无法显示");
         }
@@ -1069,12 +1101,47 @@ fn hide_main_native(w: &tauri::WebviewWindow) {
     }
 }
 
+/// 唤起前记录的前台窗口进程号（焦点恢复目标）。0 = 没有记录。
+static FOCUS_TARGET_PID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+/// 记下唤起前的前台进程号（`show_main` 在显示前调用）。
+fn record_focus_target(pid: u32) {
+    FOCUS_TARGET_PID.store(pid, Ordering::SeqCst);
+}
+
+fn focus_target_pid() -> u32 {
+    FOCUS_TARGET_PID.load(Ordering::SeqCst)
+}
+
 pub fn hide_main(app: &AppHandle) {
+    hide_main_with(app, efto_core::placement::FocusAction::Other);
+}
+
+/// 主动取消（前端 Esc / 再按热键）：焦点仍属启动器时把焦点还给唤起前的窗口。
+pub fn hide_main_cancelled(app: &AppHandle) {
+    hide_main_with(app, efto_core::placement::FocusAction::Cancelled);
+}
+
+/// 带动作来源的隐藏：只有「主动取消 + 焦点仍属启动器 + 有原窗口」才恢复焦点。
+/// 用户主动切走（失焦隐藏）、启动新应用、其它路径都不抢焦点（spec 边界与失败态）。
+pub fn hide_main_with(app: &AppHandle, action: efto_core::placement::FocusAction) {
     PREVIEW_ACTIVE.store(false, Ordering::SeqCst);
     PREVIEW_HELD.store(false, Ordering::SeqCst);
+    // 隐藏前判断"焦点是否仍属启动器"：隐藏之后窗口必然不再持有焦点。
+    let focus_ours = app
+        .get_webview_window(MAIN_LABEL)
+        .map(|w| w.is_focused().unwrap_or(false))
+        .unwrap_or(false);
+    let target_pid = focus_target_pid();
+    let restore = matches!(action, efto_core::placement::FocusAction::Cancelled)
+        && focus_ours
+        && target_pid != 0;
     let inner = app.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(w) = inner.get_webview_window(MAIN_LABEL) {
+            // 隐藏前通知页面作废在途搜索与挂起的回车执行（快速输入与执行一致性 spec 行为约定 1）
+            let _ = w.emit_to(EventTarget::window(MAIN_LABEL), "main:hide", ());
             #[cfg(target_os = "macos")]
             hide_main_native(&w);
             #[cfg(not(target_os = "macos"))]
@@ -1087,6 +1154,14 @@ pub fn hide_main(app: &AppHandle) {
             if let Some(w) = inner.get_webview_window(label) {
                 let _ = w.hide();
             }
+        }
+        // 恢复焦点放在隐藏之后：先把搜索框收掉，再把前台还给原窗口。
+        if restore {
+            crate::mainplacement::maybe_restore_focus(
+                efto_core::placement::FocusAction::Cancelled,
+                true,
+                target_pid,
+            );
         }
     });
 }
@@ -1101,7 +1176,8 @@ pub fn toggle_main(app: &AppHandle) {
         .map(|w| w.is_focused().unwrap_or(false))
         .unwrap_or(false);
     if visible && focused {
-        hide_main(app);
+        // 再按唤热键收起属于主动取消：焦点仍属启动器时还给唤起前的窗口
+        hide_main_with(app, efto_core::placement::FocusAction::Cancelled);
     } else {
         show_main(app);
     }
@@ -1572,6 +1648,46 @@ pub fn hide_plugin_ui(app: &AppHandle, plugin_id: &str) {
     }
 }
 
+/// 共享视图窗口（`plugin-view`）：插件声明式列表/表单用，独立线程建窗。
+///
+/// 与 `open_plugin_ui` 同样的硬约束：**不能**在主线程 build（会自锁），
+/// 因此这里固定 spawn 一个专属线程。窗口复用（已存在就直接返回）。
+pub fn open_plugin_view_window(app: &AppHandle, label: &str) -> Result<(), String> {
+    if app.get_webview_window(label).is_some() {
+        return Ok(());
+    }
+    let app = app.clone();
+    let label_owned = label.to_string();
+    std::thread::Builder::new()
+        .name("plugin-view-open".into())
+        .spawn(move || {
+            let theme = theme_setting(&app);
+            let mut builder = WebviewWindowBuilder::new(
+                &app,
+                &label_owned,
+                WebviewUrl::App("plugin-view.html".into()),
+            )
+            .title("efto")
+            .inner_size(520.0, 420.0)
+            .resizable(true)
+            .decorations(true)
+            .always_on_top(false)
+            .skip_taskbar(false)
+            .visible(true);
+            if let Some(theme) = theme {
+                builder = builder.theme(Some(theme));
+            }
+            match builder.build() {
+                Ok(w) => {
+                    let _ = w.set_focus();
+                }
+                Err(e) => tracing::error!("插件视图窗口创建失败 {label_owned}: {e}"),
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| format!("无法启动插件视图窗口线程: {e}"))
+}
+
 pub fn close_plugin_ui(app: &AppHandle, plugin_id: &str, _name: &str) {
     let label = ui_label(plugin_id);
     if let Some(w) = app.get_webview_window(&label) {
@@ -1704,6 +1820,49 @@ mod tests {
         assert_eq!(ui_label("demo"), "plugin-ui-demo");
         assert_eq!(ui_label("a/b:c"), "plugin-ui-a_b_c");
         assert!(ui_label("中文插件").starts_with("plugin-ui-"));
+    }
+
+    /// 源码级守卫：隐藏主窗口前必须先推 `main:hide`，页面靠它作废在途搜索与挂起的回车执行
+    /// （docs/specs/2026-12-26-search-consistency.md 行为约定 1）。emit 必须在隐藏之前。
+    #[test]
+    fn hide_main_notifies_page_before_hiding() {
+        let src = include_str!("windows.rs");
+        let tail = src
+            .split("pub fn hide_main_with(")
+            .nth(1)
+            .expect("找不到 hide_main_with（带动作来源的隐藏）");
+        let body = &tail[..tail.find("\n}\n").unwrap_or(tail.len())];
+        let emit = body
+            .find("main:hide")
+            .expect("hide_main_with 里没有推 main:hide 事件");
+        let hide = body
+            .find("w.hide()")
+            .expect("hide_main_with 里找不到隐藏主窗口的调用");
+        assert!(
+            emit < hide,
+            "main:hide 必须在隐藏主窗口之前发给页面，否则页面收不到而旧请求继续生效"
+        );
+    }
+
+    /// 隐藏路径的焦点恢复门：只有主动取消才允许恢复（其余动作一律不抢焦点）。
+    #[test]
+    fn hide_main_with_only_restores_focus_on_cancel() {
+        let src = include_str!("windows.rs");
+        let tail = src
+            .split("pub fn hide_main_with(")
+            .nth(1)
+            .expect("找不到 hide_main_with");
+        let body = &tail[..tail.find("\n}\n").unwrap_or(tail.len())];
+        assert!(
+            body.contains("FocusAction::Cancelled"),
+            "hide_main_with 必须按动作来源判定是否恢复焦点"
+        );
+        // 恢复动作必须发生在隐藏之后（先收搜索框再还焦点）
+        let hide = body.find("w.hide()").expect("找不到隐藏主窗口的调用");
+        let restore = body
+            .find("maybe_restore_focus")
+            .expect("找不到焦点恢复调用");
+        assert!(hide < restore, "焦点恢复应放在隐藏之后");
     }
 
     #[test]

@@ -116,6 +116,9 @@ pub fn plugin_file_read(
     window: WebviewWindow,
 ) -> Result<ReadResult, String> {
     let plugin = crate::ui::plugin_of(&app, &window)?;
+    // 权限边界（spec 2026-12-26-plugin-grants）：UI 侧文件读写同样要过声明 + 授权
+    crate::host::TauriHost::new(app.clone())
+        .check_permission(&plugin, "file", "read")?;
     let data = app.state::<Shared>();
     read_text(&data.file_grants, &plugin, Path::new(&path))
 }
@@ -128,6 +131,8 @@ pub fn plugin_file_write(
     window: WebviewWindow,
 ) -> Result<WriteResult, String> {
     let plugin = crate::ui::plugin_of(&app, &window)?;
+    crate::host::TauriHost::new(app.clone())
+        .check_permission(&plugin, "file", "write")?;
     let data = app.state::<Shared>();
     write_text(&data.file_grants, &plugin, Path::new(&path), &text)
 }
@@ -142,6 +147,8 @@ pub async fn plugin_file_save_as(
     window: WebviewWindow,
 ) -> Result<Option<String>, String> {
     let plugin = crate::ui::plugin_of(&app, &window)?;
+    crate::host::TauriHost::new(app.clone())
+        .check_permission(&plugin, "file", "saveAs")?;
     if text.len() as u64 > MAX_BYTES {
         return Err(format!("内容超过 {} MiB，无法保存", MAX_BYTES / 1024 / 1024));
     }

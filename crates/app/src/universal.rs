@@ -38,12 +38,29 @@ impl PrefillIssue {
     }
 }
 
+/// 抓取判据：剪贴板在 Ctrl+C 前后有变化才算抓到选区，否则视为没抓到（返回空串）。
+///
+/// 这样「抓取失败（超时/无选区/剪贴板没变）」绝不会把**旧剪贴板内容**当成这次选区，
+/// 从而不会生成旧内容的推荐（spec 边界与失败态）。
+pub fn picked_selection(before: &str, after: &str) -> String {
+    if after != before {
+        after.to_string()
+    } else {
+        String::new()
+    }
+}
+
 /// 热键触发：记录前台窗口 → 复制选中内容 → 打开动作窗口。
 pub fn capture(app: &AppHandle) {
     crate::guide::remember_foreground();
+    let before = read_clipboard_text();
     crate::winclip::send_copy();
     std::thread::sleep(std::time::Duration::from_millis(150));
-    let text = read_clipboard_text();
+    let after = read_clipboard_text();
+    // 选区抓取失败（剪贴板没变）时**不复用旧剪贴板**：旧内容与这次按键无关，
+    // 拿它生成动作推荐会把上一次的内容误当成本次选区（spec 边界与失败态）。
+    let picked = picked_selection(&before, &after);
+    let text = clip_to_selection(&picked);
     open(app, text);
 }
 
@@ -71,7 +88,7 @@ pub fn translate_selection(app: &AppHandle) {
         crate::winclip::send_copy();
         std::thread::sleep(std::time::Duration::from_millis(150));
         let after = read_clipboard_text();
-        let picked = if after != before { after } else { String::new() };
+        let picked = picked_selection(&before, &after);
         let text = clip_to_selection(&picked);
         let issue = text.is_empty().then_some(PrefillIssue::NoSelection);
         crate::windows::show_main_prefill(&app, &prefill_query(&text), issue);
@@ -111,7 +128,36 @@ pub fn from_clipboard(app: &AppHandle) {
 
 fn open(app: &AppHandle, text: String) {
     if let Some(data) = app.try_state::<Shared>() {
-        *data.selection.lock() = Some(text);
+        let (translate, ai) = {
+            let models_ok = !data.settings.lock().models.is_empty();
+            if !models_ok {
+                (false, false)
+            } else {
+                let registry = data.registry.read();
+                (
+                    registry.get(TRANSLATE_PLUGIN).is_some(),
+                    registry.get(AI_PLUGIN).is_some(),
+                )
+            }
+        };
+        // 用上下文会话建引用：空选区不建（不留活动引用），推荐动作按类型给出、不带正文。
+        let summary = {
+            let mut refs = data.context_refs.lock();
+            match refs.open_text(&text, efto_core::context::ContextSource::Selection, translate, ai) {
+                Some(session) => Some(session.summary()),
+                None => {
+                    // 抓取失败：释放旧引用，不保留旧会话
+                    refs.cancel();
+                    None
+                }
+            }
+        };
+        *data.selection.lock() = if text.trim().is_empty() {
+            None
+        } else {
+            Some(text)
+        };
+        let _ = summary;
     }
     crate::windows::show_actions(app);
 }
@@ -208,5 +254,28 @@ mod tests {
         // 刚好不超长时不加省略号
         let exact = "a".repeat(MAX_SELECTION_CHARS);
         assert_eq!(clip_to_selection(&exact).chars().count(), MAX_SELECTION_CHARS);
+    }
+
+    /// 验收 2：模拟抓取超时且剪贴板有旧值，不生成旧内容推荐。
+    #[test]
+    fn failed_capture_with_stale_clipboard_yields_nothing() {
+        // 抓取超时 / 无选区：Ctrl+C 后剪贴板与之前相同（旧值）
+        let stale = "旧剪贴板里的内容";
+        assert_eq!(picked_selection(stale, stale), "");
+        // 空选区（前后都是空）同样拿不到内容
+        assert_eq!(picked_selection("", ""), "");
+        // 只有真正变化才算抓到
+        assert_eq!(picked_selection("old", "new"), "new");
+        // 空计数不建上下文会话（推荐为空、无活动引用）
+        let mut refs = efto_core::context::ContextRefs::new();
+        let picked = picked_selection(stale, stale);
+        let session = refs.open_text(
+            &clip_to_selection(&picked),
+            efto_core::context::ContextSource::Selection,
+            true,
+            true,
+        );
+        assert!(session.is_none(), "旧内容不得生成推荐：{session:?}");
+        assert!(refs.current().is_none());
     }
 }

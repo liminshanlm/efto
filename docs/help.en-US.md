@@ -9,6 +9,7 @@ efto is a Windows launcher (macOS support in progress: the CLI and search/launch
 3. Press `Enter` to run the selected item, `Esc` to clear the input, or `Esc` again to hide the window.
 4. Mouse: copyable rows (calculator, timestamps, command output) copy on **single click**; apps, plugins, and files run on **double click**.
 5. Use `↑` `↓` or `Ctrl+P` `Ctrl+N` to move, or scroll with the mouse wheel.
+6. Pressing `Enter` right after typing waits for the results of the current input instead of running a stale row; `Enter` while an IME composition is active only confirms the composition.
 
 | Key | Action |
 | --- | --- |
@@ -29,6 +30,13 @@ select text in any app, press it, then copy, paste back into the foreground wind
 or open the selected link/path. With a model configured in Settings → Model and the translation
 (`translate`) / AI chat (`ai-chat`) plugins installed, the menu also offers "Translate selection"
 (results inline in the main window) and "Ask AI" (opens the AI plugin with the selected text).
+Actions follow the content type: a full valid `http(s)://` URL -> open/copy/web search; a JSON
+object or array that parses completely -> copy/search/translate/ask (malformed JSON falls back to
+plain text); plain text -> copy/search/translate/ask; an explicitly picked image file ->
+preview/copy path/show in folder/open; any other file -> copy path/show in folder/open. Only the
+Universal Actions hotkey and explicitly picked files (the system file dialog) create a context
+session - a path typed as text is never read from disk. A failed capture (clipboard unchanged)
+never builds recommendations from the stale clipboard; closing the menu releases the session ref.
 
 The selection-translate hotkey defaults to `Ctrl+Alt+T` (change it in Settings → Launcher; leave it empty to unbind):
 select text in any window, press it, and the search box opens with "翻译 <selected text>" already filled in and
@@ -113,6 +121,21 @@ The default panel (empty input) contains "Recent" and "Favorite tools":
 - Custom apps/plugins can also join Quick Tools; run them with `Alt+1..9` on the default panel, or select with `←` `→` and press Enter.
 - Reordering: **drag the tiles directly on the default panel** (saved on drop), or use Settings → General → Quick Tools → Panel order. The order drives the panel layout and the `Alt+1..9` mapping.
 - **File actions**: press `Tab` on a file result (or click the `⋯` at the row end) to open the action menu: open, open with, reveal in Explorer, copy path, copy file, add to buffer, copy to…, move to…, delete to Recycle Bin.
+- **Window actions**: press `Tab` on a window-title result to expand its action menu (switch to this
+  window, plus actions declared by plugins); `Esc` goes one level up and restores the selected row
+  from before the menu. Running an action for a window that has since closed reports a clear
+  "stale" error. Menu actions list built-ins first, then by stable id; plugin actions come only from
+  the manifest's `actions` (the host never runs a plugin just to build a menu), and execution
+  re-checks the target, plugin enabled state and permissions - a disabled or revoked plugin can no
+  longer run from an old menu.
+- **Result preferences**: press `Tab` on an app result; the end of the menu offers "bind the
+  current query as an alias", "pin as the top hit for the current query" and "hide this result".
+  Aliases match the exact word only (`wx` matches `wx`, no prefix expansion); a pin wins over
+  query learning; a hidden result no longer shows up. Settings -> General -> "Result preferences"
+  lists them and lets you remove or restore. Preferences are stored by stable id and never rewrite
+  plugin manifests; a target that disappeared (e.g. uninstalled) is simply inert and is never
+  re-bound by name. Reserved entries (`>` commands, calculator expressions, system time and
+  timestamps) cannot be claimed by a binding word.
 - Custom apps and plugins can be added as favorite tools; press `Alt+1..9` or use `←` `→` and Enter.
 - **Per-tool hotkeys**: bind global hotkeys to screenshot, clipboard, lock screen, window actions, shortcut guide, snippets, and file buffer in Settings → Tool Hotkeys, so one press runs the tool without opening the search box. They default to `Ctrl+Alt+1…7` in that order; color picker, sticky note and system status do not take a default hotkey but can be bound on the same page. Click a field and press the combination to record it. Leave a field empty to unbind; combinations that duplicate the launcher or Universal Actions hotkey are discarded.
 - Recent items can be cleared at any time.
@@ -123,6 +146,43 @@ The default panel (empty input) contains "Recent" and "Favorite tools":
 - A trigger keyword opens the plugin; command aliases are supported.
 - Plugins can register dynamic results, open their own UI, and call `efto.*` capabilities (notifications, clipboard, files, HTTP, AI, …).
 - TypeScript is type-stripped only, with no runtime code generation: `enum`, value `namespace`, decorators, and JSX are rejected.
+- **Plugin permissions**: a plugin declares the controlled capabilities it needs in `permissions`
+  (`network`, `exec`, `file`, `clipboard`, `context`, `ui`). Settings -> Plugins has a
+  "Permissions" section per plugin showing the requested scope and pending state; tick the ones
+  you want and press "Approve selected scope". "Revoke grant" takes effect immediately. Grants
+  are stored per plugin id plus a content digest, so **replacing the content under the same id
+  never inherits the old grant** - you must re-confirm. Older plugins without a `permissions`
+  field enter pending review with migration guidance and all their controlled capabilities are
+  refused (nothing is silently allowed).
+- **Plugin sources and updates**: plugins never touch the network by default. After you configure an
+  HTTPS source in Settings -> Plugins -> Sources and updates and press "Check updates" it goes
+  online; the source index is Ed25519-signed and verified with a pinned public key. Each available
+  update shows its version, current source and **new permissions** and must be confirmed
+  individually. An update unpacks into a staging area to verify manifest and digest, then backs up
+  the previous version before switching; any failure (bad signature/digest, downgrade, path
+  escape, unapproved new permissions) keeps the original version, and a failed switch restores the
+  old package. Local imports also record source type and content digest, so an installed plugin's
+  origin and previous version stay visible offline.
+- **Config portability**: Settings -> About -> Config portability exports / imports a portable JSON
+  config. It carries only appearance, hotkeys, plugin command aliases, result preferences (exact
+  alias / pinned / hidden), UI preferences and the plugin list (id and version only); it never
+  carries API keys, plugin grants, history or clipboard, the index, plugin private data or local
+  paths. An import is previewed first (add / overwrite / same / conflict / unsupported) and applied
+  only after you confirm; conflicts keep the local value, conflicting hotkeys are skipped and
+  missing plugins are listed only (nothing is installed or downloaded). A newer config version or a
+  corrupt file is rejected; the previous config is backed up and restored if writing or rebinding
+  hotkeys fails.
+- **Cross-plugin handoff**: a plugin declares which content kinds it accepts via `accepts`
+  (`text` / `file` / `image`). A producer calls `efto.pipeline.offer` to publish one typed result;
+  the user picks the receiver from "next step", and that receiver claims it **once** with
+  `efto.pipeline.take` (one-time reference valid for 60 seconds; cancel, expiry, or disabling the
+  producer invalidates it). Text is capped at 1 MiB; files and images are passed as path
+  references and originals are never modified; content never goes into logs.
+- **Workflows** (`wf` / 工作流): chain 1-10 text transforms (upper, lower, trim, JSON pretty,
+  length), each taking either a constant or the previous step's output, saved with a name and a
+  trigger word. Every step re-checks permissions and stops the remaining steps on failure,
+  revocation or cancel (no retry, no rollback). The first version has no branching, loops,
+  scheduling or arbitrary scripts; definitions live in `~/.efto/workflows.json`.
 - There is no Node/npm: plugins run in an embedded V8 and cannot `require` CommonJS packages.
 - **OCR**: type `ocr` to open the plugin, then pick, drop, or paste an image to recognize text, a table, or a formula. Local recognition is preferred by default (PP-OCRv6 models ship with the plugin; the image never leaves the machine and no network is needed). Local recognition requires Node.js or Python configured and detected in Settings → Runtimes; without one the local option is disabled and the online model is used (configure a default vision-capable model in Settings → Models). The engine bar switches between Local / Model / Auto and the choice is stored by the plugin. In local mode the formula tab is disabled with a "formula recognition requires the model" hint; tables are output as aligned tab-separated text with a "Copy as CSV" button that pastes into Excel column-aligned.
 - **Markdown**: type `md` / `markdown` to open the plugin with document / edit / source modes (`Ctrl+E` cycles through them). Edit mode puts the source on the left and a live preview on the right. Open a file or drop one into the window to edit and save it back, or export standalone HTML / print it; saving a new document uses the system save dialog. Rendering covers nested lists and tasks, nested quotes and GitHub Alerts, Setext headings, footnotes, `==highlight==`, backslash escapes, autolinks, escaped pipes and padded columns in tables, and both ```` ``` ```` and `~~~` fences; a leading YAML Front Matter block is rendered as a key/value metadata card (lists become tags; quotes, block scalars and nested mappings are supported; unparseable input falls back to a raw code block); headings get anchors and `#id` links scroll to them. Fenced code is lightly highlighted per language with a language label and a "Copy" button; copying prefers `efto.copyText`, falls back to the clipboard with an explicit notice if that fails, and exported HTML carries the same highlight styles. Preview search (`Ctrl+F`) supports case-sensitive / whole-word toggles, previous / next, hit counts and a "showing first 2000 matches" notice, with `Enter` / `Shift+Enter` to cycle and `Esc` or the close button to clear highlights. The top-bar settings button opens reading settings: theme (follow efto / light / dark / paper), font size (15 / 17 / 19px), content width (standard 780px / wide 1000px / full), line height (compact / standard / loose), alignment (left / justify) and autosave; settings persist in `localStorage` under `efto.markdown.prefs.v1`, the theme and typography apply before the first frame, and `auto` follows efto's light/dark state and system preference changes. Long links, code lines and wide tables wrap instead of scrolling sideways. When the document has headings, a small icon on the right edge reveals an outline on hover; scrolling the preview highlights the current section, and clicking an entry jumps there. The source in edit mode (left pane) and source mode is syntax-coloured the way mainstream editors do it: markers such as `#`, `-`, `>` and code fences stay muted while headings, bold/italic text, inline code and link URLs get their own colours. Pressing Enter in a list item continues its marker, Enter on an empty item leaves the list, `Tab` / `Shift+Tab` indent or outdent by 2 spaces, `Ctrl+S` saves immediately, and toolbar insertions preserve the native undo stack (`Ctrl+Z`). With autosave on, edits idle for 1.5s save silently when the document has a path and the IME is not composing, showing "已自动保存"; new documents without a path are not autosaved; a failed save marks the status bar red and keeps the dirty flag. If another program changes the file, unsaved edits bring up a banner offering reload / ignore, while a clean document reloads automatically preserving scroll position and shows "已自动重新加载". In edit mode the two panes scroll together; the preview only swaps changed blocks and the source only repaints changed lines, with documents over 200 KiB degrading automatically (source colouring skipped, preview debounce relaxed).
@@ -133,14 +193,29 @@ Settings has eight pages:
 
 - **General**
   - Appearance: theme (system / dark / light); accent color (`#rrggbb`, empty uses the built-in accent, "Default" clears it); panel opacity (60–100, default 90, main search panel only); UI scale (100 / 110 / 120%, overlay windows such as the screenshot, color picker and pinned image are not scaled). All three apply immediately and propagate to every built-in window.
-  - Launcher: global hotkey, Universal Actions hotkey and toggle, selection-translate hotkey, max results, hide on blur, always on top, launch at login.
+  - Launcher: global hotkey, Universal Actions hotkey and toggle, selection-translate hotkey, max
+    results, hide on blur, always on top, launcher monitor (keep current / follow pointer / follow
+    foreground window / fixed monitor with index 0-15; affects only the search window, centers within
+    the target monitor's work area at its DPI and never overflows; a missing fixed monitor falls back
+    to primary temporarily and returns when reconnected), "Restore focus after cancel" (Esc or the
+    hotkey again hands focus back to the pre-summon window; clicking elsewhere or launching an app
+    never steals focus), launch at login.
     Launch at login writes only efto's own user-level config, no admin rights and no scheduled task: an `efto` value under
     `HKCU\...\CurrentVersion\Run` on Windows, `~/Library/LaunchAgents/app.efto.launcher.plist` (`RunAtLoad`) on macOS;
     both take effect at the next login. The switch applies immediately, no "Save" needed. If the program moves (different
     folder, a rebuilt debug binary), the next start rewrites the config to the current executable; a disabled entry is never
     turned on by that. Disabling efto on Task Manager's Startup tab is a separate mechanism, so Settings still shows it as enabled.
   - Favorite tools: toggle screenshot, clipboard, lock screen, tile windows, shortcut guide, snippets, file buffer, color picker, sticky note and system status; the "Panel order" list below reorders them by dragging the handle on the left (order = panel layout and `Alt+1..9` mapping).
-  - Index: entry sources, auto refresh, registry index, install-folder scan, custom folders.
+  - Index: entry sources, auto refresh, change watching (file changes under the Start Menu and
+    indexed folders update the index incrementally by fingerprint - only changed folders are
+    rescanned, bursts are coalesced over 500 ms; when watching is unavailable it falls back to the
+    interval above and the settings page shows the reason), registry index, install-folder scan,
+    custom folders.
+  - Query habits: off by default. When on it stores, locally only, how often you launched an app
+    for a 1-16 character alphanumeric query word and reorders existing app candidates within the
+    same match level (exact matches are never overtaken; file/time/calc/plugin rows do not move).
+    No commands, paths, plugin params or failures are stored; at most 500 words, entries expire
+    after 31 days, and the Clear button wipes them immediately.
   - Browser bookmarks: whether to search them.
   - Everything: status of the app and `es.exe`; install automatically, or fall back to a manual `es.zip` download / local file (sha256 is still verified).
   - Command execution: see section 13.
@@ -152,7 +227,9 @@ Settings has eight pages:
 - **Plugins**: import plugins, list installed plugins, disable / re-enable each one (disabled plugins drop out of search and can't be triggered; their files stay), open the plugin folder.
 - **Runtimes**: Node.js and Python interpreter paths, with a check button. When left empty, efto auto-detects them from the system PATH at startup; you can still edit them. If a runtime is missing or fails the check, the card shows install guidance and a download link (Node.js LTS; for Python, tick "Add python.exe to PATH" during setup).
 - **Models**: OpenAI-compatible model list and default model for `efto.ai.chat`.
-- **About**: shows the current version.
+- **About**: shows the current version; the Performance probe switch below it is off by default
+  (when on it writes only anonymous session ids, segment names and milliseconds - no query text,
+  nothing uploaded).
 
 Changes apply immediately; hotkey and theme changes propagate to all windows.
 
@@ -178,18 +255,49 @@ efto-cli search "chrome" --limit 5 --json
 efto-cli launch --id <hit-id>
 efto-cli plugins --json
 efto-cli plugin-run <plugin-id> --wait-ms 3000 --json
+efto-cli plugin-init my-plugin
+efto-cli plugin-check my-plugin --json
+efto-cli plugin-dev my-plugin
+efto-cli plugin-grant translate --permissions network --json
 efto-cli run-command "git status" --json
 efto-cli import-shortcuts --file shortcuts.json --json
+efto-cli bench --json --probe on
 efto-cli capabilities --json
 ```
 
-- Exit codes: `0` ok, `1` execution failed, `2` bad arguments, `3` not found.
+- Exit codes: `0` ok, `1` execution failed, `2` bad arguments, `3` not found, `4` plugin execution
+  timed out (terminated by the watchdog; distinct from a normal failure - `plugin-run --json` also
+  carries an `exec_timeout` field).
 - Most subcommands accept `--json` for machine-readable output.
 - `--dry-run` prints the action instead of running it (`launch`, `files`, `action`, `focus`, `run-command`, `import-shortcuts`).
 - `import-shortcuts` takes the same JSON shape as `~/.efto/shortcuts/<exe>.json`:
   `{"app":{"exe":["trae cn.exe"],"name":"Trae"},"groups":[{"name":"Editing","items":[{"keys":"Ctrl+Enter","action":"Insert a new line"}]}]}`.
   Rows merge by group name plus `keys`, imported data wins, and re-importing is idempotent; `capabilities --json` embeds the full example.
 - Use `capabilities --json` to list every subcommand and flag supported by this build.
+- `bench` runs the launcher performance baseline: a fixed 1000-app fixture, 5 warm-up rounds then
+  50 samples per group, 20 independent cold launches, and a JSON report with hardware, version,
+  sample counts, P50/P95, failure counts and the suggested P95 budgets (cache start 500 ms, wake
+  80 ms, input 50 ms, empty-plugin first 150 ms / reuse 30 ms), listing the delta when over budget.
+  The probe is off by default and writes no samples; turn it on under Settings > About > Performance
+  probe or with `EFTO_PERF_PROBE=1` (`bench --probe on|off|auto` overrides per run). Samples hold
+  only an anonymous session id, segment name and milliseconds - never query text.
+  Script entry point: `scripts/bench-launcher.ps1`.
+- `plugin-init <dir>` scaffolds a minimal runnable plugin: `efto-plugin.json`, `main.ts`
+  (TypeScript stripped by the embedded SWC - **no Node/npm/tsc needed**), `README.md`,
+  `efto.d.ts` and `logo.png` (rounded, transparent corners). A non-empty target directory is
+  refused and left untouched. `plugin-check <dir>` validates the manifest, entry, TS transpile
+  and the icon file: `enum` / value `namespace` / decorators / JSX fail with the file and
+  line/column (use a const object instead of `enum`). `plugin-dev <dir>` watches the directory,
+  coalesces changes and replaces the instance only when validation passes, keeping the last
+  good version on failure; each round reports files, stage (manifest / transpile / restart /
+  start) and elapsed time. Ctrl+C or the `--wait-ms N` budget stops watching with no leftover
+  process.
+- `plugin-grant [<plugin-id> --permissions a,b | --revoke]` manages plugin capability grants: with
+  no arguments it lists each plugin's declared and granted scope (`pending_review` marks the ones
+  awaiting confirmation); `--permissions` approves (every entry must be declared in the manifest,
+  otherwise it errors); `--revoke` removes the grant. The CLI is non-interactive: without a grant
+  the controlled capability fails with an explicit error instead of hanging on a prompt. Grants
+  are stored per plugin id plus a content digest in `~/.efto/plugin-grants.json`.
 
 ## 11. Data and Configuration
 

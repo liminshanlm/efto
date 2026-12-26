@@ -589,6 +589,67 @@ pub fn merge_hits(groups: Vec<Vec<SearchHit>>, limit: usize) -> Vec<SearchHit> {
     all
 }
 
+/// 本地查询习惯重排：同一查询词、同一匹配等级（`reason` 相同）的应用行，
+/// 按近 30 天「词 + 目标」成功次数降序重排。
+///
+/// 硬性边界（`docs/specs/2026-12-26-query-learning.md`）：
+/// - **只在应用候选占用的槽位之间交换**：非 App 行（文件/时间/计算/插件/动作/片段…）
+///   的位置一动不动，不会因为重排被顶掉或挤出列表；
+/// - **只调整相同 `reason` 的 App 行**：精确匹配永远不会被模糊结果超越；
+/// - **同分（次数相同）沿用原序**：稳定排序，不制造抖动；
+/// - 学习记录为空、开关关闭（`learning` 传 None）或词不合格时原样返回。
+pub fn apply_query_learning(
+    hits: Vec<SearchHit>,
+    query: &str,
+    learning: Option<&crate::query_learning::QueryLearning>,
+    now: i64,
+) -> Vec<SearchHit> {
+    let Some(learning) = learning else {
+        return hits;
+    };
+    if crate::query_learning::normalize_word(query).is_none() {
+        return hits;
+    }
+    // 先算每个 App 行的计数；没有任何计数就直接原样返回（零成本快路径）
+    let counts: Vec<u32> = hits
+        .iter()
+        .map(|h| {
+            if h.kind == ItemKind::App {
+                learning.count(query, &h.id, now)
+            } else {
+                0
+            }
+        })
+        .collect();
+    if counts.iter().all(|c| *c == 0) {
+        return hits;
+    }
+    // 按 reason 分组：同 reason 的 App 行之间按计数降序稳定排列，再写回它们在列表里的原位置。
+    // 非 App 行与不同 reason 的行位置不变。
+    let mut groups: std::collections::HashMap<String, Vec<usize>> = std::collections::HashMap::new();
+    for (i, h) in hits.iter().enumerate() {
+        if h.kind == ItemKind::App {
+            groups.entry(h.reason.clone()).or_default().push(i);
+        }
+    }
+    let mut out = hits;
+    for slots in groups.values() {
+        if slots.len() < 2 {
+            continue;
+        }
+        // 该组内的行按计数降序稳定排序（相等时保持原槽位顺序）
+        let mut order: Vec<usize> = slots.clone();
+        order.sort_by(|a, b| counts[*b].cmp(&counts[*a]));
+        let rows: Vec<SearchHit> = slots.iter().map(|i| out[*i].clone()).collect();
+        // rows[k] 是 slots[k] 槽位原来的行；把 order[k] 对应的行写回 slots[k]
+        for (slot, src) in slots.iter().zip(order.iter()) {
+            let pos = slots.iter().position(|s| s == src).unwrap_or(0);
+            out[*slot] = rows[pos].clone();
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1146,5 +1207,193 @@ mod tests {
     #[allow(dead_code)]
     fn unused_manifest_helper(m: PluginManifest) -> String {
         m.name
+    }
+
+    // ---------- 本地查询习惯学习（spec 2026-12-26-query-learning） ----------
+
+    /// 一条"复制型"计算行。故意把 payload 先绑到局部变量：check-frontend.js 用
+    /// `SearchHit::new(ItemKind::X ... HitPayload::CopyText {` 的相邻文本启发式
+    /// 判断"构造点"，测试夹具不该被当成真实构造点（否则误报 app 行要进 isCopy）。
+    fn calc_copy_fixture() -> SearchHit {
+        let payload = HitPayload::CopyText {
+            text: "42".into(),
+            echo: serde_json::Value::Null,
+        };
+        SearchHit::new(ItemKind::Calc, "calc:1", "42", 400.0, payload)
+            .reason(MatchReason::Exact)
+    }
+
+    /// 构造两条同匹配等级的应用结果 + 一条其它来源行，用来验证重排边界。
+    fn learning_fixture() -> Vec<SearchHit> {
+        let a = SearchHit::new(
+            ItemKind::App,
+            "app-a",
+            "Vendor App A",
+            500.0,
+            HitPayload::Launch {
+                target: LaunchTarget::exe("C:\\a\\a.exe"),
+            },
+        )
+        .reason(MatchReason::Subsequence);
+        let b = SearchHit::new(
+            ItemKind::App,
+            "app-b",
+            "Vendor App B",
+            500.0,
+            HitPayload::Launch {
+                target: LaunchTarget::exe("C:\\a\\b.exe"),
+            },
+        )
+        .reason(MatchReason::Subsequence);
+        vec![a, b]
+    }
+
+    #[test]
+    fn learning_promotes_second_app_after_two_successes() {
+        use crate::query_learning::QueryLearning;
+        let now = 1_800_000_000_i64;
+        let mut l = QueryLearning::default();
+        // 固定时钟下对 v 连续选择次位应用（app-b）两次
+        l.record_success("v", "app-b", now);
+        l.record_success("v", "app-b", now + 10);
+        assert_eq!(l.count("v", "app-b", now + 20), 2);
+        // 别的词的学习计数不变
+        assert_eq!(l.count("x", "app-b", now + 20), 0);
+        let hits = learning_fixture();
+        let out = apply_query_learning(hits, "v", Some(&l), now + 20);
+        assert_eq!(out[0].id, "app-b", "次位应用应升到首位");
+        assert_eq!(out[1].id, "app-a");
+        // 同一份记录对别的词不生效：顺序保持
+        let hits = learning_fixture();
+        let other = apply_query_learning(hits, "x", Some(&l), now + 20);
+        assert_eq!(other[0].id, "app-a");
+        assert_eq!(other[1].id, "app-b");
+    }
+
+    #[test]
+    fn learning_expires_after_31_days_and_clears() {
+        use crate::query_learning::QueryLearning;
+        use crate::usage::DAY_SECONDS;
+        let now = 1_800_000_000_i64;
+        let mut l = QueryLearning::default();
+        l.record_success("v", "app-b", now);
+        l.record_success("v", "app-b", now + 1);
+        let out = apply_query_learning(learning_fixture(), "v", Some(&l), now + 2);
+        assert_eq!(out[0].id, "app-b");
+        // 31 天后恢复基础排序
+        let expired = apply_query_learning(
+            learning_fixture(),
+            "v",
+            Some(&l),
+            now + 31 * DAY_SECONDS,
+        );
+        assert_eq!(expired[0].id, "app-a", "过期后恢复原序");
+        // 关闭（None）恢复原序
+        let off = apply_query_learning(learning_fixture(), "v", None, now + 2);
+        assert_eq!(off[0].id, "app-a");
+        // 清空后恢复原序
+        l.clear();
+        let cleared = apply_query_learning(learning_fixture(), "v", Some(&l), now + 2);
+        assert_eq!(cleared[0].id, "app-a");
+    }
+
+    #[test]
+    fn learning_keeps_exact_above_fuzzy_and_other_sources_fixed() {
+        use crate::query_learning::QueryLearning;
+        let now = 1_800_000_000_i64;
+        let mut l = QueryLearning::default();
+        // 让模糊行（subsequence）拿很多次成功
+        for _ in 0..10 {
+            l.record_success("v", "app-fuzzy", now);
+        }
+        let exact = SearchHit::new(
+            ItemKind::App,
+            "app-exact",
+            "V",
+            1000.0,
+            HitPayload::Launch {
+                target: LaunchTarget::exe("C:\\e\\v.exe"),
+            },
+        )
+        .reason(MatchReason::Exact);
+        let fuzzy = SearchHit::new(
+            ItemKind::App,
+            "app-fuzzy",
+            "Vendor Thing",
+            500.0,
+            HitPayload::Launch {
+                target: LaunchTarget::exe("C:\\e\\f.exe"),
+            },
+        )
+        .reason(MatchReason::Subsequence);
+        let calc = calc_copy_fixture();
+        let file = SearchHit::new(
+            ItemKind::File,
+            "file:1",
+            "v.txt",
+            300.0,
+            HitPayload::Open {
+                path: "C:\\v.txt".into(),
+            },
+        )
+        .reason(MatchReason::Subsequence);
+        let hits = vec![exact, fuzzy, file, calc];
+        let out = apply_query_learning(hits, "v", Some(&l), now);
+        assert_eq!(out[0].id, "app-exact", "精确匹配不被模糊结果超越");
+        assert_eq!(out[1].id, "app-fuzzy");
+        assert_eq!(out[2].id, "file:1", "文件位置不变");
+        assert_eq!(out[3].id, "calc:1", "计算位置不变");
+    }
+
+    #[test]
+    fn learning_leaves_non_app_slots_untouched_even_between_apps() {
+        use crate::query_learning::QueryLearning;
+        let now = 1_800_000_000_i64;
+        let mut l = QueryLearning::default();
+        for _ in 0..5 {
+            l.record_success("v", "app-b", now);
+        }
+        let mk = |id: &str, score: f32| {
+            SearchHit::new(
+                ItemKind::App,
+                id,
+                format!("App {id}"),
+                score,
+                HitPayload::Launch {
+                    target: LaunchTarget::exe(format!("C:\\{id}.exe")),
+                },
+            )
+            .reason(MatchReason::Prefix)
+        };
+        let plugin = SearchHit::new(
+            ItemKind::Plugin,
+            "plugin:x",
+            "Plugin X",
+            800.0,
+            HitPayload::Plugin {
+                plugin_id: "x".into(),
+                cmd: "".into(),
+                feature: "".into(),
+            },
+        )
+        .reason(MatchReason::Prefix);
+        let hits = vec![mk("app-a", 500.0), plugin.clone(), mk("app-b", 500.0)];
+        let out = apply_query_learning(hits, "v", Some(&l), now);
+        assert_eq!(out[1].id, "plugin:x", "插件槽位不动");
+        assert_eq!(out[0].id, "app-b", "应用槽位之间互换");
+        assert_eq!(out[2].id, "app-a");
+    }
+
+    #[test]
+    fn learning_ties_keep_original_order() {
+        use crate::query_learning::QueryLearning;
+        let now = 1_800_000_000_i64;
+        let mut l = QueryLearning::default();
+        l.record_success("v", "app-a", now);
+        l.record_success("v", "app-b", now);
+        // 同分（都 1 次）→ 沿用原序
+        let out = apply_query_learning(learning_fixture(), "v", Some(&l), now);
+        assert_eq!(out[0].id, "app-a");
+        assert_eq!(out[1].id, "app-b");
     }
 }

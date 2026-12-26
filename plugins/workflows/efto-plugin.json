@@ -1,0 +1,14 @@
+{
+  "name": "workflows",
+  "version": "0.1.0",
+  "permissions": ["context"],
+  "engines": { "efto": ">=0.1.0" },
+  "description": "轻量串行工作流：把 1–10 个可编排文本动作按顺序组合（常量或上一步输出作输入），保存名称与触发词，逐步复核权限后串行执行；失败或取消即停",
+  "main": "main.ts",
+  "logo": "logo.png",
+  "author": { "name": "efto" },
+  "cmds": [
+    { "type": "input", "label": "工作流", "cmd": "工作流" },
+    { "type": "input", "label": "workflow", "cmd": "wf" }
+  ]
+}

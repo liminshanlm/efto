@@ -61,10 +61,49 @@ pub struct AppData {
     pub file_grants: crate::fileapi::FileGrants,
     /// 通用动作抓取到的选中文本（最近一次）。
     pub selection: Mutex<Option<String>>,
+    /// 上下文会话引用（通用动作 / 显式选取文件）：类型、来源与不透明引用，取消即释放。
+    pub context_refs: Mutex<efto_core::context::ContextRefs>,
+    /// 插件声明式视图（列表/表单）的待结算请求（同一时刻最多一个）。
+    pub plugin_view: Mutex<crate::plugin_view::ViewState>,
     /// 剪贴板图片缩略图缓存：图片路径 → data URL。
     clip_thumbs: Mutex<std::collections::HashMap<String, String>>,
     /// 系统状态采集的上一轮基线（CPU / 进程差分用）。
     pub sysstat: Mutex<crate::sysstat::Baseline>,
+    /// 启动器性能探针：默认关闭，关闭时不写任何样本文件。
+    pub perf: Mutex<crate::perf::PerfProbe>,
+    /// 本地查询习惯学习（默认关闭；关闭时既不读也不写）。
+    pub query_learning: Mutex<efto_core::query_learning::QueryLearning>,
+    /// 索引快照代次：只接受代次更大的提交，晚到的旧扫描不覆盖内存与磁盘缓存。
+    pub index_generation: Mutex<efto_core::apps::watch::GenerationBoard>,
+    /// 索引监听是否可用（监听失败回退定时策略时置 false，界面提示用）。
+    pub index_watch: Mutex<IndexWatchState>,
+    /// 插件权限授权表（按插件 id + 内容摘要保存，见 `core::plugins::grants`）。
+    pub plugin_grants: Mutex<efto_core::plugins::GrantsFile>,
+    /// 内容摘要缓存：插件 id → (根目录, 摘要)。根目录变了要重算。
+    grant_digests: Mutex<std::collections::HashMap<String, (String, String)>>,
+    /// 跨插件显式传递的待领取引用（一次性，60 秒有效）。
+    pub pipeline: Mutex<efto_core::plugins::pipeline::OfferBoard>,
+    /// 挂起的 `efto.pipeline.take`（等用户选定接收方）。
+    pub pipeline_take: Mutex<Option<crate::pipeline::PendingTake>>,
+    /// 结果偏好（精确别名 / 固定首选 / 隐藏）：按稳定 ID 存，不改源清单。
+    pub result_prefs: Mutex<efto_core::result_prefs::ResultPrefs>,
+    /// 轻量串行工作流（名称 + 触发词 + 1–10 步）。
+    pub workflows: Mutex<crate::workflow::WorkflowStore>,
+    /// 工作流取消标记（运行期间按 Esc 置 true）。
+    pub workflow_cancel: std::sync::atomic::AtomicBool,
+}
+
+/// 索引监听的运行状态，供设置页显示"已回退定时策略"之类提示。
+#[derive(Debug, Clone, Default)]
+pub struct IndexWatchState {
+    /// 监听是否在跑（false = 已回退到只靠定时/手动重建）
+    pub watching: bool,
+    /// 最近一次监听/扫描失败的原因（界面提示与日志用）
+    pub last_error: Option<String>,
+    /// 最近一次增量提交的代次
+    pub last_generation: u64,
+    /// 最近一次增量提交的条目数
+    pub last_count: usize,
 }
 
 pub type Shared = Arc<AppData>;
@@ -129,6 +168,13 @@ impl AppData {
         registry.set_cmd_aliases(settings.cmd_aliases.clone());
         registry.set_disabled(&settings.disabled_plugins);
         load_dynamic_items(&mut registry);
+        let perf = crate::perf::PerfProbe::new(settings.perf_probe_enabled);
+        let learning = if settings.query_learning_enabled {
+            efto_core::query_learning::QueryLearning::load()
+        } else {
+            efto_core::query_learning::QueryLearning::default()
+        };
+        let grants = efto_core::plugins::GrantsFile::load(&Self::grants_path());
         Self {
             settings: Mutex::new(settings),
             index: RwLock::new(index),
@@ -150,8 +196,23 @@ impl AppData {
             notes: Mutex::new(crate::notes::NoteStore::load()),
             file_grants: crate::fileapi::FileGrants::new(),
             selection: Mutex::new(None),
+            context_refs: Mutex::new(efto_core::context::ContextRefs::new()),
+            plugin_view: Mutex::new(crate::plugin_view::ViewState::new()),
             clip_thumbs: Mutex::new(std::collections::HashMap::new()),
             sysstat: Mutex::new(crate::sysstat::Baseline::default()),
+            perf: Mutex::new(perf),
+            query_learning: Mutex::new(learning),
+            index_generation: Mutex::new(efto_core::apps::watch::GenerationBoard::new()),
+            index_watch: Mutex::new(IndexWatchState::default()),
+            plugin_grants: Mutex::new(grants),
+            grant_digests: Mutex::new(std::collections::HashMap::new()),
+            pipeline: Mutex::new(efto_core::plugins::pipeline::OfferBoard::new()),
+            pipeline_take: Mutex::new(None),
+            result_prefs: Mutex::new(efto_core::result_prefs::ResultPrefs::load(
+                &efto_core::fsutil::data_root().join("result-prefs.json"),
+            )),
+            workflows: Mutex::new(crate::workflow::WorkflowStore::load()),
+            workflow_cancel: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -159,12 +220,60 @@ impl AppData {
     pub fn rebuild(&self) -> ScanReport {
         let settings = self.settings.lock().clone();
         let usage = self.usage.lock().clone();
+        let generation = {
+            let mut board = self.index_generation.lock();
+            board.begin()
+        };
         let (index, report) = Indexer::build(&settings, &usage);
-        let _ = Indexer::save_cache(&index, &report);
+        // 按代次提交：构建期间如果有更晚的代次已落地（增量监听抢先），这次旧扫描作废，
+        // 内存与磁盘缓存都不倒退。
+        if !self.commit_index_snapshot(generation, index, report.clone()) {
+            tracing::debug!("旧的索引重建（代次 {generation}）晚到，已丢弃");
+            let current = self.report.lock().clone();
+            return current;
+        }
         self.reload_plugins();
-        *self.index.write() = index;
-        *self.report.lock() = report.clone();
         report
+    }
+
+    /// 按代次提交索引快照：只有代次严格大于当前值才更新内存与磁盘缓存。
+    ///
+    /// 写盘失败的诊断只记日志：内存索引仍按新快照生效，用户在本次会话不受影响。
+    pub fn commit_index_snapshot(
+        &self,
+        generation: u64,
+        index: efto_core::apps::indexer::AppIndex,
+        report: ScanReport,
+    ) -> bool {
+        self.commit_index_snapshot_inner(generation, index, report, true)
+    }
+
+    /// 提交实现；`persist=false` 只用于单测（避免把测试夹具写进用户真实缓存）。
+    fn commit_index_snapshot_inner(
+        &self,
+        generation: u64,
+        index: efto_core::apps::indexer::AppIndex,
+        report: ScanReport,
+        persist: bool,
+    ) -> bool {
+        {
+            let mut board = self.index_generation.lock();
+            if !board.commit(generation) {
+                return false;
+            }
+        }
+        let count = index.len();
+        if persist {
+            if let Err(e) = Indexer::save_cache(&index, &report) {
+                tracing::warn!("索引缓存写入失败（本次以内存快照为准）: {e}");
+            }
+        }
+        *self.index.write() = index;
+        *self.report.lock() = report;
+        let mut w = self.index_watch.lock();
+        w.last_generation = generation;
+        w.last_count = count;
+        true
     }
 
     /// 只重新发现插件，不动应用索引。插件启停 / 导入后调用。
@@ -258,6 +367,115 @@ impl AppData {
         }
     }
 
+    /// 记一次「用词 `query` 成功启动了目标 `target_id`」到本地查询习惯。
+    ///
+    /// 只在开关打开时做；只接受 1–16 位字母数字词（`normalize_word`），命令/路径/插件参数
+    /// 与失败记录一律不进这个文件。存储异常只记诊断，不影响搜索。
+    pub fn record_query_success(&self, query: &str, target_id: &str) {
+        let enabled = self.settings.lock().query_learning_enabled;
+        if !enabled {
+            return;
+        }
+        let now = efto_core::apps::indexer::unix_now();
+        let mut l = self.query_learning.lock();
+        if !l.record_success(query, target_id, now) {
+            return;
+        }
+        if let Err(e) = l.save() {
+            tracing::warn!("查询习惯保存失败（本次仅内存生效）: {e}");
+        }
+    }
+
+    /// 清空本地查询习惯（设置页「清空」）。只清内存与文件，不影响其它使用记录。
+    pub fn clear_query_learning(&self) {
+        let mut l = self.query_learning.lock();
+        l.clear();
+        if let Err(e) = l.save() {
+            tracing::warn!("查询习惯清空失败: {e}");
+        }
+    }
+
+    /// 开关切换后重载/清空内存里的学习记录。
+    // ------------------------------------------------------------------
+    // 插件权限授权（spec 2026-12-26-plugin-grants）
+    // ------------------------------------------------------------------
+
+    /// 授权表落盘路径：`~/.efto/plugin-grants.json`。
+    pub fn grants_path() -> std::path::PathBuf {
+        efto_core::fsutil::data_root().join("plugin-grants.json")
+    }
+
+    /// 某插件当前的内容摘要（按根目录缓存；根目录变了要重算）。
+    pub fn grant_digest(&self, plugin: &str, root: &std::path::Path) -> String {
+        let key = root.to_string_lossy().to_string();
+        {
+            let cache = self.grant_digests.lock();
+            if let Some((r, d)) = cache.get(plugin) {
+                if *r == key {
+                    return d.clone();
+                }
+            }
+        }
+        let digest = efto_core::plugins::grants::content_digest(root);
+        self.grant_digests
+            .lock()
+            .insert(plugin.to_string(), (key, digest.clone()));
+        digest
+    }
+
+    /// 根目录内容变化后清掉摘要缓存（插件重载 / 目录变更时调用）。
+    pub fn invalidate_grant_digest(&self, plugin: Option<&str>) {
+        let mut cache = self.grant_digests.lock();
+        match plugin {
+            Some(id) => {
+                cache.remove(id);
+            }
+            None => cache.clear(),
+        }
+    }
+
+    /// 批准某插件的权限（用当前内容摘要保存）。
+    pub fn approve_plugin_grants(
+        &self,
+        plugin: &str,
+        root: &std::path::Path,
+        granted: &[efto_core::plugins::Permission],
+    ) -> Result<(), String> {
+        let digest = efto_core::plugins::grants::content_digest(root);
+        self.grant_digests
+            .lock()
+            .insert(plugin.to_string(), (root.to_string_lossy().to_string(), digest.clone()));
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut grants = self.plugin_grants.lock();
+        grants.approve(plugin, &digest, granted, now)?;
+        grants.save(&Self::grants_path())
+    }
+
+    /// 撤销某插件的授权（整条删除并落盘）。
+    pub fn revoke_plugin_grants(&self, plugin: &str) -> bool {
+        let mut grants = self.plugin_grants.lock();
+        let changed = grants.revoke(plugin);
+        if changed {
+            if let Err(e) = grants.save(&Self::grants_path()) {
+                tracing::warn!("权限授权表落盘失败: {e}");
+            }
+        }
+        changed
+    }
+
+    /// 开关切换后重载/清空内存里的学习记录。
+    pub fn apply_query_learning_enabled(&self, on: bool) {
+        let mut l = self.query_learning.lock();
+        if on {
+            *l = efto_core::query_learning::QueryLearning::load();
+        } else {
+            l.clear();
+        }
+    }
+
     /// 清空"最近使用"（默认面板上的清除按钮）。
     pub fn clear_recent(&self) {
         let mut recent = self.recent.lock();
@@ -345,7 +563,7 @@ impl AppData {
         } else {
             Some(&snippets)
         };
-        if bookmarks_enabled && !query.trim().is_empty() {
+        let hits = if bookmarks_enabled && !query.trim().is_empty() {
             let mut store = self.bookmarks.lock();
             store.refresh();
             efto_core::search::SearchService::query_with_sources(
@@ -369,7 +587,27 @@ impl AppData {
                 Some(&settings),
                 snippet_ref,
             )
-        }
+        };
+        // 用户偏好（spec 2026-12-26-result-preferences）：隐藏 → 精确别名 → 显式固定。
+        // 特殊入口判定已在 `query_with_sources` 内部先跑（命令 / 网页搜索 / 系统设置前缀），
+        // 所以这里只影响普通查询的结果顺序与存在性。
+        let prefs = self.result_prefs.lock().clone();
+        let hits = efto_core::result_prefs::apply_prefs(hits, query, &prefs);
+        // 本地查询习惯重排：只在同词同匹配等级的应用槽位内交换，非应用行位置不动。
+        let hits = if settings.query_learning_enabled && !query.trim().is_empty() {
+            let learning = self.query_learning.lock();
+            efto_core::search::service::apply_query_learning(
+                hits,
+                query,
+                Some(&learning),
+                efto_core::apps::indexer::unix_now(),
+            )
+        } else {
+            hits
+        };
+        // 显式固定首选：**在学习之后**再抬一次，保证「固定 > 学习」是绝对的
+        // （学习会把固定到组首的行换走，见 result_prefs 测试）。
+        efto_core::result_prefs::apply_pin(hits, query, &prefs)
     }
 
     /// 剪贴板图片缩略图（96px PNG data URL）。按路径缓存，失败不缓存。
@@ -661,5 +899,239 @@ mod tests {
         assert!(!autofill_with(&mut s, |_| None));
         assert!(s.node_path.is_none());
         assert!(s.python_path.is_none());
+    }
+
+    /// 按代次提交：晚到的旧扫描被丢弃，内存索引不倒退。
+    #[test]
+    fn stale_index_generation_does_not_overwrite_newer_snapshot() {
+        let d = data();
+        let g1 = d.index_generation.lock().begin();
+        let g2 = d.index_generation.lock().begin();
+        assert!(g2 > g1, "发号器必须递增：{g1} then {g2}");
+
+        let mut newer = efto_core::apps::indexer::AppIndex::empty();
+        // 用一条构造的应用条目代表"新快照"
+        let mut e = efto_core::apps::model::AppEntry::new(
+            "Newer",
+            efto_core::apps::model::LaunchTarget::exe("C:\\newer.exe"),
+            efto_core::apps::model::AppSource::StartMenu,
+        );
+        e.finalize();
+        newer = efto_core::apps::indexer::AppIndex::from_entries(vec![e]);
+        let report = ScanReport::default();
+
+        assert!(d.commit_index_snapshot_inner(g2, newer.clone(), report.clone(), false));
+        assert_eq!(d.index.read().len(), newer.len());
+        assert!(d.commit_index_snapshot_inner(g2, newer.clone(), report.clone(), false) == false,
+            "同代次重复提交必须被拒绝");
+
+        // 旧代次晚到：不得覆盖
+        let older = efto_core::apps::indexer::AppIndex::from_entries(vec![]);
+        assert!(
+            !d.commit_index_snapshot_inner(g1, older, report.clone(), false),
+            "旧代次必须被拒绝"
+        );
+        assert_eq!(d.index.read().len(), newer.len(), "内存索引不得倒退");
+        assert_eq!(d.index_watch.lock().last_generation, g2);
+    }
+
+    /// 监听状态默认未运行，可通过锁读到最近一次错误/代次。
+    #[test]
+    fn index_watch_state_starts_idle() {
+        let d = data();
+        let w = d.index_watch.lock();
+        assert!(!w.watching);
+        assert!(w.last_error.is_none());
+        assert_eq!(w.last_generation, 0);
+    }
+
+    /// 宿主级增量链路：目录里新增快捷方式后，一轮 poll + 代次提交让搜索立刻查到，
+    /// 且旧代次提交不得把快照退回去（磁盘缓存不写，避免污染用户 ~/.efto）。
+    #[test]
+    fn incremental_poll_makes_new_shortcut_searchable_through_host_snapshot() {
+        use efto_core::apps::watch::{scan_dir, IncrementalIndex};
+        let d = data();
+        let dir = tempfile::tempdir().unwrap();
+        let ignore = efto_core::apps::startmenu::IgnoreMatcher::new(&[]);
+        let mut inc = IncrementalIndex::new();
+        let dirs = vec![(dir.path().to_path_buf(), usize::MAX)];
+        let scanner = |p: &std::path::Path, depth: usize| scan_dir(p, &ignore, depth);
+        let g1 = d.index_generation.lock().begin();
+        inc.poll(&dirs, scanner);
+        let idx = efto_core::apps::indexer::AppIndex::from_entries(inc.raw_entries());
+        assert!(d.commit_index_snapshot_inner(g1, idx, ScanReport::default(), false));
+        assert!(
+            d.search("zzz widget", Some(5))
+                .iter()
+                .all(|h| h.title != "Zzz Widget"),
+            "未新增前不该搜到该条目"
+        );
+
+        // 新增一个 .url 快捷方式
+        let p = dir.path().join("Zzz Widget.url");
+        std::fs::write(
+            &p,
+            "[InternetShortcut]\r\nURL=https://example.com/zzz\r\nFriendlyName=Zzz Widget\r\n",
+        )
+        .unwrap();
+        let out = inc.poll(&dirs, scanner);
+        assert!(out.changed);
+        let g2 = d.index_generation.lock().begin();
+        let idx2 = efto_core::apps::indexer::AppIndex::from_entries(inc.raw_entries());
+        assert!(d.commit_index_snapshot_inner(g2, idx2, ScanReport::default(), false));
+        let hits = d.search("zzz widget", Some(5));
+        assert!(
+            hits.iter().any(|h| h.title == "Zzz Widget"),
+            "新增快捷方式应可搜到：{hits:?}"
+        );
+        // 旧代次晚到不得覆盖
+        let empty = efto_core::apps::indexer::AppIndex::default();
+        assert!(!d.commit_index_snapshot_inner(g1, empty, ScanReport::default(), false));
+        let hits = d.search("zzz widget", Some(5));
+        assert!(hits.iter().any(|h| h.title == "Zzz Widget"), "快照不得倒退");
+    }
+
+    /// 查询习惯学习默认关闭：关闭时启动不读、记录不写。
+    #[test]
+    fn query_learning_disabled_by_default_and_records_nothing() {
+        let d = data();
+        assert!(!d.settings.lock().query_learning_enabled);
+        d.record_query_success("v", "app-b");
+        assert!(d.query_learning.lock().is_empty());
+    }
+
+    /// 开关打开也只收 1–16 位字母数字词：命令、路径、插件参数一律不落盘。
+    #[test]
+    fn query_learning_rejects_commands_paths_and_params_even_when_enabled() {
+        let d = data();
+        d.settings.lock().query_learning_enabled = true;
+        for bad in ["> ipconfig", "C:\\Users\\a", "git:status", "v s", ""] {
+            d.record_query_success(bad, "app-b");
+        }
+        assert!(
+            d.query_learning.lock().is_empty(),
+            "不合格的查询不得写入：{:?}",
+            d.query_learning.lock().len()
+        );
+    }
+
+    /// 验收 3：取消后旧引用失效（宿主 state 侧同一份 ContextRefs 语义）。
+    #[test]
+    fn context_session_cancel_invalidates_old_reference() {
+        let d = data();
+        let (id1, actions) = {
+            let mut refs = d.context_refs.lock();
+            let s = refs
+                .open_text(
+                    "https://example.com",
+                    efto_core::context::ContextSource::Selection,
+                    false,
+                    false,
+                )
+                .expect("URL 应建会话");
+            (s.ref_.id, s.summary().actions)
+        };
+        assert!(actions.iter().any(|a| a == "open"), "{actions:?}");
+        // 取消：释放引用，旧 id 立即失效
+        assert_eq!(d.context_refs.lock().cancel(), Some(id1));
+        let err = d
+            .context_refs
+            .lock()
+            .authorize(Some(id1), "open")
+            .unwrap_err();
+        assert!(err.contains("取消") || err.contains("过期"), "{err}");
+        // 新会话是新 id，旧 id 仍不可用
+        let id2 = {
+            let mut refs = d.context_refs.lock();
+            refs.open_text("hello", efto_core::context::ContextSource::Selection, false, false)
+                .unwrap()
+                .ref_
+                .id
+        };
+        assert!(id2 > id1);
+        assert!(d.context_refs.lock().authorize(Some(id1), "copy").is_err());
+        assert!(d.context_refs.lock().authorize(Some(id2), "copy").is_ok());
+    }
+
+    /// 文件上下文只接受显式选取的文件：文本里的路径不建文件会话。
+    #[test]
+    fn text_path_is_never_classified_as_file_context() {
+        let d = data();
+        let mut refs = d.context_refs.lock();
+        let s = refs
+            .open_text("C:\\Windows\\System32\\notepad.exe", efto_core::context::ContextSource::Selection, false, false)
+            .expect("文本路径应作为文本建会话");
+        assert_eq!(s.ref_.kind, efto_core::context::ContextKind::Text);
+        assert_ne!(s.ref_.kind, efto_core::context::ContextKind::File);
+        assert!(s.summary().actions.iter().any(|a| a == "copy"));
+        assert!(!s.summary().actions.iter().any(|a| a == "reveal"));
+    }
+
+    /// 验收 1（state 侧）：固定首选优先于习惯学习 —— 即使学习把另一个目标计了高次，
+    /// 固定那个仍在组首。
+    #[test]
+    fn pin_outranks_query_learning_in_search() {
+        let d = data();
+        // 找两条 App 结果做夹具（依赖本机索引；没有就跳过）
+        let hits = d.search("a", Some(50));
+        let apps: Vec<_> = hits
+            .iter()
+            .filter(|h| h.kind == efto_core::ItemKind::App)
+            .cloned()
+            .collect();
+        if apps.len() < 2 {
+            println!("本机没有两条可匹配 'a' 的应用，跳过");
+            return;
+        }
+        let target = apps.last().unwrap().clone();
+        // 让另一个目标被"学习"很多次
+        d.settings.lock().query_learning_enabled = true;
+        for _ in 0..5 {
+            d.record_query_success("a", &apps[0].id);
+        }
+        // 固定 target 为 "a" 的首选
+        {
+            let mut p = d.result_prefs.lock();
+            p.add_pin("a", &target).unwrap();
+        }
+        let hits2 = d.search("a", Some(50));
+        let first_app = hits2
+            .iter()
+            .find(|h| h.kind == efto_core::ItemKind::App)
+            .cloned();
+        let first_app = first_app.expect("应有 App 结果");
+        assert_eq!(
+            first_app.id, target.id,
+            "显式固定必须优先于习惯学习（学习把 {} 计了 5 次）",
+            apps[0].id
+        );
+    }
+
+    /// 验收 2（state 侧）：隐藏后搜索不出，恢复后又能搜到（原序不变仍按分数）。
+    #[test]
+    fn hidden_target_disappears_and_returns_after_unhide() {
+        let d = data();
+        let hits = d.search("a", Some(50));
+        let Some(target) = hits
+            .iter()
+            .find(|h| h.kind == efto_core::ItemKind::App)
+            .cloned()
+        else {
+            println!("本机没有可匹配 'a' 的应用，跳过");
+            return;
+        };
+        {
+            let mut p = d.result_prefs.lock();
+            p.hide(&target.id);
+        }
+        let hidden = d.search("a", Some(50));
+        assert!(
+            !hidden.iter().any(|h| h.id == target.id),
+            "隐藏的目标不应出现在结果里"
+        );
+        // 恢复
+        d.result_prefs.lock().unhide(&target.id);
+        let back = d.search("a", Some(50));
+        assert!(back.iter().any(|h| h.id == target.id), "取消隐藏后应重新出现");
     }
 }

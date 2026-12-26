@@ -11,16 +11,25 @@
 //!
 //! 该 crate 不依赖 tauri / v8，可以被 CLI 或测试直接驱动。
 
+pub mod actions;
 pub mod apps;
 pub mod autostart;
+pub mod bench;
 pub mod bookmarks;
 pub mod clipboard;
 pub mod config;
+pub mod context;
 pub mod error;
 pub mod exec;
 pub mod fsutil;
 pub mod hosts;
 pub mod plugins;
+pub mod plugin_view;
+pub mod placement;
+pub mod query_learning;
+pub mod result_prefs;
+pub mod workflow;
+pub mod portable;
 pub mod recent;
 pub mod search;
 pub mod shortcuts;

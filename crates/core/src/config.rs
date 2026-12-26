@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::fsutil;
+use crate::placement::MonitorPlacement;
 
 /// 一个 OpenAI 兼容的模型配置（`POST {base_url}/chat/completions`）。
 ///
@@ -475,6 +476,21 @@ pub struct Settings {
     pub shot_also_save_on_copy: bool,
     /// 截图时鼠标下窗口/控件自动识别模式：`off` / `window` / `smart`。
     pub shot_detect_mode: ShotDetectMode,
+    /// 性能探针（启动器性能基线与回归）：开启后只记录匿名会话编号、分段名与毫秒数，
+    /// 不采集查询词、不上传。默认关闭；基准脚本用环境变量 `EFTO_PERF_PROBE=1` 亦可开启。
+    pub perf_probe_enabled: bool,
+    /// 本地查询习惯学习：同一缩写词下记住"哪个应用被选过几次"，只用于同匹配等级内重排。
+    /// 默认关闭（避免本地留存输入）；只记 1–16 位字母数字词与目标 id，不记命令/路径/失败。
+    pub query_learning_enabled: bool,
+    /// 主窗口定位模式：`current`（沿用现状，默认）/ `pointer`（跟随指针）/
+    /// `foreground`（跟随前台窗口）/ `fixed`（固定显示器，见 `fixed_monitor`）。
+    /// 只影响主窗口，不改截图、钉图与独立插件窗口。
+    pub monitor_placement: MonitorPlacement,
+    /// 固定显示器的编号（从 0 起，按系统枚举顺序）。拔掉时临时回退主屏、不修改本值。
+    pub fixed_monitor: usize,
+    /// 主动取消（Esc / 再按热键）后把焦点还给唤起前的窗口（仅当焦点仍属启动器且原窗口有效）。
+    /// 失焦隐藏与启动新应用时不抢焦点。
+    pub restore_focus_on_cancel: bool,
 }
 
 /// efto 自带工具的 id，顺序即设置页的基础顺序。当前 Windows / macOS 提供同一批；
@@ -622,6 +638,11 @@ impl Default for Settings {
             shot_long_name_template: DEFAULT_SHOT_LONG_NAME_TEMPLATE.into(),
             shot_also_save_on_copy: false,
             shot_detect_mode: ShotDetectMode::default(),
+            perf_probe_enabled: false,
+            query_learning_enabled: false,
+            monitor_placement: MonitorPlacement::default(),
+            fixed_monitor: 0,
+            restore_focus_on_cancel: true,
         }
     }
 }
@@ -648,6 +669,7 @@ impl Settings {
                     v.normalize_web_searches();
                     v.normalize_tool_hotkeys();
                     v.normalize_shot_settings();
+                    v.normalize_monitor_placement();
                     v.normalize_appearance();
                     v
                 }
@@ -739,6 +761,15 @@ impl Settings {
             long
         };
         self.shot_detect_mode = ShotDetectMode::from_raw(self.shot_detect_mode.as_str());
+    }
+
+    /// 收敛主窗口定位设置：模式不认识回落 `current`（默认），固定屏编号限 0..=15。
+    pub fn normalize_monitor_placement(&mut self) {
+        self.monitor_placement =
+            crate::placement::MonitorPlacement::from_raw(self.monitor_placement.as_str());
+        if self.fixed_monitor > 15 {
+            self.fixed_monitor = 0;
+        }
     }
 
     /// 已收敛的命令超时。

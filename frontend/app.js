@@ -23,6 +23,33 @@
   var active = 0;
   var timer = null;
   var busy = false;
+  // 性能探针：只有宿主给了会话编号（探针开启）才上报，只发分段名与毫秒数，绝不带查询词。
+  var perfSession = null;
+  var inputPerfAt = 0;
+  function perfReport(name, ms) {
+    if (!perfSession || !isFinite(ms) || ms < 0) return;
+    invoke('perf_report', { session: perfSession, name: name, ms: ms }).catch(function () {});
+  }
+  // 查询代次闸门：输入变化让旧请求/旧结果/旧行失效，Enter 复用同代在途请求。
+  var Gate = window.EftoQueryGate || {
+    createSearchGate: function () {
+      return {
+        token: function () { return { gen: 0, req: 0 }; },
+        bumpQuery: function () {}, invalidateRequests: function () {},
+        begin: function () { return { reused: false }; },
+        succeed: function () { return { accepted: true, run: false }; },
+        fail: function () { return { accepted: true, run: false }; },
+        pend: function () { return false; }, adoptHits: function () {},
+        isFresh: function () { return true; }, canFallback: function () { return false; },
+        isStaleRow: function () { return false; }, acceptFile: function () { return false; },
+        isCurrent: function () { return true; }, gen: function () { return 0; },
+        hitsGen: function () { return 0; }
+      };
+    },
+    enterBlockedByIme: function () { return false; },
+    appendFileHits: function (b, e, a) { return { hits: b.concat(e || []), active: a, changed: true }; }
+  };
+  var gate = Gate.createSearchGate();
   // 窗口操作二级菜单：点「平铺窗口」后，结果列表换成窗口操作项
   var windowOpsActive = false;
   // 文件检索单独防抖/作废：es 是子进程，晚到的结果只补在应用条目后面
@@ -392,7 +419,7 @@
     invoke('clear_recent')
       .then(function () {
         toast(T('main.recent.cleared', '已清空最近使用'));
-        search();
+        refreshSearch();
       })
       .catch(function (err) {
         status.textContent = T('main.recent.clearFailed', '清除失败');
@@ -460,13 +487,14 @@
         return invoke('set_settings', { patch: { tools: next } }).then(function () {
           pinnedTools = next;
           toast(T('main.tile.removedToast', '已从常用工具移除'));
-          search();
+          refreshSearch();
         });
       })
       .catch(function (e) { toast(T('main.tile.removeFailed', '移除失败：') + e, true); });
   }
 
   function makeTile(hit, i, toolNo) {
+    var rowGen = gate.gen();
     var isTool = hit.group === 'tools';
     var btn = document.createElement('button');
     btn.type = 'button';
@@ -510,10 +538,10 @@
       if (suppressTileClick) return;
       active = i;
       updateActive();
-      if (isTool) run(i);
+      if (isTool) run(i, rowGen);
     });
     btn.addEventListener('dblclick', function () {
-      if (!isTool) run(i);
+      if (!isTool) run(i, rowGen);
     });
     btn.addEventListener('mousemove', function () {
       if (active !== i) { active = i; updateActive(); }
@@ -612,9 +640,9 @@
           .then(function () {
             pinnedTools = order;
             toast(T('main.tile.reordered', '顺序已保存'));
-            search();
+            refreshSearch();
           })
-          .catch(function (e) { toast(T('main.tile.reorderFailed', '保存顺序失败：') + e, true); search(); });
+          .catch(function (e) { toast(T('main.tile.reorderFailed', '保存顺序失败：') + e, true); refreshSearch(); });
       }
 
       window.addEventListener('pointermove', onMove);
@@ -641,7 +669,7 @@
     closeFileMenu();
     if (action === 'transfer_copy' || action === 'transfer_move') {
       invoke('file_transfer', { paths: [path], moveit: action === 'transfer_move' })
-        .then(function (msg) { toast(msg); search(); })
+        .then(function (msg) { toast(msg); refreshSearch(); })
         .catch(function (e) {
           if (String(e).indexOf('取消') < 0) toast(String(e), true);
         });
@@ -650,7 +678,7 @@
     invoke('file_action', { path: path, action: action })
       .then(function (msg) {
         if (msg) toast(msg);
-        if (action === 'delete') search();
+        if (action === 'delete') refreshSearch();
       })
       .catch(function (e) { toast(String(e), true); });
   }
@@ -667,22 +695,61 @@
     ['delete', 'main.file.delete', '删除到回收站']
   ];
 
+  // 统一动作表：宿主返回的 ID 是命名空间形式（file.open 等），旧的 file_action 命令
+  // 用短名（open / add_buffer ...）。这里建立映射，让同一文件的动作 ID 在搜索与
+  // 文件缓冲里一致（spec 验收 1），同时不改既有命令契约。
+  // 菜单项以内置顺序为主（保留既有顺序习惯），追加宿主返回的插件动作。
+  function fileMenuItems(mine) {
+    var byId = {};
+    (mine || []).forEach(function (a) { byId[a.id] = a; });
+    var items = [];
+    FILE_ACTIONS.forEach(function (entry) {
+      var id = 'file.' + entry[0];
+      if (byId[id]) items.push({ id: id, short: entry[0], key: entry[1], title: entry[2], plugin: null });
+    });
+    (mine || []).forEach(function (a) {
+      if (a.source && a.source.kind === 'plugin') {
+        var label = String(a.title || a.id);
+        if (!a.title_key) label = a.id;
+        items.push({ id: a.id, short: null, key: a.title_key, title: label, plugin: a.source.plugin });
+      }
+    });
+    return items;
+  }
+
   function openFileMenu(hit, anchor) {
     closeFileMenu();
     var path = hit.payload.path;
     var menu = document.createElement('div');
     menu.className = 'file-menu';
-    FILE_ACTIONS.forEach(function (entry) {
-      var btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'file-menu-item' + (entry[0] === 'delete' ? ' danger' : '');
-      btn.textContent = T(entry[1], entry[2]);
-      btn.addEventListener('click', function (e) {
-        e.stopPropagation();
-        fileAction(path, entry[0]);
+    var render = function (mine) {
+      fileMenuItems(mine).forEach(function (item) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'file-menu-item' + (item.short === 'delete' ? ' danger' : '');
+        btn.textContent = T(item.key, item.title);
+        btn.addEventListener('click', function (e) {
+          e.stopPropagation();
+          if (item.short) {
+            fileAction(path, item.short);
+          } else {
+            // 插件动作：执行前由宿主复查目标/插件/权限
+            invoke('result_action_run', { action: item.id, target: 'file', payload: path })
+              .then(function (msg) { if (msg) toast(msg); closeFileMenu(); })
+              .catch(function (err) { toast(String(err), true); });
+          }
+        });
+        menu.appendChild(btn);
       });
-      menu.appendChild(btn);
-    });
+      placeMenu(menu, anchor);
+      fileMenuEl = menu;
+    };
+    invoke('result_actions', { target: 'file' })
+      .then(render)
+      .catch(function () { render(FILE_ACTIONS.map(function (e) { return { id: 'file.' + e[0] }; })); });
+  }
+
+  function placeMenu(menu, anchor) {
     document.body.appendChild(menu);
     // 菜单右对齐「⋯」按钮，避免从行首盖住标题；下方放不下时翻到按钮上方。
     var rect = anchor ? anchor.getBoundingClientRect() : null;
@@ -693,14 +760,114 @@
     }
     menu.style.left = Math.max(8, Math.min(left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
     menu.style.top = Math.max(8, Math.min(top, window.innerHeight - menu.offsetHeight - 8)) + 'px';
-    fileMenuEl = menu;
+  }
+
+  // 窗口行的动作菜单（spec 2026-12-26-unified-actions）：Tab 展开，Esc 退一级并恢复原行。
+  // 与文件菜单同一套：内置在前 + 插件动作追加；执行前由宿主复查（窗口关了会明确报失效）。
+  var rowMenuEl = null;
+  var rowMenuRestore = null; // {hits:[], active:n} —— Esc 时把列表恢复回展开前的样子
+
+  function closeRowMenu(restore) {
+    if (rowMenuEl) {
+      rowMenuEl.remove();
+      rowMenuEl = null;
+    }
+    if (restore && rowMenuRestore) {
+      var snap = rowMenuRestore;
+      rowMenuRestore = null;
+      hits = snap.hits;
+      active = snap.active;
+      render('');
+      updateActive();
+    } else {
+      rowMenuRestore = null;
+    }
+  }
+
+  // `hit` 是原结果行（窗口行带 pid/hwnd）—— 点动作时按原行执行，不做字符串拼装。
+  function openRowMenu(targetKind, hit, anchor) {
+    closeRowMenu(false);
+    rowMenuRestore = { hits: hits.slice(), active: active };
+    var menu = document.createElement('div');
+    menu.className = 'file-menu';
+    invoke('result_actions', { target: targetKind })
+      .then(function (list) {
+        (list || []).forEach(function (a) {
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'file-menu-item';
+          btn.textContent = T(a.title_key || a.id, a.title || a.id);
+          btn.addEventListener('click', function (e) {
+            e.stopPropagation();
+            if (a.source && a.source.kind === 'plugin') {
+              invoke('result_action_run', {
+                action: a.id,
+                target: targetKind,
+                payload: payloadOf(hit)
+              })
+                .then(function (msg) { if (msg) toast(msg); closeRowMenu(true); })
+                .catch(function (err) { toast(String(err), true); });
+            } else if (a.id === 'window.focus' || a.id === 'app.launch') {
+              closeRowMenu(true);
+              invoke('invoke_hit', { hit: hit })
+                .then(function (res) { if (res && res.message) toast(res.message); })
+                .catch(function (err) { toast(String(err), true); });
+            } else {
+              closeRowMenu(true);
+              toast(T('actions.notImplemented', '该动作暂不可用') + '：' + a.id, true);
+            }
+          });
+          menu.appendChild(btn);
+        });
+        placeMenu(menu, anchor);
+        rowMenuEl = menu;
+      })
+      .catch(function (err) { toast(String(err), true); });
+    // 偏好三项（spec 2026-12-26-result-preferences）：只对按稳定 ID 可绑定的行给出
+    // （应用 / 插件命令 / 动作 / 片段）；隐藏后可从 设置 → 常规 的结果偏好里恢复。
+    if (hit && hit.id && (hit.kind === 'app' || hit.kind === 'plugin' ||
+        hit.kind === 'action' || hit.kind === 'snippet')) {
+      var prefItems = [
+        ['alias', 'resultPref.alias', '把当前查询绑定为它的别名', 'result_pref_add_alias', { word: q.value, hit_id: hit.id }],
+        ['pin', 'resultPref.pin', '固定为当前查询的首选', 'result_pref_add_pin', { query: q.value, hit_id: hit.id }],
+        ['hide', 'resultPref.hide', '隐藏这个结果', 'result_pref_hide', { hit_id: hit.id }]
+      ];
+      prefItems.forEach(function (p) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'file-menu-item';
+        b.textContent = T(p[1], p[2]);
+        b.addEventListener('click', function (e) {
+          e.stopPropagation();
+          invoke(p[3], p[4])
+            .then(function () {
+              toast(T('resultPref.saved', '已保存'));
+              closeRowMenu(false);
+              refreshSearch();
+            })
+            .catch(function (err) { toast(String(err), true); });
+        });
+        menu.appendChild(b);
+      });
+    }
+    document.body.appendChild(menu);
+  }
+
+  // 给宿主复查目标用的字符串载荷（文件路径 / 窗口 pid / 选区文本）。
+  function payloadOf(hit) {
+    if (!hit || !hit.payload) return '';
+    if (hit.payload.path) return String(hit.payload.path);
+    if (hit.payload.pid !== undefined) return String(hit.payload.pid);
+    return '';
   }
 
   document.addEventListener('mousedown', function (e) {
     if (fileMenuEl && !fileMenuEl.contains(e.target)) closeFileMenu();
+    if (rowMenuEl && !rowMenuEl.contains(e.target)) closeRowMenu(false);
   });
 
   function render(query) {
+    var rowGen = gate.gen();
     list.innerHTML = '';
     empty.hidden = hits.length > 0 || !!query.trim();
     // 默认面板的分组标题是"展示用"行：不写 data-index，不参与 active 索引
@@ -780,10 +947,10 @@
       li.addEventListener('click', function () {
         active = i;
         updateActive();
-        if (isCopy || isTool) run(i);
+        if (isCopy || isTool) run(i, rowGen);
       });
       li.addEventListener('dblclick', function () {
-        if (!isCopy && !isTool) run(i);
+        if (!isCopy && !isTool) run(i, rowGen);
       });
       var keyHint = (!panelMode && i < 9) ? i + 1 : 0;
       li.title = isCopy
@@ -825,34 +992,71 @@
   }
 
   // ---------- 搜索 ----------
-  function search() {
+  // 主查询成功且无结果时，才把输入本身当路径/URL 兜底打开（失败过的查询不兜底）。
+  function fallbackOpen(text) {
+    if (!text.trim() || !gate.canFallback()) return;
+    invoke('invoke_hit', {
+      hit: {
+        kind: 'external', id: 'q:' + text, title: text, subtitle: '', score: 0,
+        reason: '', icon: null, source: 'path',
+        payload: { type: 'open', path: text }
+      }
+    }).catch(function (err) { toast(T('main.status.openFailed', '无法打开：') + err, true); });
+  }
+
+  function search(opts) {
+    opts = opts || {};
     var text = q.value;
+    var token = gate.token();
+    var flow = gate.begin(text);
+    if (flow.reused) return;
     busy = true;
     status.textContent = T('main.status.searching', '搜索中…');
     invoke('search', { query: text })
       .then(function (res) {
-        if (windowOpsActive) return;
+        var outcome = gate.succeed(token, text);
+        if (!outcome.accepted || windowOpsActive) return;
         hits = res || [];
         active = 0;
         render(text);
-        status.textContent = text.trim()
-          ? TF('main.status.results', { n: hits.length }, hits.length + ' 条结果')
-          : T('main.status.ready', '就绪');
-        scheduleFiles(text);
+        if (opts.noResultText && !hits.length) {
+          status.textContent = T('main.status.noResult', '没有匹配项');
+        } else {
+          status.textContent = text.trim()
+            ? TF('main.status.results', { n: hits.length }, hits.length + ' 条结果')
+            : T('main.status.ready', '就绪');
+        }
+        if (opts.files !== false) scheduleFiles(text, token);
+        if (inputPerfAt) {
+          var inputMs = (window.performance && window.performance.now
+            ? window.performance.now() : Date.now()) - inputPerfAt;
+          inputPerfAt = 0;
+          var raf = window.requestAnimationFrame || function (fn) { return setTimeout(fn, 16); };
+          raf(function () { perfReport('input_to_frame', inputMs); });
+        }
+        if (opts.autoPlugin && hits.length === 1 && hits[0].kind === 'plugin') run(0);
+        if (outcome.run) {
+          if (hits.length) run(active);
+          else fallbackOpen(text);
+        }
       })
       .catch(function (e) {
-        if (windowOpsActive) return;
+        var outcome = gate.fail(token, text);
+        if (!outcome.accepted || windowOpsActive) return;
         hits = [];
         render(text);
         status.textContent = T('main.status.searchFailed', '搜索失败');
         toast(T('main.status.searchFailedDetail', '搜索失败：') + e, true);
       })
-      .then(function () { busy = false; });
+      .then(function () {
+        // 当前请求已落地，或它被作废且没有更新的在途查询：都结束忙碌态
+        if (gate.isCurrent(token) || gate.inflightText() === null) busy = false;
+      });
   }
 
   // 文件检索走独立异步命令：es 是子进程，不能卡在 UI 线程上；
   // 晚到的文件行只追加在应用结果后面（分数由后端压到应用条目之下）。
-  function scheduleFiles(text) {
+  function scheduleFiles(text, token) {
     var seq = ++fileSeq;
     clearTimeout(fileTimer);
     if (!text.trim()) return;
@@ -863,12 +1067,11 @@
         .then(function (res) {
           if (windowOpsActive) return;
           if (seq !== fileSeq || q.value !== text) return;
-          var extra = (res || []).filter(function (h) {
-            return !hits.some(function (x) { return x.id === h.id; });
-          });
-          if (!extra.length) return;
-          hits = hits.concat(extra);
-          if (active >= hits.length) active = hits.length - 1;
+          if (!gate.acceptFile(token)) return;
+          var merged = Gate.appendFileHits(hits, res || [], active);
+          if (!merged.changed) return;
+          hits = merged.hits;
+          active = merged.active;
           render(text);
           if (!busy) status.textContent = TF('main.status.results', { n: hits.length }, hits.length + ' 条结果');
         })
@@ -878,7 +1081,15 @@
 
   function schedule() {
     clearTimeout(timer);
-    timer = setTimeout(search, 40);
+    timer = setTimeout(function () { timer = null; search(); }, 40);
+  }
+
+  // 主动刷新（清空最近使用、删除文件、重建索引等）：作废旧代次并立刻重查。
+  function refreshSearch() {
+    gate.bumpQuery();
+    clearTimeout(timer);
+    timer = null;
+    search();
   }
 
   // ---------- 窗口操作二级菜单 ----------
@@ -905,6 +1116,7 @@
   // 「平铺窗口」不再直接执行，而是在结果列表里展开窗口操作。
   // 单项热键仍走后端直连，直接网格平铺。
   function openWindowOps() {
+    gate.invalidateRequests();
     windowOpsActive = true;
     clearTimeout(timer);
     clearTimeout(fileTimer);
@@ -923,6 +1135,7 @@
       winOp('window_undo_tile', 'main.winop.undo', '还原上次平铺',
         'main.winop.undoSub', '恢复上一次平铺前的窗口位置')
     ];
+    gate.adoptHits();
     active = 0;
     render('');
     status.textContent = T('main.winop.title', '窗口操作');
@@ -941,7 +1154,9 @@
     return Object.assign({}, hit, { payload: Object.assign({}, p, { cmd: 'ai-search' }) });
   }
 
-  function run(i) {
+  function run(i, rowGen) {
+    var gen = rowGen === undefined ? gate.hitsGen() : rowGen;
+    if (gate.isStaleRow(gen)) return;
     var hit = hits[i];
     if (!hit) return;
     var fromMenu = windowOpsActive;
@@ -958,7 +1173,7 @@
     }
     var seqBefore = outputSeq;
     status.textContent = T('main.status.running', '执行中…');
-    invoke('invoke_hit', { hit: searchInvocation(hit, q.value) })
+    invoke('invoke_hit', { hit: searchInvocation(hit, q.value), query: q.value })
       .then(function (res) {
         var msg = res && typeof res === 'object' ? res.message : res;
         // 后端用这个固定字符串表示"命令已交给后台线程"，不是最终状态
@@ -1000,6 +1215,8 @@
   // 插件把结果内联到输入框下方：替换当前列表，保持搜索框可见。
   function showPluginOutput(payload) {
     var items = (payload && payload.items) || [];
+    gate.invalidateRequests();
+    gate.adoptHits();
     hits = items;
     active = 0;
     fileSeq++; // 作废在途的文件检索，别把它混进插件输出
@@ -1020,6 +1237,8 @@
       status.textContent = T('main.command.terminal', '已在终端窗口中执行');
       return;
     }
+    gate.invalidateRequests();
+    gate.adoptHits();
     var items = [];
     function addLine(line, isError) {
       var text = String(line);
@@ -1064,7 +1283,7 @@
         toast(TF('main.status.reindexToast', { n: r.merged, ms: r.elapsed_ms },
           '索引已重建：' + r.merged + ' 条（' + r.elapsed_ms + 'ms）'));
         status.textContent = T('main.status.reindexed', '索引已更新');
-        search();
+        refreshSearch();
       })
       .catch(function (e) {
         status.textContent = T('main.status.reindexFailed', '重建失败');
@@ -1182,6 +1401,18 @@
         );
         return;
       }
+      // 窗口行：Tab 展开统一动作菜单（内置在前 + 插件动作）
+      if (fileHit && fileHit.kind === 'window') {
+        e.preventDefault();
+        openRowMenu('window', fileHit, list.querySelector('[data-index="' + active + '"]'));
+        return;
+      }
+      // 应用行：Tab 展开动作菜单（打开 / 定位 / 别名 / 固定 / 隐藏）
+      if (fileHit && fileHit.kind === 'app') {
+        e.preventDefault();
+        openRowMenu('app', fileHit, list.querySelector('[data-index="' + active + '"]'));
+        return;
+      }
     }
     if (e.key === 'Enter' && e.ctrlKey) {
       var target = hits[active];
@@ -1194,6 +1425,12 @@
     if (e.key === 'Escape' && fileMenuEl) {
       e.preventDefault();
       closeFileMenu();
+      return;
+    }
+    if (e.key === 'Escape' && rowMenuEl) {
+      e.preventDefault();
+      // 退一级并恢复展开菜单前的选中行（spec 验收 2）
+      closeRowMenu(true);
       return;
     }
     if (e.altKey && /^[1-9]$/.test(e.key)) {
@@ -1218,18 +1455,27 @@
       e.preventDefault();
       movePanel(e.key === 'ArrowRight' ? 1 : -1, 0);
     } else if (e.key === 'Enter') {
+      // 输入法组合中的 Enter 只确认组合，绝不执行。
+      if (Gate.enterBlockedByIme(e, imeComposing)) return;
       e.preventDefault();
-      if (hits.length) run(active);
-      else if (q.value.trim()) {
-        // 无结果时，把输入本身当路径/URL 再试一次
-        invoke('invoke_hit', {
-          hit: {
-            kind: 'external', id: 'q:' + q.value, title: q.value, subtitle: '', score: 0,
-            reason: '', icon: null, source: 'path',
-            payload: { type: 'open', path: q.value }
-          }
-        }).catch(function (err) { toast(T('main.status.openFailed', '无法打开：') + err, true); });
+      // 跳过剩余防抖：立刻发出（或复用同代在途）查询，结果落地后执行一次。
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
       }
+      if (gate.isFresh() && hits.length) {
+        run(active);
+        return;
+      }
+      if (!q.value.trim()) return;
+      // 只有最新主查询成功且无结果时，才把输入本身当路径/URL 再试一次。
+      if (gate.canFallback()) {
+        fallbackOpen(q.value);
+        return;
+      }
+      // 待发 / 在途 / 失败过：最多挂起一次执行，查询成功后再落地（失败则什么都不做）。
+      if (!gate.pend(q.value)) return;
+      search();
     } else if (e.key === 'Escape') {
       e.preventDefault();
       // 命令执行中：Esc 的语义是取消命令，不是清空输入
@@ -1246,9 +1492,16 @@
         }, 1500);
         return;
       }
-      if (windowOpsActive) { windowOpsActive = false; q.value = ''; search(); return; }
-      if (q.value) { q.value = ''; schedule(); return; }
-      invoke('hide_main').catch(function () {});
+      if (windowOpsActive) { windowOpsActive = false; q.value = ''; gate.bumpQuery(); search(); return; }
+      if (q.value) { q.value = ''; gate.bumpQuery(); schedule(); return; }
+      // 隐藏窗口：作废在途请求与挂起执行，旧结果不能在下次显示时被误执行
+      gate.invalidateRequests();
+      clearTimeout(timer);
+      timer = null;
+      fileSeq++;
+      clearTimeout(fileTimer);
+      // 主动取消：宿主会在焦点仍属启动器时把焦点还给唤起前的窗口
+      invoke('cancel_main').catch(function () {});
     } else if (e.altKey && (e.key === 'r' || e.key === 'R')) {
       e.preventDefault(); reindex();
     } else if (e.altKey && (e.key === 'p' || e.key === 'P')) {
@@ -1278,12 +1531,29 @@
     closeFileMenu();
     clearTimeout(outputTimer);
     windowOpsActive = false;
+    // 输入一变，旧代次的在途请求、挂起执行与结果立即作废
+    gate.bumpQuery();
+    inputPerfAt = (window.performance && window.performance.now)
+      ? window.performance.now() : Date.now();
+    fileSeq++;
+    clearTimeout(fileTimer);
     // 清空输入就回到默认面板（最近使用 + 常用工具）
     if (!q.value.trim()) { hits = []; active = 0; render(''); empty.hidden = false; status.textContent = T('main.status.ready', '就绪'); search(); return; }
     schedule();
   });
 
   document.getElementById('btn-settings').addEventListener('click', openSettings);
+
+  // 窗口隐藏（失焦隐藏由宿主完成，没有额外事件）：作废在途请求与挂起执行，
+  // 避免下次显示时把隐藏前的结果当成当前输入执行。
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) return;
+    gate.invalidateRequests();
+    clearTimeout(timer);
+    timer = null;
+    fileSeq++;
+    clearTimeout(fileTimer);
+  });
 
   // ---------- 与 Rust 的事件 ----------
   function focusInput() {
@@ -1292,8 +1562,18 @@
   }
 
   if (I && I.transformCallback) {
-    listen('main:show', function () {
+    listen('main:show', function (showPayload) {
+      if (showPayload && typeof showPayload.perf_session === 'string') {
+        perfSession = showPayload.perf_session;
+      }
+      var wakeAt = (window.performance && window.performance.now)
+        ? window.performance.now() : Date.now();
       // 主窗口重新出现（Esc/热键）时清掉预览状态，避免 Shift 卡在按下态
+      gate.invalidateRequests();
+      clearTimeout(timer);
+      timer = null;
+      fileSeq++;
+      clearTimeout(fileTimer);
       closeFileMenu();
       windowOpsActive = false;
       clearTimeout(previewTimer);
@@ -1305,7 +1585,10 @@
       imeComposing = false;
       imeLastInputAt = 0;
       focusInput();
-      if (!q.value.trim()) search();
+      perfReport('wake_focus', ((window.performance && window.performance.now)
+        ? window.performance.now() : Date.now()) - wakeAt);
+      if (!q.value.trim()) { gate.bumpQuery(); search(); }
+      else if (!gate.isFresh()) { gate.bumpQuery(); search(); }
     });
     // 划词翻译热键：宿主已经抓好了选中文本，这里只写入输入框并执行一次。
     // p.reason 非空表示宿主没能拿到选区：no_selection（没选中）或 no_permission
@@ -1313,6 +1596,11 @@
     listen('main:prefill', function (p) {
       var text = (p && typeof p.query === 'string') ? p.query : '';
       var reason = (p && typeof p.reason === 'string') ? p.reason : '';
+      gate.bumpQuery();
+      clearTimeout(timer);
+      timer = null;
+      fileSeq++;
+      clearTimeout(fileTimer);
       windowOpsActive = false;
       closeFileMenu();
       shiftHeld = false;
@@ -1329,23 +1617,9 @@
           '没有抓到选中的文本：先在其它窗口选中要翻译的内容'), true);
       }
       if (!text.trim()) { hits = []; active = 0; render(''); empty.hidden = false; return; }
-      invoke('search', { query: text })
-        .then(function (res) {
-          hits = res || [];
-          active = 0;
-          render(text);
-          status.textContent = hits.length
-            ? TF('main.status.results', { n: hits.length }, hits.length + ' 条结果')
-            : T('main.status.noResult', '没有匹配项');
-          // 只在"抓到了文本且唯一命中是插件行"时自动执行：
-          // 多结果时交给用户挑，免得误触发一次模型调用。
-          if (!reason && hits.length === 1 && hits[0].kind === 'plugin') run(0);
-        })
-        .catch(function (e) {
-          hits = [];
-          render(text);
-          toast(T('main.status.searchFailedDetail', '搜索失败：') + e, true);
-        });
+      // 只在"抓到了文本且唯一命中是插件行"时自动执行：
+      // 多结果时交给用户挑，免得误触发一次模型调用。
+      search({ autoPlugin: !reason, noResultText: true, files: false });
     });
     listen('preview:closed', function () {
       // 预览被收起（预览页关闭按钮 / Shift 关闭）：只同步"窗口已关"。
@@ -1354,6 +1628,14 @@
       // 也会把用户刚按下的那次 Shift 吞掉（第 3 次按 Shift 没反应就是这么来的）。
       previewKey = null;
       previewOpen = false;
+    });
+    // 宿主隐藏主窗口（失焦隐藏 / Esc 隐藏 / 执行成功收起）：作废旧请求与挂起执行
+    listen('main:hide', function () {
+      gate.invalidateRequests();
+      clearTimeout(timer);
+      timer = null;
+      fileSeq++;
+      clearTimeout(fileTimer);
     });
     listen('plugin:subtitle', function (text) {
       status.textContent = String(text || '');
@@ -1374,6 +1656,11 @@
     });
     listen('plugin:error', function (p) {
       if (!p) return;
+      if (p.timeout) {
+        toast(TF('main.plugin.timeout', { plugin: p.plugin || '', message: p.message || '' },
+          '插件 ' + (p.plugin || '') + ' 执行超时：' + (p.message || '')), true);
+        return;
+      }
       toast(TF('main.plugin.error', { plugin: p.plugin || '', message: p.message || '' },
         '插件 ' + (p.plugin || '') + ' 出错：' + (p.message || '')), true);
     });

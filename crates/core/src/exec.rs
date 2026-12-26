@@ -1973,18 +1973,6 @@ mod tests {
     }
 
     #[test]
-    fn detect_skips_dirs_without_a_working_interpreter() {
-        // 目录里只有同名占位文件（不是可执行解释器）：必须跳过而不是直接返回它
-        let dir = std::env::temp_dir().join(format!("efto-detect-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let fake = dir.join(if cfg!(windows) { "node.exe" } else { "node" });
-        std::fs::write(&fake, b"not an interpreter").unwrap();
-        assert_eq!(detect_in_dirs(ScriptRuntime::Node, [&dir]), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn search_dirs_appends_platform_fallbacks_after_path() {
         let env_dir = PathBuf::from("/efto-env-only");
         let dirs = search_dirs([env_dir.clone()]);

@@ -54,6 +54,9 @@ fn route(app: &AppHandle, ev: RuntimeEvent) {
                 "stage": stage,
                 "message": message,
                 "stack": stack,
+                // 可区分错误：看门狗超时（连续执行超时 / 能力调用等待超时）单独标出来，
+                // 前端据此用专门文案，和插件自身报错分开。
+                "timeout": message.contains("执行超时") || message.contains("能力调用等待超时"),
             });
             let _ = app.emit_to(EventTarget::window("main"), "plugin:error", payload);
         }

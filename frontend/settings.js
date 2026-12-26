@@ -316,6 +316,11 @@
     $('refreshInterval').value = s.refresh_interval_secs;
     $('hideOnBlur').checked = !!s.hide_on_blur;
     $('alwaysOnTop').checked = !!s.always_on_top;
+    $('perfProbe').checked = !!s.perf_probe_enabled;
+    $('queryLearning').checked = !!s.query_learning_enabled;
+    $('monitorPlacement').value = s.monitor_placement || 'current';
+    $('fixedMonitor').value = (s.fixed_monitor == null) ? 0 : s.fixed_monitor;
+    $('restoreFocusOnCancel').checked = s.restore_focus_on_cancel !== false;
     $('enableRegistry').checked = !!s.enable_registry;
     $('enableDirScan').checked = !!s.enable_dir_scan;
     $('enableBookmarks').checked = !!s.enable_bookmarks;
@@ -661,8 +666,21 @@
 
   function loadSettings() {
     invoke('get_settings')
-      .then(renderSettings)
+      .then(function (s) { renderSettings(s); refreshQueryLearningStatus(); })
       .catch(function (e) { toast(T('settings.toast.loadFailed', '读取设置失败：') + e, true); });
+  }
+
+  // 本地查询习惯规模：只在设置页展示，不泄露词或应用。
+  function refreshQueryLearningStatus() {
+    var el = $('queryLearningDesc');
+    if (!el) return;
+    invoke('query_learning_status')
+      .then(function (st) {
+        if (!st) return;
+        el.textContent = TF('settings.learning.words', { n: st.words || 0 },
+          '已记录 ' + (st.words || 0) + ' 个词；清空后恢复基础排序');
+      })
+      .catch(function () {});
   }
 
   function saveSettings() {
@@ -683,6 +701,9 @@
           refresh_interval_secs: Number($('refreshInterval').value) || 0,
           hide_on_blur: $('hideOnBlur').checked,
           always_on_top: $('alwaysOnTop').checked,
+          monitor_placement: $('monitorPlacement').value,
+          fixed_monitor: Number($('fixedMonitor').value) || 0,
+          restore_focus_on_cancel: $('restoreFocusOnCancel').checked,
           enable_registry: $('enableRegistry').checked,
           enable_dir_scan: $('enableDirScan').checked,
           enable_bookmarks: $('enableBookmarks').checked,
@@ -706,6 +727,8 @@
           shot_long_name_template: $('shotLongNameTemplate').value.trim(),
           shot_also_save_on_copy: $('shotAlsoSave').checked,
           shot_detect_mode: shotDetectValue(),
+          perf_probe_enabled: $('perfProbe').checked,
+          query_learning_enabled: $('queryLearning').checked,
           appearance: appearanceValue()
         };
         return invoke('set_settings', { patch: patch });
@@ -753,6 +776,20 @@
         }, '开始菜单 ' + (r.start_menu || 0) + ' · 桌面 ' + (r.desktop || 0) +
           ' · 注册表 ' + (r.registry || 0) + ' · 目录 ' + (r.dir_scan || 0) +
           ' · 系统 ' + (r.system || 0) + ' · 去重 ' + (r.dropped_duplicates || 0));
+        var w = st.watch || {};
+        var desc = $('indexWatchDesc');
+        if (desc) {
+          if (w.watching) {
+            desc.textContent = T('settings.index.watch.on',
+              '变更监听运行中：开始菜单与已索引目录变动后自动增量更新');
+          } else if (w.last_error) {
+            desc.textContent = TF('settings.index.watch.fallback', { err: w.last_error },
+              '变更监听未运行，已回退定时策略：' + w.last_error);
+          } else {
+            desc.textContent = T('settings.index.watch.idle',
+              '变更监听尚未启动；监听不可用时回退到上面的定时策略');
+          }
+        }
       })
       .catch(function (e) { toast(T('settings.index.loadFailed', '读取索引状态失败：') + e, true); });
   }
@@ -1087,10 +1124,96 @@
   }
 
   // ---------- 插件 ----------
+  // 权限授权状态（spec 2026-12-26-plugin-grants）：插件 id -> grants 视图行
+  var grantRows = {};
+
   function loadPlugins() {
-    invoke('list_plugins')
+    invoke('list_plugin_grants')
+      .then(function (rows) {
+        grantRows = {};
+        (rows || []).forEach(function (g) { grantRows[g.plugin] = g; });
+      })
+      .catch(function () { grantRows = {}; })
+      .then(function () { return invoke('list_plugins'); })
       .then(renderPlugins)
+      .then(loadSources)
       .catch(function (e) { toast(T('settings.plugins.loadFailed', '读取插件列表失败：') + e, true); });
+  }
+
+  // ---------- 插件来源与更新（spec 2026-12-26-plugin-distribution） ----------
+  // 默认不发任何网络请求：只有点「检查更新」才访问配置的 HTTPS 源。
+  function renderSources(res) {
+    var box = $('sourcesList');
+    if (!box) return;
+    var rows = [];
+    (res.plugins || []).forEach(function (p) {
+      var b = '<div class="row"><div class="row-text"><div class="label">' +
+        esc(p.plugin) + ' <span class="plugin-version">' + esc(p.version) + '</span></div>' +
+        '<div class="desc">' + esc(T('settings.sources.from', '来源')) + '：' + esc(p.source_label || '未记录') +
+        (p.previous_version ? (' · ' + esc(T('settings.sources.previous', '上一版本')) + ' ' + esc(p.previous_version)) : '') +
+        '</div></div>';
+      if (res.updates && res.updates.length) {
+        var up = res.updates.filter(function (u) { return u.id === p.plugin; })[0];
+        if (up) {
+          b += '<button class="btn ghost" data-source-apply="' + esc(up.id) + '">' +
+            esc(TF('settings.sources.apply', { v: up.available_version }, '更新到 ' + up.available_version)) + '</button>';
+        }
+      }
+      rows.push(b + '</div>');
+    });
+    (res.errors || []).forEach(function (e) {
+      rows.push('<div class="row"><div class="row-text"><div class="desc" style="color:#c0392b">' + esc(e) + '</div></div></div>');
+    });
+    box.innerHTML = rows.join('');
+  }
+
+  var sourceUpdates = [];
+
+  function loadSources() {
+    if (!$('sourcesList')) return;
+    invoke('plugin_sources')
+      .then(function (res) {
+        sourceUpdates = [];
+        renderSources(res);
+      })
+      .catch(function () { /* 来源信息是附加信息，读取失败不影响插件页 */ });
+  }
+
+  // 权限区块：展示声明范围、待确认提示，并给出"授权 / 撤销"按钮。
+  function grantsBlock(p) {
+    var g = grantRows[p.id];
+    if (!g) return '';
+    var scope = (g.scope || []).map(function (pair) {
+      var on = (g.granted || []).indexOf(pair[0]) >= 0;
+      return '<label class="grant-row">' +
+        '<input type="checkbox" class="grant-check" data-plugin="' + esc(p.id) + '"' +
+        ' value="' + esc(pair[0]) + '"' + (on ? ' checked' : '') +
+        (g.pending_review ? '' : ' disabled') + ' />' +
+        '<span class="grant-name">' + esc(pair[0]) + '</span>' +
+        '<span class="grant-scope">' + esc(pair[1]) + '</span>' +
+        '</label>';
+    }).join('');
+    var review = g.pending_review
+      ? '<div class="hint warn grant-review">' + esc(g.reason || '') + '</div>'
+      : '';
+    var actions = '';
+    if (g.pending_review) {
+      actions = '<button class="btn ghost plugin-grant-approve" data-plugin-grant="' + esc(p.id) + '">' +
+        esc(T('settings.plugins.grantApprove', '确认授权所选范围')) + '</button>';
+    } else {
+      actions = '<button class="btn ghost plugin-grant-revoke" data-plugin-grant-revoke="' + esc(p.id) + '">' +
+        esc(T('settings.plugins.grantRevoke', '撤销授权')) + '</button>';
+    }
+    var declaredEmpty = !(g.declared || []).length;
+    return '<details class="plugin-grants"><summary>' +
+      esc(T('settings.plugins.grants', '权限')) +
+      (g.pending_review ? ' · ' + esc(T('settings.plugins.grantPending', '待确认')) : '') +
+      '</summary>' +
+      review +
+      (declaredEmpty
+        ? '<div class="plugin-meta">' + esc(T('settings.plugins.grantNone', '该插件未声明需要任何受控能力')) + '</div>'
+        : scope + '<div class="plugin-grants-actions">' + actions + '</div>') +
+      '</details>';
   }
 
   function renderPlugins(rows) {
@@ -1151,6 +1274,7 @@
         '</div>' +
         (p.description ? '<div class="plugin-desc">' + esc(p.description) + '</div>' : '') +
         '<div class="plugin-meta">' + esc(T('settings.plugins.entry', '入口')) + ' ' + esc(entry || '—') + '</div>' +
+        grantsBlock(p) +
         assocBlock +
         cmdBlock +
         problems +
@@ -1428,6 +1552,68 @@
   // ---------- 绑定 ----------
   $('save').addEventListener('click', saveSettings);
   $('saveShot').addEventListener('click', saveSettings);
+  $('clearQueryLearning').addEventListener('click', function () {
+    invoke('clear_query_learning')
+      .then(function () { refreshQueryLearningStatus(); })
+      .catch(function (e) { toast(T('settings.toast.clearLearningFailed', '清空失败：') + e, true); });
+  });
+
+  // ---------- 结果偏好（spec 2026-12-26-result-preferences） ----------
+  // 列出别名 / 固定 / 隐藏，并提供解除与恢复。
+  function renderResultPrefs(p) {
+    p = p || { aliases: [], pins: [], hidden: [] };
+    var box = $('resultPrefsList');
+    var empty = $('resultPrefsEmpty');
+    if (!box) return;
+    var rows = [];
+    (p.aliases || []).forEach(function (a) {
+      rows.push('<div class="row"><div class="row-text"><div class="label">' +
+        esc(a.word) + ' → ' + esc(a.title || a.target) + '</div>' +
+        '<div class="desc">' + esc(T('settings.resultPrefs.aliases', '别名')) + '</div></div>' +
+        '<button type="button" class="btn ghost" data-rp-remove-alias="' + esc(a.word) + '">' +
+        esc(T('settings.resultPrefs.removeAlias', '解除别名')) + '</button></div>');
+    });
+    (p.pins || []).forEach(function (a) {
+      rows.push('<div class="row"><div class="row-text"><div class="label">' +
+        esc(a.query) + ' ★ ' + esc(a.title || a.target) + '</div>' +
+        '<div class="desc">' + esc(T('settings.resultPrefs.pins', '固定首选')) + '</div></div>' +
+        '<button type="button" class="btn ghost" data-rp-remove-pin="' + esc(a.query) + '">' +
+        esc(T('settings.resultPrefs.removePin', '解除固定')) + '</button></div>');
+    });
+    (p.hidden || []).forEach(function (id) {
+      rows.push('<div class="row"><div class="row-text"><div class="label">' + esc(id) + '</div>' +
+        '<div class="desc">' + esc(T('settings.resultPrefs.hidden', '已隐藏')) + '</div></div>' +
+        '<button type="button" class="btn ghost" data-rp-unhide="' + esc(id) + '">' +
+        esc(T('settings.resultPrefs.unhide', '恢复')) + '</button></div>');
+    });
+    box.innerHTML = rows.join('');
+    if (empty) empty.hidden = rows.length > 0;
+  }
+
+  function loadResultPrefs() {
+    invoke('result_prefs_state')
+      .then(renderResultPrefs)
+      .catch(function () { renderResultPrefs(null); });
+  }
+
+  if ($('resultPrefsList')) {
+    loadResultPrefs();
+    $('resultPrefsList').addEventListener('click', function (e) {
+      var rmAlias = e.target.closest('[data-rp-remove-alias]');
+      var rmPin = e.target.closest('[data-rp-remove-pin]');
+      var un = e.target.closest('[data-rp-unhide]');
+      if (rmAlias) {
+        invoke('result_pref_remove_alias', { word: rmAlias.getAttribute('data-rp-remove-alias') })
+          .then(renderResultPrefs).catch(function (err) { toast(String(err), true); });
+      } else if (rmPin) {
+        invoke('result_pref_remove_pin', { query: rmPin.getAttribute('data-rp-remove-pin') })
+          .then(renderResultPrefs).catch(function (err) { toast(String(err), true); });
+      } else if (un) {
+        invoke('result_pref_unhide', { hit_id: un.getAttribute('data-rp-unhide') })
+          .then(renderResultPrefs).catch(function (err) { toast(String(err), true); });
+      }
+    });
+  }
   $('shotFormatSeg').addEventListener('click', function (e) {
     var btn = e.target.closest('.seg-item');
     if (!btn) return;
@@ -1494,8 +1680,148 @@
     loadPlugins();
     loadIndex();
   });
+  // 「检查更新」：**只有用户点它**才会访问配置的 HTTPS 源（默认零请求）
+  if ($('sourcesCheck')) {
+    $('sourcesCheck').addEventListener('click', function () {
+      toast(T('settings.sources.checking', '正在检查更新…'));
+      invoke('plugin_sources_check')
+        .then(function (res) {
+          var list = res.updates || [];
+          if (!list.length && !(res.errors || []).length) {
+            toast(T('settings.sources.upToDate', '已是最新'));
+          }
+          // 带着更新项重新渲染（每项有"更新到 x"按钮）
+          invoke('plugin_sources').then(function (base) {
+            base.updates = list;
+            base.errors = res.errors || [];
+            renderSources(base);
+          });
+        })
+        .catch(function (err) { toast(String(err), true); });
+    });
+  }
+  if ($('sourcesList')) {
+    $('sourcesList').addEventListener('click', function (e) {
+      var btn = e.target.closest('[data-source-apply]');
+      if (!btn) return;
+      var id = btn.getAttribute('data-source-apply');
+      btn.disabled = true;
+      invoke('plugin_sources_apply', { plugin: id })
+        .then(function (res) {
+          toast(TF('settings.sources.applied', { v: res.version }, '已更新到 ' + res.version));
+          loadPlugins();
+        })
+        .catch(function (err) {
+          btn.disabled = false;
+          toast(String(err), true);
+        });
+    });
+  }
+
+  // ---------- 配置迁移（spec 2026-12-26-settings-portability） ----------
+  // 导出：白名单字段（不含密钥/授权/历史/剪贴板/索引/本机路径）。导入：先预览再确认。
+  var portableText = '';
+  function renderPortablePreview(pv) {
+    var row = $('portablePreviewRow');
+    var box = $('portablePreview');
+    if (!row || !box) return;
+    row.hidden = false;
+    var add = 0, over = 0, same = 0, conflict = 0, unsupported = 0;
+    (pv.items || []).forEach(function (i) {
+      if (i.action === 'add') add++;
+      else if (i.action === 'overwrite') over++;
+      else if (i.action === 'same') same++;
+      else if (i.action === 'conflict') conflict++;
+      else if (i.action === 'unsupported') unsupported++;
+    });
+    box.textContent = TF('settings.portable.preview', {
+      add: add, over: over, same: same, conflict: conflict, unsupported: unsupported
+    }, '新增 ' + add + ' · 覆盖 ' + over + ' · 相同 ' + same +
+       ' · 冲突 ' + conflict + '（跳过） · 不支持 ' + unsupported);
+  }
+  if ($('portableExport')) {
+    $('portableExport').addEventListener('click', function () {
+      invoke('portable_export')
+        .then(function (res) {
+          portableText = (res && res.text) || '';
+          toast(res && res.written ? (T('settings.portable.exported', '已导出') + ' ' + res.path)
+            : T('settings.portable.exportNotSaved', '已生成导出内容（未保存到文件）'));
+        })
+        .catch(function (e) { toast(String(e), true); });
+    });
+  }
+  if ($('portableImport')) {
+    $('portableImport').addEventListener('click', function () {
+      invoke('portable_pick_file')
+        .then(function (text) {
+          if (text == null) return; // 取消
+          portableText = text;
+          return invoke('portable_preview', { text: text }).then(function (pv) {
+            renderPortablePreview(pv);
+          });
+        })
+        .catch(function (e) { toast(String(e), true); });
+    });
+  }
+  if ($('portableApply')) {
+    $('portableApply').addEventListener('click', function () {
+      if (!portableText) return;
+      invoke('portable_apply', { text: portableText })
+        .then(function (res) {
+          toast(TF('settings.portable.applied', { n: res.applied }, '已应用 ' + res.applied + ' 项'));
+          if ($('portablePreviewRow')) $('portablePreviewRow').hidden = true;
+          portableText = '';
+          loadSettings && loadSettings();
+        })
+        .catch(function (e) { toast(String(e), true); });
+    });
+  }
+  if ($('portableCancel')) {
+    $('portableCancel').addEventListener('click', function () {
+      portableText = '';
+      var row = $('portablePreviewRow');
+      if (row) row.hidden = true;
+    });
+  }
   // 启用 / 停用：停用后不再加载，立即从搜索结果消失
   $('pluginList').addEventListener('click', function (e) {
+    // 权限：确认授权（勾选的声明范围）/ 撤销授权
+    var approveBtn = e.target.closest('[data-plugin-grant]');
+    if (approveBtn) {
+      var pluginId = approveBtn.getAttribute('data-plugin-grant');
+      var checked = [];
+      var box = approveBtn.closest('.plugin-grants');
+      if (box) {
+        box.querySelectorAll('.grant-check').forEach(function (c) {
+          if (c.checked) checked.push(c.value);
+        });
+      }
+      approveBtn.disabled = true;
+      invoke('approve_plugin_grants', { plugin: pluginId, granted: checked })
+        .then(function () {
+          toast(T('settings.toast.grantsApproved', '已保存授权'));
+          loadPlugins();
+        })
+        .catch(function (err) {
+          approveBtn.disabled = false;
+          toast(String(err), true);
+        });
+      return;
+    }
+    var revokeBtn = e.target.closest('[data-plugin-grant-revoke]');
+    if (revokeBtn) {
+      revokeBtn.disabled = true;
+      invoke('revoke_plugin_grants', { plugin: revokeBtn.getAttribute('data-plugin-grant-revoke') })
+        .then(function () {
+          toast(T('settings.toast.grantsRevoked', '已撤销授权'));
+          loadPlugins();
+        })
+        .catch(function (err) {
+          revokeBtn.disabled = false;
+          toast(String(err), true);
+        });
+      return;
+    }
     var assocBtn = e.target.closest('[data-plugin-assoc]');
     if (assocBtn) {
       var registering = assocBtn.getAttribute('data-next') === '1';

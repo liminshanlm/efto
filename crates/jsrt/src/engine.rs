@@ -196,6 +196,10 @@ fn run_loop(
     ui_sink: &Sender<PluginEvent>,
 ) -> JsResult<()> {
     let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+    // 把跨线程终止句柄登记到看门狗：连续执行超时由看门狗线程调用 terminate_execution。
+    shared
+        .watchdog
+        .set_terminate_handle(crate::TerminateHandle(isolate.thread_safe_handle()));
     let context = {
         v8::scope!(let hs, &mut isolate);
         let context = v8::Context::new(hs, Default::default());
@@ -223,10 +227,11 @@ fn run_loop(
         theme = json_lit(&ctx.theme),
         platform = json_lit(platform_os()),
     );
-    eval(&mut isolate, &context, &bootstrap, "efto-env.js")?;
+    // 每段 JS 执行都领代次并上计时器：入口求值也算"连续执行"，死循环同样会被终止。
+    eval_guarded(&mut isolate, &context, shared, &bootstrap, "efto-env.js")?;
 
     // 2. 运行时垫片
-    eval(&mut isolate, &context, PRELUDE, "efto-prelude.js").map_err(|e| JsError::Script {
+    eval_guarded(&mut isolate, &context, shared, PRELUDE, "efto-prelude.js").map_err(|e| JsError::Script {
         message: format!("运行时垫片加载失败: {e}"),
         stack: None,
     })?;
@@ -243,7 +248,7 @@ fn run_loop(
         body = source,
         dir = json_lit(&dirname_of(&ctx.root)),
     );
-    eval(&mut isolate, &context, &entry, &format!("{}:main", ctx.plugin_id)).map_err(|e| {
+    eval_guarded(&mut isolate, &context, shared, &entry, &format!("{}:main", ctx.plugin_id)).map_err(|e| {
         JsError::Script {
             message: format!("插件入口执行失败: {e}"),
             stack: None,
@@ -258,23 +263,47 @@ fn run_loop(
             Ok(ev) => match ev {
                 HostEvent::Close => alive = false,
                 other => {
-                    if let Err(e) = dispatch(&mut isolate, &context, &other) {
+                    if let Err(e) = dispatch_guarded(&mut isolate, &context, shared, &other) {
+                        let terminated = shared.exec_was_timed_out();
                         let _ = ui_sink.send(PluginEvent::Error {
                             stage: "dispatch".into(),
                             message: e.to_string(),
                             stack: None,
                         });
+                        if terminated {
+                            // 被看门狗终止：废弃本实例，释放挂起回调（isolate 随线程退出释放），
+                            // 下次唤起按新实例重建（spec：终止后废弃对应实例）。
+                            tracing::warn!(
+                                "插件 {} 的实例已被看门狗终止并废弃",
+                                shared.plugin_id
+                            );
+                            alive = false;
+                        }
                     }
                 }
             },
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {
                 for id in shared.drain_due_timers() {
-                    if let Err(e) = dispatch(&mut isolate, &context, &HostEvent::Timer { id }) {
+                    if let Err(e) = dispatch_guarded(
+                        &mut isolate,
+                        &context,
+                        shared,
+                        &HostEvent::Timer { id },
+                    ) {
+                        let terminated = shared.exec_was_timed_out();
                         let _ = ui_sink.send(PluginEvent::Error {
                             stage: "timer".into(),
                             message: e.to_string(),
                             stack: None,
                         });
+                        if terminated {
+                            tracing::warn!(
+                                "插件 {} 的实例已被看门狗终止并废弃",
+                                shared.plugin_id
+                            );
+                            alive = false;
+                            break;
+                        }
                     }
                 }
             }
@@ -340,6 +369,73 @@ fn dispatch(
     };
     let text = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".into());
     call_global(isolate, context, "__efto_dispatch", &[kind, &text])
+}
+
+/// 受看门狗保护的一段 JS 执行：领代次 → 执行 → 释放代次并判定是否被终止。
+///
+/// 被终止时把 V8 的执行状态清掉（`cancel_terminate_execution`），返回可区分的
+/// `JsError::Script` 消息「执行超时（看门狗）…」，让 GUI 与 CLI 都能报明白。
+fn run_guarded<T>(
+    isolate: &mut v8::OwnedIsolate,
+    shared: &Arc<PluginShared>,
+    f: impl FnOnce(&mut v8::OwnedIsolate) -> JsResult<T>,
+) -> JsResult<T> {
+    let _ticket = crate::watchdog::begin_exec(shared);
+    let result = f(isolate);
+    let outcome = crate::watchdog::finish_exec(shared);
+    if outcome == crate::watchdog::ExecOutcome::Terminated {
+        // 取消终止状态，否则这个 isolate 后续任何执行都会立刻失败
+        let _ = isolate.cancel_terminate_execution();
+        return Err(JsError::Script {
+            message: format!(
+                "执行超时（看门狗：连续执行超过 {}ms），本次执行已终止",
+                shared.exec_timeout().as_millis()
+            ),
+            stack: None,
+        });
+    }
+    result
+}
+
+/// 带看门狗的 `eval`。
+fn eval_guarded(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
+    shared: &Arc<PluginShared>,
+    code: &str,
+    origin: &str,
+) -> JsResult<Value> {
+    run_guarded(isolate, shared, |iso| eval(iso, context, code, origin))
+}
+
+/// 带看门狗的事件分发。
+fn dispatch_guarded(
+    isolate: &mut v8::OwnedIsolate,
+    context: &v8::Global<v8::Context>,
+    shared: &Arc<PluginShared>,
+    ev: &HostEvent,
+) -> JsResult<()> {
+    // 迟到的能力结果（该 id 已超时作废）：直接丢弃，不交给 JS
+    match ev {
+        HostEvent::Reply { id, .. } | HostEvent::Stream { id, .. } => {
+            // 看门狗自己发的"超时拒绝"要先放行（它与宿主迟到的回复走同一条通道）
+            let is_timeout_report = shared.take_timeout_report(*id);
+            if !is_timeout_report && shared.capability_expired(*id) {
+                shared.forget_expired(*id);
+                tracing::debug!(
+                    "插件 {} 的能力调用 #{id} 已超时作废，丢弃迟到结果",
+                    shared.plugin_id
+                );
+                return Ok(());
+            }
+            if !is_timeout_report && matches!(ev, HostEvent::Reply { .. }) {
+                // 正常回复：结束该能力请求的限时
+                let _ = shared.complete_capability(*id);
+            }
+        }
+        _ => {}
+    }
+    run_guarded(isolate, shared, |iso| dispatch(iso, context, ev))
 }
 
 /// 调全局函数，参数是字符串。

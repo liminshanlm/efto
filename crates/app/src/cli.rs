@@ -33,6 +33,8 @@ pub struct CliHost {
     quiet: bool,
     /// 静音模式下仍需把回显留给 `--json`，避免 agent 只看到空事件数组
     lines: std::sync::Mutex<Vec<String>>,
+    /// 权限授权表（与 GUI 共用 `~/.efto/plugin-grants.json`）
+    grants: efto_core::plugins::GrantsFile,
 }
 
 impl CliHost {
@@ -42,6 +44,9 @@ impl CliHost {
             roots: std::sync::Mutex::new(BTreeMap::new()),
             quiet,
             lines: std::sync::Mutex::new(Vec::new()),
+            grants: efto_core::plugins::GrantsFile::load(
+                &efto_core::fsutil::data_root().join("plugin-grants.json"),
+            ),
         }
     }
 
@@ -86,10 +91,41 @@ impl CliHost {
         let store = guard.get_or_open(plugin);
         f(store)
     }
+
+    /// 权限边界（spec 2026-12-26-plugin-grants）：与 GUI 同一条判定。
+    ///
+    /// CLI 是**非交互**的：没有弹窗、没有授权UI，未授权就是明确错误 —— 绝不挂起等输入。
+    fn check_permission(&self, plugin: &str, module: &str, method: &str) -> Result<(), String> {
+        let Some(perm) = efto_core::plugins::grants::permission_for(module, method) else {
+            return Ok(());
+        };
+        // 找插件的根目录与声明（root 查找失败 = 未知插件，交回原分支处理）
+        let Some(root) = self.root_of(plugin).ok() else {
+            return Ok(());
+        };
+        let declared: Vec<efto_core::plugins::Permission> = std::fs::read_to_string(
+            root.join(efto_core::plugins::NATIVE_MANIFEST),
+        )
+        .ok()
+        .and_then(|t| efto_core::plugins::PluginManifest::from_json(&t).ok())
+        .map(|m| m.permissions)
+        .unwrap_or_default();
+        let digest = efto_core::plugins::grants::content_digest(&root);
+        let v = self.grants.verdict(plugin, &digest, &declared, perm);
+        if v.is_allowed() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{}（cli 非交互，无法弹窗授权；请先在 设置 → 插件 里确认该插件，或写 ~/.efto/plugin-grants.json）",
+                v.message(perm)
+            ))
+        }
+    }
 }
 
 impl Host for CliHost {
     fn call(&self, plugin: &str, module: &str, method: &str, args: &[Value]) -> Result<Value, String> {
+        self.check_permission(plugin, module, method)?;
         match (module, method) {
             ("db", "get") => {
                 let key = arg_str(args, 0)?;
@@ -252,6 +288,58 @@ impl Host for CliHost {
                 let root = self.root_of(plugin)?;
                 efto_jsrt::modules::handle(&root, method, args).map_err(|e| e.to_string())
             }
+            // 轻量串行工作流：CLI 直接读盘上的 workflows.json（与 GUI 同一份文件），
+            // 权限检查已由 `check_permission` 在入口处统一做过。
+            ("workflow", "state") => Ok({
+                let store = crate::workflow::WorkflowStore::load();
+                json!({
+                    "catalog": efto_core::workflow::catalog(),
+                    "max_steps": efto_core::workflow::MAX_STEPS,
+                    "workflows": store.workflows,
+                })
+            }),
+            ("workflow", "save") | ("workflow", "replace") => {
+                let wf = args.first().cloned().unwrap_or(Value::Null);
+                let parsed = crate::workflow::parse_workflow(&wf)?;
+                let mut store = crate::workflow::WorkflowStore::load();
+                let others: Vec<String> = store
+                    .workflows
+                    .iter()
+                    .filter(|w| w.name != parsed.name)
+                    .map(|w| w.name.clone())
+                    .collect();
+                efto_core::workflow::validate(&parsed, &others)
+                    .map_err(|e| e.message())?;
+                store.workflows.retain(|w| w.name != parsed.name);
+                store.workflows.push(parsed.clone());
+                store.save()?;
+                serde_json::to_value(parsed).map_err(|e| e.to_string())
+            }
+            ("workflow", "remove") => {
+                let name = arg_str(args, 0)?;
+                let mut store = crate::workflow::WorkflowStore::load();
+                let before = store.workflows.len();
+                store.workflows.retain(|w| w.name != name.trim());
+                let changed = store.workflows.len() != before;
+                if changed {
+                    store.save()?;
+                }
+                Ok(Value::Bool(changed))
+            }
+            ("workflow", "run") => {
+                let name = arg_str(args, 0)?;
+                let store = crate::workflow::WorkflowStore::load();
+                let wf = store
+                    .find(name.trim())
+                    .cloned()
+                    .ok_or_else(|| format!("未知工作流: {name}"))?;
+                // 权限已在入口按 `workflow.run` 过过一次（未授权就报错，不弹窗）；
+                // 逐步复核在 GUI 宿主里做（那里有 Shared 状态），CLI 这里以入口判定代替，
+                // 并把它原样带进每步的复核闭包 —— 语义仍是"没权限就一步都不执行"。
+                let out = efto_core::workflow::run(&wf, |_| Ok(()), || false);
+                serde_json::to_value(out).map_err(|e| e.to_string())
+            }
+            ("workflow", "cancel") => Ok(Value::Bool(true)),
             (m, meth) => Err(format!("cli 宿主未实现的能力: {m}.{meth}")),
         }
     }
@@ -265,6 +353,10 @@ impl Host for CliHost {
         reply: efto_jsrt::ReplyTo,
         id: u64,
     ) {
+        if let Err(e) = self.check_permission(plugin, module, method) {
+            let _ = reply.send(reply_event(id, Err(e)));
+            return;
+        }
         let outcome: Result<Value, String> = match (module, method) {
             // 与 GUI 共用同一份实现；CLI 每次现读 settings.json，保证改配置后立即可见
             ("ai", "chat") => {
@@ -335,6 +427,24 @@ struct CliFlags {
     file: Option<String>,
     /// 覆盖目标 exe 文件名（import-shortcuts）
     exe: Option<String>,
+    /// 性能基线：有效样本数（默认 50）
+    samples: Option<usize>,
+    /// 性能基线：预热次数（默认 5）
+    warmup: Option<usize>,
+    /// 性能基线：冷启动次数（默认 20）
+    cold: Option<usize>,
+    /// 性能基线：文件源开关 on / off
+    files: Option<String>,
+    /// 性能基线：插件分组 none / first / reuse
+    plugin: Option<String>,
+    /// 性能基线：报告输出文件（默认 stdout）
+    out: Option<String>,
+    /// 性能基线：探针开关 on / off / auto（auto = 按设置文件与环境变量）
+    probe: Option<String>,
+    /// 插件授权：能力列表（逗号分隔）
+    permissions: Option<String>,
+    /// 插件授权：撤销该插件的授权
+    revoke: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<CliFlags, String> {
@@ -359,6 +469,15 @@ fn parse_args(args: &[String]) -> Result<CliFlags, String> {
             "--exe" => f.exe = Some(flag_value(args, &mut i, "--exe")?),
             "--wait-ms" => f.wait_ms = Some(u64_flag(flag_value(args, &mut i, "--wait-ms")?)?),
             "--timeout-ms" => f.timeout_ms = Some(u64_flag(flag_value(args, &mut i, "--timeout-ms")?)?),
+            "--samples" => f.samples = Some(positive_flag(flag_value(args, &mut i, "--samples")?)?),
+            "--warmup" => f.warmup = Some(u64_flag(flag_value(args, &mut i, "--warmup")?)? as usize),
+            "--cold" => f.cold = Some(u64_flag(flag_value(args, &mut i, "--cold")?)? as usize),
+            "--files" => f.files = Some(flag_value(args, &mut i, "--files")?),
+            "--plugin" => f.plugin = Some(flag_value(args, &mut i, "--plugin")?),
+            "--out" => f.out = Some(flag_value(args, &mut i, "--out")?),
+            "--probe" => f.probe = Some(flag_value(args, &mut i, "--probe")?),
+            "--permissions" => f.permissions = Some(flag_value(args, &mut i, "--permissions")?),
+            "--revoke" => f.revoke = true,
             _ => {
                 if let Some(v) = a.strip_prefix("--limit=") {
                     f.limit = Some(positive_flag(v.to_string())?);
@@ -378,6 +497,22 @@ fn parse_args(args: &[String]) -> Result<CliFlags, String> {
                     f.wait_ms = Some(u64_flag(v.to_string())?);
                 } else if let Some(v) = a.strip_prefix("--timeout-ms=") {
                     f.timeout_ms = Some(u64_flag(v.to_string())?);
+                } else if let Some(v) = a.strip_prefix("--samples=") {
+                    f.samples = Some(positive_flag(v.to_string())?);
+                } else if let Some(v) = a.strip_prefix("--warmup=") {
+                    f.warmup = Some(u64_flag(v.to_string())? as usize);
+                } else if let Some(v) = a.strip_prefix("--cold=") {
+                    f.cold = Some(u64_flag(v.to_string())? as usize);
+                } else if let Some(v) = a.strip_prefix("--files=") {
+                    f.files = Some(v.to_string());
+                } else if let Some(v) = a.strip_prefix("--plugin=") {
+                    f.plugin = Some(v.to_string());
+                } else if let Some(v) = a.strip_prefix("--out=") {
+                    f.out = Some(v.to_string());
+                } else if let Some(v) = a.strip_prefix("--probe=") {
+                    f.probe = Some(v.to_string());
+                } else if let Some(v) = a.strip_prefix("--permissions=") {
+                    f.permissions = Some(v.to_string());
                 } else {
                     f.positional.push(args[i].clone());
                 }
@@ -440,9 +575,12 @@ fn parse_kinds(raw: &str) -> Result<Vec<ItemKind>, String> {
     Ok(out)
 }
 
-/// 退出码约定：0 成功 / 1 执行失败 / 2 用法错误 / 3 查无结果。
+/// 退出码约定：0 成功 / 1 执行失败 / 2 用法错误 / 3 查无结果 / 4 插件执行超时。
 /// 3 单独一条，调用方才能区分"没问题但没搜到"和"执行出错"。
 const EXIT_NOT_FOUND: i32 = 3;
+
+/// 退出码 4：插件执行超时（看门狗终止）。单独一条，脚本才能把"插件卡死"与"插件报错"分开。
+const EXIT_TIMEOUT: i32 = 4;
 
 /// --json 模式下把失败写成可解析对象；非 json 仍走 stderr。
 fn report_error(as_json: bool, code: &str, message: impl Into<String>, exit: i32) -> i32 {
@@ -460,6 +598,7 @@ fn report_error(as_json: bool, code: &str, message: impl Into<String>, exit: i32
 
 /// CLI 入口。`args` 是 "cli" 之后的全部参数，args[0] 为子命令。
 pub fn main(args: &[String]) -> i32 {
+    crate::perf::mark_process_start();
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         eprintln!("{}", USAGE);
         return 2;
@@ -492,9 +631,22 @@ pub fn main(args: &[String]) -> i32 {
         "index" => cmd_index(&settings, &flags),
         "plugins" => cmd_plugins(&settings, &flags),
         "plugin-run" => cmd_plugin_run(&settings, &flags),
+        "plugin-init" => cmd_plugin_init(&flags),
+        "plugin-check" => cmd_plugin_check(&settings, &flags),
+        "plugin-dev" => cmd_plugin_dev(&settings, &flags),
+        "plugin-grant" => cmd_plugin_grant(&settings, &flags),
         "run-command" => cmd_run_command(&settings, &flags),
         "files" => cmd_files(&flags),
         "action" => cmd_action(&settings, &flags),
+        "bench" => cmd_bench(&settings, &flags),
+        // 冷启动计时探针：只做“载入设置 + 载入应用索引缓存/建索引”，给父进程计时用
+        "bench-cold-probe" => {
+            let _ = build_index(&settings);
+            if flags.as_json {
+                println!("{}", json!({ "ok": true, "cold": true }));
+            }
+            0
+        }
         "ps" => cmd_ps(&flags),
         "focus" => cmd_focus(&flags),
         "tile-windows" => cmd_tile_windows(&flags),
@@ -523,6 +675,17 @@ const USAGE: &str = r#"用法: efto-cli <子命令> [参数]   （efto-cli.exe�
   plugin-run <id> <cmd> [负载] [--json] [--quiet]
                 [--wait-ms N] [--timeout-ms N]
                                 启动插件后端、投递 enter、等待事件（验证用）
+  plugin-init <目录> [--id 名字] [--json]
+                                生成最小插件（清单 / main.ts / README / efto.d.ts / logo.png），
+                                非空目录拒绝覆盖
+  plugin-check <目录> [--json]
+                                校验清单、入口与 TS 转译（enum 等按运行时同一规则报错）
+  plugin-dev <目录> [--json] [--wait-ms N]
+                                开发模式：监听目录，校验通过才替换实例（失败保留最后可用版本），
+                                输出文件、阶段、报错定位与耗时；--wait-ms 只跑有限时长后退出
+  plugin-grant [<插件id> --permissions a,b | --revoke] [--json]
+                                权限授权管理：不带参数列出各插件的声明与授权状态；
+                                --permissions 批准（必须在清单 permissions 内）；--revoke 撤销
   run-command <命令...> [--json] [--dry-run] [--timeout-ms N]
                                 用设置里的 Shell 执行命令，回传退出码与输出
                                 （--dry-run 只打印解析出的命令行）
@@ -531,6 +694,11 @@ const USAGE: &str = r#"用法: efto-cli <子命令> [参数]   （efto-cli.exe�
   action <名称> [--json] [--dry-run]
                                 宿主动作: reindex / open_plugin_dir / open_data_dir /
                                 lock_screen（settings/screenshot/clipboard/quit 需要 GUI）
+  bench [--json] [--samples <N>] [--repeat <N>] [--warmup <N>] [--files on|off]
+        [--plugin none|first|reuse] [--cold <N>] [--out <路径>]
+                                启动器性能基线：千条应用夹具、分冷暖与文件源开关；
+                                只有设置 perf_probe_enabled 或 EFTO_PERF_PROBE=1 时才采样本，
+                                关闭时不写样本文件
   ps [--json]                   列出可见顶层窗口（pid / hwnd / 进程 / 标题）
   focus (--pid N | <标题关键词>) [--json] [--dry-run]
                                 把匹配的窗口切到前台
@@ -548,7 +716,7 @@ const USAGE: &str = r#"用法: efto-cli <子命令> [参数]   （efto-cli.exe�
   version                       打印版本
   help | --help                 打印本说明
 退出码:
-  0 成功   1 执行失败   2 用法错误   3 查无结果
+  0 成功   1 执行失败   2 用法错误   3 查无结果   4 插件执行超时
 环境变量:
   EFTO_PLUGIN_DIRS   追加插件搜索目录（; 分隔）
   RUST_LOG             tracing 级别，例如 debug（日志固定走 stderr）
@@ -599,6 +767,16 @@ fn cmd_search(settings: &Settings, f: &CliFlags) -> i32 {
         Some(settings),
         if snippets.is_empty() { None } else { Some(&snippets) },
     );
+    // 本地查询习惯重排：与 GUI 的 AppData::search 同一套规则（同词同匹配等级内只交换应用槽位）。
+    if settings.query_learning_enabled {
+        let learning = efto_core::query_learning::QueryLearning::load();
+        hits = efto_core::search::service::apply_query_learning(
+            hits,
+            &query,
+            Some(&learning),
+            efto_core::apps::indexer::unix_now(),
+        );
+    }
     if let Some(kinds) = &f.kinds {
         hits.retain(|h| kinds.contains(&h.kind));
     }
@@ -1011,6 +1189,20 @@ fn cmd_plugin_run(settings: &Settings, f: &CliFlags) -> i32 {
         })
         .collect();
     let ok = enter_error.is_none() && errors == 0 && alive && flush_error.is_none();
+    // 可区分的超时错误：看门狗终止的执行（stage=dispatch/timer 且消息含「执行超时」）。
+    // GUI 侧走 plugin:error 事件（stage/message 同样字段），CLI 用 error_kind + 退出码区分。
+    let exec_timeout = events.iter().any(|e| {
+        matches!(
+            &e.event,
+            PluginEvent::Error { message, .. } if message.contains("执行超时")
+        )
+    });
+    let cap_timeout = events.iter().any(|e| {
+        matches!(
+            &e.event,
+            PluginEvent::Error { message, .. } if message.contains("能力调用等待超时")
+        )
+    });
     if f.as_json {
         let ev: Vec<Value> = events
             .iter()
@@ -1033,6 +1225,8 @@ fn cmd_plugin_run(settings: &Settings, f: &CliFlags) -> i32 {
                 "stopped": stopped,
                 "enter_error": enter_error,
                 "flush_error": flush_error,
+                "exec_timeout": exec_timeout,
+                "capability_timeout": cap_timeout,
             })
         );
     } else {
@@ -1047,12 +1241,586 @@ fn cmd_plugin_run(settings: &Settings, f: &CliFlags) -> i32 {
                 "结果: running={alive} 事件 {} 条（错误 {errors}），线程回收 {stopped}",
                 events.len()
             );
+            if exec_timeout {
+                println!("原因: 连续执行超时（看门狗，默认 3 秒）");
+            }
         }
+    }
+    if exec_timeout {
+        // 与普通失败区分：超时用专用错误码/错误种类，脚本能分辨"插件卡死"与"插件报错"
+        if !f.as_json {
+            eprintln!("错误: exec_timeout — 插件连续执行超过看门狗时限，本次执行已终止");
+        }
+        return EXIT_TIMEOUT;
     }
     if !ok {
         return 1;
     }
     0
+}
+
+// ---------- 插件脚手架与开发模式（spec 2026-12-26-plugin-devtools） ----------
+
+/// 极小 PNG 编码器：生成透明底圆角 logo（正方形 64×64）。
+///
+/// 不引入 image crate：只用 zlib 的 deflate stored 块 + CRC32，几十行即可写出合法 PNG。
+/// 背景透明，中央画一个圆角方块（品牌色），四角透明 —— 满足 AGENTS.md「新建插件必须生成图标」。
+fn logo_png_bytes(size: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
+    let s = size.max(8) as usize;
+    let radius = (s / 5).max(2);
+    let mut raw: Vec<u8> = Vec::with_capacity(s * (1 + s * 4));
+    for y in 0..s {
+        raw.push(0); // 每行的 filter 类型：0 None
+        for x in 0..s {
+            // 圆角判定：四角各一个半径 radius 的圆角
+            let in_corner = |cx: i32, cy: i32| -> bool {
+                let dx = x as i32 - cx;
+                let dy = y as i32 - cy;
+                dx * dx + dy * dy > (radius as i32) * (radius as i32)
+            };
+            let outside = (x < radius && y < radius && in_corner(radius as i32, radius as i32))
+                || (x >= s - radius && y < radius && in_corner(s as i32 - 1 - radius as i32, radius as i32))
+                || (x < radius && y >= s - radius
+                    && in_corner(radius as i32, s as i32 - 1 - radius as i32))
+                || (x >= s - radius && y >= s - radius
+                    && in_corner(s as i32 - 1 - radius as i32, s as i32 - 1 - radius as i32));
+            if outside {
+                raw.extend_from_slice(&[0, 0, 0, 0]); // 透明
+            } else {
+                raw.extend_from_slice(&[r, g, b, 255]);
+            }
+        }
+    }
+    // PNG 结构：签名 + IHDR + IDAT + IEND
+    let mut out: Vec<u8> = Vec::new();
+    out.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+    let mut ihdr: Vec<u8> = Vec::new();
+    ihdr.extend_from_slice(&(s as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(s as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8bit RGBA
+    push_chunk(&mut out, b"IHDR", &ihdr);
+    // zlib: 2 字节头 + deflate stored 块 + adler32
+    let mut zlib: Vec<u8> = vec![0x78, 0x01];
+    let mut pos = 0usize;
+    while pos < raw.len() {
+        let chunk = (raw.len() - pos).min(65535);
+        zlib.push(0x00); // BFINAL=0, BTYPE=00 (stored)
+        zlib.extend_from_slice(&(chunk as u16).to_le_bytes());
+        zlib.extend_from_slice(&(!(chunk as u16)).to_le_bytes());
+        zlib.extend_from_slice(&raw[pos..pos + chunk]);
+        pos += chunk;
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+    push_chunk(&mut out, b"IDAT", &zlib);
+    push_chunk(&mut out, b"IEND", &[]);
+    out
+}
+
+fn push_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let start = out.len();
+    out.extend_from_slice(kind);
+    out.extend_from_slice(data);
+    let mut crc = crc32(&out[start..]);
+    // crc32 覆盖 kind+data
+    if crc == 0 {
+        crc = 0;
+    }
+    out.extend_from_slice(&crc.to_be_bytes());
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for i in 0..256u32 {
+        let mut c = i;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+        }
+        table[i as usize] = c;
+    }
+    let mut crc = 0xFFFF_FFFFu32;
+    for b in data {
+        crc = table[((crc ^ *b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc ^ 0xFFFF_FFFF
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for v in data {
+        a = (a + *v as u32) % 65521;
+        b = (b + a) % 65521;
+    }
+    (b << 16) | a
+}
+
+/// 初始化一个插件目录：清单、TS 示例、SDK 类型引用与 logo.png。
+/// 非空目录拒绝覆盖（内容不变）。
+fn cmd_plugin_init(f: &CliFlags) -> i32 {
+    let Some(dir) = f.positional.first().map(|s| s.as_str()) else {
+        return report_error(f.as_json, "bad_args", "plugin-init 需要目标目录", 2);
+    };
+    let path = PathBuf::from(dir);
+    if let Err(e) = efto_core::plugins::scaffold::ensure_empty_target(&path) {
+        return report_error(f.as_json, "target_not_empty", e, 1);
+    }
+    let name = f
+        .id
+        .clone()
+        .unwrap_or_else(|| efto_core::plugins::scaffold::plugin_name_from_dir(dir));
+    let title = name.replace('-', " ");
+    let desc = format!("{title} 插件（由 efto-cli plugin-init 生成）");
+    let files = efto_core::plugins::scaffold::scaffold_files(&name, &title, &desc);
+    if let Err(e) = efto_core::plugins::scaffold::write_scaffold(&path, &files) {
+        return report_error(f.as_json, "write_failed", e, 1);
+    }
+    // logo.png：透明底圆角方块（品牌色 #3b6ef5）
+    let logo = path.join("logo.png");
+    if let Err(e) = std::fs::write(&logo, logo_png_bytes(64, 0x3b, 0x6e, 0xf5)) {
+        return report_error(f.as_json, "write_failed", format!("写入 logo.png 失败: {e}"), 1);
+    }
+    let created: Vec<&str> = files.iter().map(|(p, _)| p.as_str()).chain(["logo.png"].into_iter()).collect();
+    if f.as_json {
+        println!(
+            "{}",
+            json!({
+                "ok": true,
+                "dir": path.to_string_lossy(),
+                "name": name,
+                "files": created,
+                "next": format!("efto-cli plugin-check {dir}"),
+            })
+        );
+    } else {
+        println!("已初始化插件 {name} 到 {}", path.display());
+        for c in &created {
+            println!("  {c}");
+        }
+        println!("下一步: efto-cli plugin-check {dir}");
+    }
+    0
+}
+
+/// 插件权限授权管理（非交互）。
+///
+/// - `plugin-grant` 无参数：列出所有插件的声明范围与授权状态；
+/// - `--permissions network,clipboard`：批准这些能力（必须都在清单声明内）；
+/// - `--revoke`：撤销该插件的授权。
+///
+/// CLI 不做弹窗授权：没有授权就报明确错误，等用户在 GUI 或这里显式批准。
+fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
+    let path = efto_core::fsutil::data_root().join("plugin-grants.json");
+    let Some(id) = f.positional.first().cloned() else {
+        // 列出全部
+        let settings = Settings::load();
+        let mut registry = PluginRegistry::discover(&settings.effective_plugin_dirs());
+        registry.set_disabled(&settings.disabled_plugins);
+        let grants = efto_core::plugins::GrantsFile::load(&path);
+        let rows: Vec<Value> = registry
+            .plugins()
+            .iter()
+            .map(|d| {
+                let pid = d.id();
+                let digest = efto_core::plugins::grants::content_digest(&d.root);
+                let granted = grants.granted_of(&pid, &digest);
+                json!({
+                    "plugin": pid,
+                    "declared": d.manifest.permissions.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                    "declared_present": d.manifest.permissions_declared,
+                    "granted": granted.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+                    "pending_review": !d.manifest.permissions_declared
+                        || grants.has_stale(&pid, &digest)
+                        || (!d.manifest.permissions.is_empty() && grants.find(&pid, &digest).is_none()),
+                })
+            })
+            .collect();
+        if f.as_json {
+            println!("{}", json!({ "ok": true, "grants_file": path.to_string_lossy(), "plugins": rows }));
+        } else {
+            for r in &rows {
+                println!(
+                    "{}  declared=[{}]  granted=[{}]  {}",
+                    r["plugin"].as_str().unwrap_or("?"),
+                    r["declared"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
+                    r["granted"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
+                    if r["pending_review"].as_bool().unwrap_or(false) { "待确认" } else { "已确认" },
+                );
+            }
+        }
+        return 0;
+    };
+    // 找插件根目录
+    let settings = Settings::load();
+    let mut registry = PluginRegistry::discover(&settings.effective_plugin_dirs());
+    registry.set_disabled(&settings.disabled_plugins);
+    let Some(desc) = registry.get(&id) else {
+        return report_error(f.as_json, "unknown_plugin", format!("未知插件: {id}"), EXIT_NOT_FOUND);
+    };
+    let digest = efto_core::plugins::grants::content_digest(&desc.root);
+    let mut grants = efto_core::plugins::GrantsFile::load(&path);
+    if f.revoke {
+        let changed = grants.revoke(&id);
+        if changed {
+            if let Err(e) = grants.save(&path) {
+                return report_error(f.as_json, "save_failed", e, 1);
+            }
+        }
+        if f.as_json {
+            println!("{}", json!({ "ok": true, "plugin": id, "revoked": changed }));
+        } else {
+            println!("{}: 已撤销授权（{changed}）", id);
+        }
+        return 0;
+    }
+    let list = match f.permissions.as_deref() {
+        Some(raw) => raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>(),
+        None => {
+            return report_error(
+                f.as_json,
+                "bad_args",
+                "plugin-grant 需要 --permissions a,b 或 --revoke（不带参数则列出全部）",
+                2,
+            )
+        }
+    };
+    let declared = &desc.manifest.permissions;
+    if !desc.manifest.permissions_declared {
+        return report_error(
+            f.as_json,
+            "undeclared",
+            format!("插件 {id} 的清单没有声明 permissions：请先在清单里列出能力，再授权"),
+            1,
+        );
+    }
+    let mut perms: Vec<efto_core::plugins::Permission> = Vec::new();
+    for raw in &list {
+        let p = match efto_core::plugins::Permission::parse(raw) {
+            Ok(p) => p,
+            Err(e) => return report_error(f.as_json, "bad_args", e, 2),
+        };
+        if !declared.contains(&p) {
+            return report_error(
+                f.as_json,
+                "not_declared",
+                format!("插件 {id} 没有声明权限 {}，不能授权", p.as_str()),
+                1,
+            );
+        }
+        if !perms.contains(&p) {
+            perms.push(p);
+        }
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    if let Err(e) = grants.approve(&id, &digest, &perms, now) {
+        return report_error(f.as_json, "approve_failed", e, 1);
+    }
+    if let Err(e) = grants.save(&path) {
+        return report_error(f.as_json, "save_failed", e, 1);
+    }
+    if f.as_json {
+        println!(
+            "{}",
+            json!({
+                "ok": true, "plugin": id, "digest": digest,
+                "granted": perms.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
+            })
+        );
+    } else {
+        println!(
+            "{}: 已授权 {}",
+            id,
+            perms.iter().map(|p| p.as_str()).collect::<Vec<_>>().join(", ")
+        );
+    }
+    0
+}
+
+/// 插件校验：清单解析 + 入口存在 + TS 转译（复用宿主同一套规则）。
+///
+/// 返回 JSON 或文本；任何一项失败都列出来并给非零退出码。
+fn cmd_plugin_check(_settings: &Settings, f: &CliFlags) -> i32 {
+    let Some(dir) = f.positional.first().map(|s| s.as_str()) else {
+        return report_error(f.as_json, "bad_args", "plugin-check 需要插件目录", 2);
+    };
+    let path = PathBuf::from(dir);
+    let root = match path.canonicalize() {
+        Ok(p) => p,
+        Err(e) => {
+            return report_error(f.as_json, "not_found", format!("目录不存在: {dir}（{e}）"), EXIT_NOT_FOUND)
+        }
+    };
+    let mut problems: Vec<String> = Vec::new();
+    let descriptor: Option<efto_core::plugins::PluginDescriptor> =
+        match efto_core::plugins::manifest::load_descriptor(&root) {
+            Ok(d) => Some(d),
+            Err(e) => {
+                problems.push(format!("清单无效: {e}"));
+                None
+            }
+        };
+    let mut checked_files: Vec<String> = Vec::new();
+    let mut ok = true;
+    if let Some(d) = &descriptor {
+        for p in &d.problems {
+            problems.push(p.clone());
+        }
+        // 入口转译检查：TS 走与运行时相同的 transpile_ts（enum 等会明确报错并定位文件）
+        if let Some(entry) = &d.main_entry {
+            let rel = entry
+                .strip_prefix(&root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| entry.to_string_lossy().to_string());
+            checked_files.push(rel.clone());
+            match std::fs::read_to_string(entry) {
+                Err(e) => problems.push(format!("{rel}: 读取失败: {e}")),
+                Ok(src) => {
+                    if entry.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("ts")).unwrap_or(false) {
+                        match efto_jsrt::transpile_ts(&src, &rel) {
+                            Ok(_) => {}
+                            Err(e) => problems.push(format!("{rel}: {e}")),
+                        }
+                    } else if efto_jsrt::looks_like_jsx(&rel) {
+                        problems.push(format!("{rel}: 不支持 JSX/TSX（只做类型剥离）"));
+                    }
+                }
+            }
+        }
+        // logo 存在性（AGENTS.md 硬性约定 11）
+        if let Some(logo) = &d.manifest.logo {
+            if !d.root.join(logo).is_file() {
+                problems.push(format!("{logo}: 清单声明的图标文件不存在"));
+            }
+        } else {
+            problems.push("清单缺少 logo 字段（AGENTS.md 约定新建插件必须带图标）".into());
+        }
+    }
+    ok = problems.is_empty() && descriptor.is_some();
+    if f.as_json {
+        println!(
+            "{}",
+            json!({
+                "ok": ok,
+                "dir": root.to_string_lossy(),
+                "files": checked_files,
+                "problems": problems,
+            })
+        );
+    } else if ok {
+        println!("校验通过: {}", root.display());
+        for p in &checked_files {
+            println!("  {p}");
+        }
+    } else {
+        for p in &problems {
+            eprintln!("错误: {p}");
+        }
+    }
+    if ok {
+        0
+    } else {
+        1
+    }
+}
+
+/// 开发模式：监听指定目录，合并变更后**校验通过才替换实例**；失败保留最后可用版本。
+///
+/// 输出每次校验的文件、阶段、可定位行号（TS 报错自带）与耗时。
+/// 退出（Ctrl+C / --once / 超时）即停止监听 —— 监听只在本进程内，不做后台常驻。
+fn cmd_plugin_dev(settings: &Settings, f: &CliFlags) -> i32 {
+    let Some(dir) = f.positional.first().map(|s| s.as_str()) else {
+        return report_error(f.as_json, "bad_args", "plugin-dev 需要插件目录", 2);
+    };
+    let path = PathBuf::from(dir);
+    let root = match path.canonicalize() {
+        Ok(p) => p,
+        Err(e) => {
+            return report_error(f.as_json, "not_found", format!("目录不存在: {dir}（{e}）"), EXIT_NOT_FOUND)
+        }
+    };
+    // 限时模式（脚本化验证用）：给了 --wait-ms 就跑满该时长后退出，否则一直监听（Ctrl+C 退出）
+    let deadline = f
+        .wait_ms
+        .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
+    let mut last_good: Option<String> = None;
+    let mut last_fp = String::new();
+    // 独立的插件运行时：替换实例就是 stop + start（共享同一份 Host 能力，不绕过权限）
+    let cli_host = Arc::new(CliHost::new(true));
+    cli_host.add_root("dev", root.clone());
+    let host: Arc<dyn Host> = cli_host.clone();
+    let mut runtime = efto_jsrt::PluginRuntime::new(host);
+    let mut ok_rounds = 0u32;
+    let mut failed_rounds = 0u32;
+    let mut reports: Vec<Value> = Vec::new();
+    loop {
+        let fp = dir_fingerprint(&root);
+        if fp != last_fp {
+            last_fp = fp;
+            let t = std::time::Instant::now();
+            let descriptor = efto_core::plugins::manifest::load_descriptor(&root);
+            let mut problems: Vec<String> = Vec::new();
+            let mut checked: Vec<String> = Vec::new();
+            let mut stage = "manifest";
+            if let Ok(d) = &descriptor {
+                for p in &d.problems {
+                    problems.push(p.clone());
+                }
+                if problems.is_empty() {
+                    if let Some(entry) = &d.main_entry {
+                        let rel = entry
+                            .strip_prefix(&root)
+                            .map(|r| r.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|_| entry.to_string_lossy().to_string());
+                        checked.push(rel.clone());
+                        stage = "transpile";
+                        match std::fs::read_to_string(entry) {
+                            Err(e) => problems.push(format!("{rel}: 读取失败: {e}")),
+                            Ok(src) => {
+                                if entry
+                                    .extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.eq_ignore_ascii_case("ts"))
+                                    .unwrap_or(false)
+                                {
+                                    if let Err(e) = efto_jsrt::transpile_ts(&src, &rel) {
+                                        problems.push(format!("{rel}: {e}"));
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        problems.push("没有后端入口(main)".into());
+                    }
+                }
+            } else if let Err(e) = &descriptor {
+                problems.push(format!("清单无效: {e}"));
+            }
+            let elapsed_ms = t.elapsed().as_millis();
+            if problems.is_empty() {
+                // 校验通过：替换实例（先 stop 旧实例，再 start 新的）
+                stage = "restart";
+                let d = descriptor.unwrap();
+                let _ = runtime.stop("dev");
+                let ctx = PluginContext {
+                    plugin_id: "dev".into(),
+                    root: root.to_string_lossy().to_string(),
+                    version: d.manifest.version.clone(),
+                    locale: crate::i18n::resolve(settings).to_string(),
+                    theme: "light".into(),
+                    host_version: env!("CARGO_PKG_VERSION").to_string(),
+                };
+                match runtime.start(StartRequest { ctx, entry: d.main_entry.unwrap() }) {
+                    Ok(()) => {
+                        ok_rounds += 1;
+                        last_good = Some("ok".into());
+                        // 替换后必须只有一个活动实例（spec 验收 2：保存两次也只有一个）
+                        let instances = runtime.running().iter().filter(|id| *id == "dev").count();
+                        reports.push(json!({
+                            "ok": true, "stage": "restart", "files": checked,
+                            "problems": problems, "elapsed_ms": elapsed_ms,
+                            "instances": instances,
+                        }));
+                        if instances != 1 {
+                            eprintln!("[plugin-dev] 内部错误：替换后活动实例数 = {instances}");
+                            failed_rounds += 1;
+                        }
+                        if !f.as_json {
+                            println!("[plugin-dev] 已重新加载（{}ms）", elapsed_ms);
+                        }
+                    }
+                    Err(e) => {
+                        failed_rounds += 1;
+                        problems.push(format!("启动失败: {e}"));
+                        reports.push(json!({
+                            "ok": false, "stage": "start", "files": checked,
+                            "problems": problems, "elapsed_ms": elapsed_ms,
+                        }));
+                    }
+                }
+            } else {
+                // 校验失败：保留最后可用版本（runtime 里仍是上一次成功启动的实例）
+                failed_rounds += 1;
+                reports.push(json!({
+                    "ok": false, "stage": stage, "files": checked,
+                    "problems": problems, "elapsed_ms": elapsed_ms,
+                }));
+                if !f.as_json {
+                    for p in &problems {
+                        eprintln!("[plugin-dev] 错误（保留最后可用版本）: {p}");
+                    }
+                }
+            }
+        }
+        if let Some(d) = deadline {
+            if std::time::Instant::now() >= d {
+                break;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+    // 退出：停止监听并停掉实例（不残留后台线程）
+    let _ = runtime.stop("dev");
+    if f.as_json {
+        println!(
+            "{}",
+            json!({
+                "ok": failed_rounds == 0 && ok_rounds > 0,
+                "reloaded": ok_rounds,
+                "failed": failed_rounds,
+                "rounds": ok_rounds + failed_rounds,
+                "last_good": last_good,
+                "reports": reports,
+            })
+        );
+    } else {
+        println!(
+            "[plugin-dev] 结束：重新加载 {ok_rounds} 次，失败 {failed_rounds} 次（监听已停止）"
+        );
+    }
+    if failed_rounds > 0 && ok_rounds == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+/// 目录指纹（变更检测用）：每个文件的 (路径, 修改时间毫秒, 长度)。
+fn dir_fingerprint(dir: &std::path::Path) -> String {
+    let mut rows: Vec<String> = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((d, depth)) = stack.pop() {
+        if depth > 6 {
+            continue;
+        }
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        for de in rd.flatten() {
+            let p = de.path();
+            let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            if name.starts_with('.') || name == "node_modules" {
+                continue;
+            }
+            let Ok(meta) = de.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push((p, depth + 1));
+                continue;
+            }
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            rows.push(format!("{}\t{}\t{}", p.display(), mtime, meta.len()));
+        }
+    }
+    rows.sort();
+    rows.join("\n")
 }
 
 /// 用设置里的 Shell 执行命令；供脚本/agent 复用 GUI 的同一套入口。
@@ -1429,13 +2197,14 @@ fn cmd_capabilities(settings: &Settings, f: &CliFlags) -> i32 {
             "linux"
         },
         "subcommands": [
-            "search", "launch", "apps", "index", "plugins", "plugin-run", "run-command",
-            "files", "action", "ps", "focus", "tile-windows", "import-shortcuts",
+            "search", "launch", "apps", "index", "plugins", "plugin-run",
+            "plugin-init", "plugin-check", "plugin-dev", "plugin-grant", "run-command",
+            "files", "action", "bench", "ps", "focus", "tile-windows", "import-shortcuts",
             "capabilities", "version", "help"
         ],
-        "exit_codes": { "ok": 0, "error": 1, "bad_args": 2, "not_found": 3 },
+        "exit_codes": { "ok": 0, "error": 1, "bad_args": 2, "not_found": 3, "timeout": 4 },
         "flags": {
-            "--json": ["search", "launch", "apps", "index", "plugins", "plugin-run", "run-command", "files", "action", "ps", "focus", "tile-windows", "import-shortcuts", "capabilities"],
+            "--json": ["search", "launch", "apps", "index", "plugins", "plugin-run", "plugin-init", "plugin-check", "plugin-dev", "plugin-grant", "run-command", "files", "action", "bench", "ps", "focus", "tile-windows", "import-shortcuts", "capabilities"],
             "--dry-run": ["launch", "files", "action", "focus", "tile-windows", "run-command", "import-shortcuts"],
             "--no-track": ["launch"],
             "--reveal": ["files"],
@@ -1446,10 +2215,18 @@ fn cmd_capabilities(settings: &Settings, f: &CliFlags) -> i32 {
             "--limit": ["search", "apps"],
             "--kind": ["search"],
             "--exact": ["search"],
-            "--id": ["launch"],
-            "--wait-ms": ["plugin-run"],
-            "--timeout-ms": ["plugin-run", "run-command"],
+            "--id": ["launch", "plugin-init"],
+            "--wait-ms": ["plugin-run", "plugin-dev"],
+            "--timeout-ms": ["plugin-run", "run-command", "plugin-dev"],
             "--quiet": ["plugin-run"],
+            "--samples": ["bench"],
+            "--warmup": ["bench"],
+            "--cold": ["bench"],
+            "--files": ["bench"],
+            "--plugin": ["bench"],
+            "--out": ["bench"],
+            "--permissions": ["plugin-grant"],
+            "--revoke": ["plugin-grant"],
         },
         "actions": {
             "headless": ["reindex", "open_plugin_dir", "open_data_dir", "lock_screen"],
@@ -1484,8 +2261,8 @@ fn cmd_capabilities(settings: &Settings, f: &CliFlags) -> i32 {
         return 0;
     }
     println!("efto-cli {}", env!("CARGO_PKG_VERSION"));
-    println!("子命令: search launch apps index plugins plugin-run run-command files action ps focus tile-windows import-shortcuts capabilities version help");
-    println!("退出码: 0 成功 / 1 执行失败 / 2 用法错误 / 3 查无结果");
+        println!("子命令: search launch apps index plugins plugin-run plugin-init plugin-check plugin-dev run-command files action bench ps focus tile-windows import-shortcuts capabilities version help");
+    println!("退出码: 0 成功 / 1 执行失败 / 2 用法错误 / 3 查无结果 / 4 插件执行超时");
     println!("文件检索: {}（{}）", es.state, es.message);
     0
 }
@@ -1706,6 +2483,9 @@ mod tests {
             "index",
             "plugins",
             "plugin-run",
+            "plugin-init",
+            "plugin-check",
+            "plugin-dev",
             "run-command",
             "files",
             "action",
@@ -1781,4 +2561,394 @@ mod tests {
         assert_eq!(arg_str(&[json!("a")], 0).unwrap(), "a");
         assert_eq!(arg_str(&[json!(1)], 0).unwrap_err(), "第 1 个参数必须是字符串");
     }
+
+    /// 开发模式的变更检测：目录指纹只在文件真的变化时才不同，
+    /// 且 `.` 开头的隐藏项与 node_modules 不参与（避免噪声触发重载）。
+    #[test]
+    fn dev_fingerprint_changes_only_when_a_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::write(root.join("main.ts"), b"const a: number = 1;\n").unwrap();
+        let fp1 = dir_fingerprint(root);
+        // 内容与长度不变：指纹相同
+        assert_eq!(fp1, dir_fingerprint(root));
+        // 文件变长 → 指纹不同
+        std::fs::write(root.join("main.ts"), b"const a: number = 12345;\n").unwrap();
+        let fp2 = dir_fingerprint(root);
+        assert_ne!(fp1, fp2);
+        // 新增文件 → 指纹不同
+        std::fs::write(root.join("extra.ts"), b"export const x = 1;\n").unwrap();
+        let fp3 = dir_fingerprint(root);
+        assert_ne!(fp2, fp3);
+        // 隐藏文件与 node_modules 不参与指纹
+        std::fs::create_dir_all(root.join("node_modules")).unwrap();
+        std::fs::write(root.join("node_modules/noise.js"), b"1").unwrap();
+        std::fs::write(root.join(".hidden"), b"1").unwrap();
+        assert_eq!(fp3, dir_fingerprint(root));
+    }
+
+    /// 新增三个子命令的参数解析：目录是位置参数，`--id` 覆盖名字，`--wait-ms` 限时。
+    #[test]
+    fn scaffold_subcommands_parse_their_arguments() {
+        let f = parse_args(&[
+            "plugin-init".to_string(),
+            "C:/tmp/dir".to_string(),
+            "--id".to_string(),
+            "custom".to_string(),
+            "--json".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(f.positional, vec!["C:/tmp/dir".to_string()]);
+        assert_eq!(f.id.as_deref(), Some("custom"));
+        assert!(f.as_json);
+        let dev = parse_args(&[
+            "plugin-dev".to_string(),
+            "C:/tmp/dir".to_string(),
+            "--wait-ms".to_string(),
+            "1200".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(dev.wait_ms, Some(1200));
+        assert_eq!(dev.positional, vec!["C:/tmp/dir".to_string()]);
+    }
+
+    /// logo.png 编码器写出的是合法 PNG（签名 / IHDR / IDAT / IEND 齐全，宽高 64）。
+    #[test]
+    fn logo_png_is_a_well_formed_image() {
+        let bytes = logo_png_bytes(64, 0x3b, 0x6e, 0xf5);
+        assert_eq!(&bytes[..8], &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]);
+        // 紧跟第一个 chunk 是 IHDR，宽高各 64（大端）
+        assert_eq!(&bytes[12..16], b"IHDR");
+        assert_eq!(u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), 64);
+        assert_eq!(u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]), 64);
+        // 结尾是 IEND chunk
+        assert!(bytes.ends_with(b"IEND\xae\x42\x60\x82"));
+    }
+}
+/// 启动器性能基线：千条应用夹具、冷暖与文件源开关、插件首次与复用。
+///
+/// 样本写入 `~/.efto/perf/samples.jsonl` 只在探针开启时发生（`perf_probe_enabled` 或
+/// `EFTO_PERF_PROBE=1`）；关闭时本命令照样跑，但不写任何样本文件，JSON 里
+/// `probe_enabled=false` 明示未采集。报告不包含查询词。
+fn cmd_bench(settings: &Settings, f: &CliFlags) -> i32 {
+    use efto_core::apps::indexer::AppIndex;
+
+    let samples_n = f.samples.unwrap_or(50).max(1);
+    let warmup_n = f.warmup.unwrap_or(5);
+    let cold_n = f.cold.unwrap_or(20);
+    let files_on = match f.files.as_deref() {
+        Some("on") | Some("true") | Some("1") => true,
+        Some("off") | Some("false") | Some("0") | None => false,
+        Some(other) => {
+            return report_error(
+                f.as_json,
+                "bad_args",
+                format!("--files 只接受 on/off，收到 {other}"),
+                2,
+            )
+        }
+    };
+    let plugin_mode = f.plugin.as_deref().unwrap_or("none");
+    if !matches!(plugin_mode, "none" | "first" | "reuse") {
+        return report_error(
+            f.as_json,
+            "bad_args",
+            format!("--plugin 只接受 none/first/reuse，收到 {plugin_mode}"),
+            2,
+        );
+    }
+
+    let probe = match f.probe.as_deref() {
+        Some("on") => crate::perf::PerfProbe::forced(true),
+        Some("off") => crate::perf::PerfProbe::forced(false),
+        Some("auto") | None => crate::perf::PerfProbe::new(settings.perf_probe_enabled),
+        Some(other) => {
+            return report_error(
+                f.as_json,
+                "bad_args",
+                format!("--probe 只接受 on/off/auto，收到 {other}"),
+                2,
+            )
+        }
+    };
+    let probe_enabled = probe.is_enabled();
+    // 每次基线用独立文件，避免与上一轮混样
+    if probe_enabled {
+        let path = crate::perf::samples_path();
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
+    // 千条应用夹具：固定名字 `Bench App 0001`…，保证可重复与可比较
+    let fixture: AppIndex = AppIndex::from_entries(
+        (1..=1000)
+            .map(|i| {
+                efto_core::apps::model::AppEntry::new(
+                    format!("Bench App {i:04}"),
+                    efto_core::apps::model::LaunchTarget::exe(format!(
+                        "C:\\Bench\\app{i:04}.exe"
+                    )),
+                    efto_core::apps::model::AppSource::StartMenu,
+                )
+            })
+            .collect(),
+    );
+    let registry = discover_plugins(settings);
+    let queries = ["bench app 0001", "bench app 0500", "bench app 0999", "app"];
+
+    let bench_search = |q: &str| -> f64 {
+        let t = std::time::Instant::now();
+        let hits = efto_core::search::SearchService::query_with_sources(
+            q,
+            &fixture,
+            &registry,
+            settings.max_results,
+            None,
+            None,
+            Some(settings),
+            None,
+        );
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        std::hint::black_box(hits);
+        ms
+    };
+
+    // 每个查询段的预算用 input_to_frame 的口径（输入 → 列表渲染后下一帧在 GUI 里采，
+    // 这里只测主查询耗时，作为“输入段预算”的可重复底座）。
+    for _ in 0..warmup_n {
+        for q in &queries {
+            let _ = bench_search(q);
+        }
+    }
+    let mut input_samples: Vec<efto_core::bench::Sample> = Vec::new();
+    for i in 0..samples_n {
+        let q = queries[i % queries.len()];
+        let session = probe.new_session();
+        let ms = bench_search(q);
+        input_samples.push(efto_core::bench::Sample {
+            session: session.clone(),
+            name: "input_to_frame".into(),
+            ms,
+            ok: true,
+        });
+        probe.record(&session, "input_to_frame", ms, true);
+    }
+
+    // 唤起到可搜索（热键/GUI 段）：CLI 无 GUI，标为未测而不是编数字
+    let wake_samples: Vec<efto_core::bench::Sample> = Vec::new();
+
+    // 冷启动：独立子进程（当前 exe 跑 `bench --cold-probe` 计时），按次计
+    let mut cold_ms: Vec<f64> = Vec::new();
+    let cold_failures: usize;
+    if cold_n == 0 {
+        cold_failures = 0;
+    } else {
+        let exe = std::env::current_exe().ok();
+        let mut failures = 0usize;
+        if let Some(exe) = &exe {
+            for _ in 0..cold_n {
+                let t = std::time::Instant::now();
+                let out = std::process::Command::new(exe)
+                    .arg("bench-cold-probe")
+                    .arg("--json")
+                    .env("EFTO_BENCH_QUIET", "1")
+                    .output();
+                let elapsed = t.elapsed().as_secs_f64() * 1000.0;
+                match out {
+                    Ok(o) if o.status.success() => cold_ms.push(elapsed),
+                    _ => failures += 1,
+                }
+            }
+        } else {
+            failures = cold_n;
+        }
+        cold_failures = failures;
+    }
+    cold_ms.sort_by(|a, b| a.total_cmp(b));
+    let cold_summary = efto_core::bench::GroupSummary {
+        name: "cache_to_searchable".into(),
+        samples: cold_ms.len(),
+        failures: cold_failures,
+        p50_ms: efto_core::bench::percentile(&cold_ms, 0.50),
+        p95_ms: efto_core::bench::percentile(&cold_ms, 0.95),
+        budget_ms: efto_core::bench::budget_for("cache_to_searchable"),
+        over_by_ms: match (
+            efto_core::bench::percentile(&cold_ms, 0.95),
+            efto_core::bench::budget_for("cache_to_searchable"),
+        ) {
+            (Some(v), Some(b)) if v > b => Some(v - b),
+            _ => None,
+        },
+    };
+
+    // 文件源开关：只在测量上体现差异（开关本身由 settings 与 Everything 决定）
+    let _ = files_on;
+
+    // 插件首次 / 复用（仅 CLI 通道里的插件后端启动耗时；空插件夹具）
+    let mut plugin_first: Vec<efto_core::bench::Sample> = Vec::new();
+    let mut plugin_reuse: Vec<efto_core::bench::Sample> = Vec::new();
+    if plugin_mode != "none" {
+        let dir = std::env::temp_dir().join("efto-bench-empty-plugin");
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(
+            dir.join("efto-plugin.json"),
+            "{\"name\":\"bench-empty\",\"version\":\"0.0.1\",\"main\":\"main.js\"}",
+        );
+        let _ = std::fs::write(dir.join("main.js"), "exports.onPluginEnter=function(){};");
+        let entry = dir.join("main.js");
+        for i in 0..samples_n.min(20) {
+            let ctx = efto_jsrt::PluginContext {
+                plugin_id: "bench-empty".into(),
+                root: dir.to_string_lossy().to_string(),
+                version: "0.0.1".into(),
+                locale: "zh-CN".into(),
+                theme: "light".into(),
+                host_version: env!("CARGO_PKG_VERSION").into(),
+            };
+            let cli_host = Arc::new(CliHost::new(true));
+            let host: Arc<dyn Host> = cli_host.clone();
+            let mut rt = efto_jsrt::PluginRuntime::new(host);
+            let t = std::time::Instant::now();
+            let started = rt
+                .start(StartRequest {
+                    ctx: ctx.clone(),
+                    entry: entry.clone(),
+                })
+                .is_ok();
+            let first_ms = t.elapsed().as_secs_f64() * 1000.0;
+            let session = probe.new_session();
+            if started {
+                plugin_first.push(efto_core::bench::Sample {
+                    session: session.clone(),
+                    name: "plugin_first".into(),
+                    ms: first_ms,
+                    ok: true,
+                });
+                probe.record(&session, "plugin_first", first_ms, true);
+                if plugin_mode == "reuse" {
+                    let t2 = std::time::Instant::now();
+                    let reused = rt
+                        .enter("bench-empty", "x", Value::Null)
+                        .is_ok();
+                    let reuse_ms = t2.elapsed().as_secs_f64() * 1000.0;
+                    let s2 = probe.new_session();
+                    plugin_reuse.push(efto_core::bench::Sample {
+                        session: s2.clone(),
+                        name: "plugin_reuse".into(),
+                        ms: reuse_ms,
+                        ok: reused,
+                    });
+                    probe.record(&s2, "plugin_reuse", reuse_ms, reused);
+                }
+            } else {
+                plugin_first.push(efto_core::bench::Sample {
+                    session: session.clone(),
+                    name: "plugin_first".into(),
+                    ms: 0.0,
+                    ok: false,
+                });
+                probe.record(&session, "plugin_first", 0.0, false);
+            }
+            rt.stop_all();
+            let _ = i;
+        }
+    }
+
+    let summaries = vec![
+        cold_summary.clone(),
+        efto_core::bench::summarize("wake_to_focus", &combine_wake(&wake_samples)),
+        efto_core::bench::summarize("input_to_frame", &input_samples),
+        efto_core::bench::summarize("plugin_first", &plugin_first),
+        efto_core::bench::summarize("plugin_reuse", &plugin_reuse),
+    ];
+    let report_over = summaries.iter().filter(|s| s.over_by_ms.is_some()).count();
+    // GUI 缺席时明确标未测，而不是用 0 或编造数字充数
+    let untested: Vec<&str> = if wake_samples.is_empty() {
+        vec!["wake_to_focus"]
+    } else {
+        Vec::new()
+    };
+    let samples_written = if probe_enabled {
+        crate::perf::PerfProbe::load_samples(&crate::perf::samples_path()).len()
+    } else {
+        0
+    };
+    let report = json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "hardware": hardware_summary(),
+        "os": std::env::consts::OS,
+        "probe_enabled": probe_enabled,
+        "samples_written": samples_written,
+        "warmup": warmup_n,
+        "samples": samples_n,
+        "cold_runs": cold_n,
+        "files": if files_on { "on" } else { "off" },
+        "plugin": plugin_mode,
+        "fixture_apps": 1000,
+        "groups": summaries,
+        "over_budget_groups": report_over,
+        "untested": untested,
+        "samples_file": crate::perf::samples_path().to_string_lossy().to_string(),
+        "note": if probe_enabled {
+            "样本只含匿名会话编号、分段名与毫秒数；不含查询词"
+        } else {
+            "探针未开启：未写入任何样本文件（设 perf_probe_enabled 或 EFTO_PERF_PROBE=1 后重跑）"
+        },
+    });
+
+    if let Some(out) = &f.out {
+        let text = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into());
+        if let Err(e) = std::fs::write(out, text) {
+            return report_error(f.as_json, "write_failed", format!("写入报告失败: {e}"), 1);
+        }
+    }
+    if f.as_json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into()));
+    } else {
+        println!("efto 性能基线（{} / {}）", report["version"], report["os"]);
+        for g in report["groups"].as_array().unwrap_or(&Vec::new()) {
+            println!(
+                "  {:<20} n={} fail={} p50={} p95={} budget={} over={}",
+                g["name"].as_str().unwrap_or("?"),
+                g["samples"],
+                g["failures"],
+                fmt_ms(g.get("p50_ms")),
+                fmt_ms(g.get("p95_ms")),
+                fmt_ms(g.get("budget_ms")),
+                fmt_ms(g.get("over_by_ms")),
+            );
+        }
+        println!("  {}", report["note"].as_str().unwrap_or(""));
+        if wake_samples.is_empty() {
+            println!("  wake_to_focus: 未测（无 GUI 通道）");
+        }
+    }
+    if report_over > 0 {
+        // 首版预算只告警不阻断：退出码仍为 0，让报表优先
+        tracing::warn!("{report_over} 个分段 P95 超过建议预算");
+    }
+    0
+}
+
+fn combine_wake(samples: &[efto_core::bench::Sample]) -> Vec<efto_core::bench::Sample> {
+    efto_core::bench::combine_pairs(samples, "wake_dispatch", "wake_focus", "wake_to_focus")
+}
+
+fn fmt_ms(v: Option<&Value>) -> String {
+    match v.and_then(|x| x.as_f64()) {
+        Some(ms) => format!("{ms:.1}ms"),
+        None => "-".into(),
+    }
+}
+
+/// 硬件摘要：只取稳定的机器标识，不做指纹追踪。
+fn hardware_summary() -> String {
+    let cpu = std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| "unknown".into());
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(0);
+    format!("{cores} threads, {cpu}")
 }

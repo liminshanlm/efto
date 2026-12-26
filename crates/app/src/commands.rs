@@ -73,10 +73,26 @@ pub fn clear_recent(data: State<'_, Shared>) {
     data.clear_recent();
 }
 
+/// 清空本地查询习惯学习记录（设置页「清空」）。返回清空后的词数（恒为 0）。
+#[tauri::command]
+pub fn clear_query_learning(data: State<'_, Shared>) -> usize {
+    data.clear_query_learning();
+    data.query_learning.lock().len()
+}
+
+/// 当前本地查询习惯规模（设置页展示用）：词数与开关状态。
+#[tauri::command]
+pub fn query_learning_status(data: State<'_, Shared>) -> Value {
+    let enabled = data.settings.lock().query_learning_enabled;
+    let words = data.query_learning.lock().len();
+    json!({ "enabled": enabled, "words": words })
+}
+
 /// 执行一条搜索结果。返回 Err 时前端展示失败原因，避免"点了没反应"。
 #[tauri::command]
 pub fn invoke_hit(
     hit: SearchHit,
+    query: Option<String>,
     app: AppHandle,
     data: State<'_, Shared>,
 ) -> Result<InvokeOutcome, String> {
@@ -86,6 +102,11 @@ pub fn invoke_hit(
             efto_core::apps::launch::launch(target).map_err(|e| e.to_string())?;
             data.record_usage(&hit.id);
             data.record_recent(&hit);
+            // 本地查询习惯：只有应用启动成功后才计一次（失败不进文件）。
+            // 查询词在宿主侧会再过一遍 normalize_word，命令/路径/插件参数不会写入。
+            if let Some(q) = query.as_deref() {
+                data.record_query_success(q, &hit.id);
+            }
             windows::hide_main(&app);
             Ok(InvokeOutcome::now(format!("已启动 {}", hit.title)))
         }
@@ -825,16 +846,163 @@ pub fn refresh_index(data: State<'_, Shared>) -> ScanReport {
 #[tauri::command]
 pub fn index_status(data: State<'_, Shared>) -> serde_json::Value {
     let report = data.report.lock().clone();
+    let watch = data.index_watch.lock().clone();
     serde_json::json!({
         "apps": data.index.read().len(),
         "plugins": data.registry.read().len(),
         "report": report,
+        // 变更监听状态：watching=false 表示已回退定时/手动策略，last_error 说明原因
+        "watch": {
+            "watching": watch.watching,
+            "last_error": watch.last_error,
+            "last_generation": watch.last_generation,
+            "last_count": watch.last_count,
+        },
     })
 }
 
 #[tauri::command]
 pub fn list_plugins(data: State<'_, Shared>) -> Vec<state::PluginView> {
     state::plugin_views(&data)
+}
+
+// ---------- 插件权限授权（spec 2026-12-26-plugin-grants） ----------
+
+/// 设置页用的权限状态：每个插件的来源、声明范围、当前批准范围与待审状态。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PluginGrantsView {
+    pub plugin: String,
+    pub name: String,
+    pub version: String,
+    pub root: String,
+    /// 内容摘要（sha256，供页面显示"内容已变化"）
+    pub digest: String,
+    /// 清单声明的权限（`permissions`）；空 = 旧插件（待审）
+    pub declared: Vec<String>,
+    /// 当前摘要下已批准的能力
+    pub granted: Vec<String>,
+    /// 待审：没有声明任何权限，或内容变了需要重新确认
+    pub pending_review: bool,
+    /// 待审原因（面前展示的迁移说明）
+    pub reason: String,
+    /// 每个声明能力的中文说明（安装 / 授权页展示「请求范围」）
+    pub scope: Vec<(String, String)>,
+}
+
+/// 列出所有插件的权限状态（设置 → 插件 用）。
+#[tauri::command]
+pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
+    let mut out: Vec<PluginGrantsView> = Vec::new();
+    type Row = (
+        String,
+        String,
+        String,
+        std::path::PathBuf,
+        Vec<efto_core::plugins::Permission>,
+        bool,
+    );
+    let descriptors: Vec<Row> = {
+        let reg = data.registry.read();
+        reg.plugins()
+            .iter()
+            .map(|d| {
+                (
+                    d.id(),
+                    d.manifest.name.clone(),
+                    d.manifest.version.clone(),
+                    d.root.clone(),
+                    d.manifest.permissions.clone(),
+                    d.manifest.permissions_declared,
+                )
+            })
+            .collect()
+    };
+    for (id, name, version, root, declared, declared_present) in descriptors {
+        let digest = data.grant_digest(&id, &root);
+        let grants = data.plugin_grants.lock();
+        let granted = grants.granted_of(&id, &digest);
+        let stale = grants.has_stale(&id, &digest);
+        let has_record = grants.find(&id, &digest).is_some();
+        // 待审的三种情形：
+        // 1) 清单**没写** permissions（旧插件）→ 必须迁移，不静默放行
+        // 2) 内容变了（摘要不匹配）→ 旧授权不继承
+        // 3) 有声明但还没确认过
+        let (pending_review, reason) = if !declared_present {
+            (
+                true,
+                "旧版插件未声明 permissions：先在清单里按需列出能力（迁移说明：network / exec / file / clipboard / context / ui），再在 设置 → 插件 确认范围；在此之前它的受控能力一律被拒绝，不会静默放行".to_string(),
+            )
+        } else if stale {
+            (
+                true,
+                "插件内容已变化（升级或被替换）：旧授权不继承，请重新确认请求范围".to_string(),
+            )
+        } else if !has_record && !declared.is_empty() {
+            (
+                true,
+                "尚未确认该插件的请求范围：逐项批准后它的能力才可用".to_string(),
+            )
+        } else {
+            (false, String::new())
+        };
+        out.push(PluginGrantsView {
+            plugin: id,
+            name,
+            version,
+            root: root.to_string_lossy().to_string(),
+            digest,
+            declared: declared.iter().map(|p| p.as_str().to_string()).collect(),
+            granted: granted.iter().map(|p| p.as_str().to_string()).collect(),
+            pending_review,
+            reason,
+            scope: declared
+                .iter()
+                .map(|p| (p.as_str().to_string(), p.describe().to_string()))
+                .collect(),
+        });
+    }
+    out.sort_by(|a, b| a.plugin.cmp(&b.plugin));
+    out
+}
+
+/// 批准某插件的能力范围（整份替换）。
+#[tauri::command]
+pub fn approve_plugin_grants(
+    plugin: String,
+    granted: Vec<String>,
+    data: State<'_, Shared>,
+) -> Result<(), String> {
+    let plugin = plugin.trim().to_string();
+    let (root, declared) = {
+        let reg = data.registry.read();
+        let d = reg
+            .get(&plugin)
+            .ok_or_else(|| format!("未知插件: {plugin}"))?;
+        (d.root.clone(), d.manifest.permissions.clone())
+    };
+    // 只能批准清单里声明过的能力：调用方伪造 extra 一律拒绝
+    let mut perms: Vec<efto_core::plugins::Permission> = Vec::new();
+    for raw in &granted {
+        let p = efto_core::plugins::Permission::parse(raw)?;
+        if !declared.contains(&p) {
+            return Err(format!(
+                "插件 {plugin} 没有声明权限 {}，不能授权",
+                p.as_str()
+            ));
+        }
+        if !perms.contains(&p) {
+            perms.push(p);
+        }
+    }
+    data.approve_plugin_grants(&plugin, &root, &perms)?;
+    // 授权变更后下次能力检查立即用新记录（摘要已按当前内容算好）
+    Ok(())
+}
+
+/// 撤销某插件的全部授权。
+#[tauri::command]
+pub fn revoke_plugin_grants(plugin: String, data: State<'_, Shared>) -> bool {
+    data.revoke_plugin_grants(plugin.trim())
 }
 
 /// 设置某个插件命令的自定义触发词（空字符串 = 删除，恢复清单原词）。
@@ -921,6 +1089,8 @@ pub fn set_plugin_enabled(
     if !enabled {
         // 先收插件自己的窗口（此时 isolate 还活着，能收到 ui_closed 收尾）
         windows::close_plugin_ui(&app, &plugin, "");
+        // 停用即让它的传递引用失效（spec 2026-12-26-plugin-pipeline 边界）
+        crate::pipeline::drop_plugin(&data, &plugin);
     }
     data.reload_plugins();
     Ok(state::plugin_views(&data))
@@ -940,6 +1110,15 @@ pub fn import_plugin(
     let target_root = efto_core::fsutil::data_root().join("plugins");
     let report = efto_core::plugins::import_path(std::path::Path::new(path.trim()), &target_root)
         .map_err(|e| e.to_string())?;
+    // 本地导入也记录来源类型与内容摘要（spec 2026-12-26-plugin-distribution 行为约定 1）
+    for p in &report.imported {
+        crate::source::record_local_install(
+            &p.name,
+            &p.version,
+            &p.target,
+            path.trim(),
+        );
+    }
     data.rebuild();
     Ok(report)
 }
@@ -2695,19 +2874,548 @@ fn copy_one(src: &std::path::Path, target: &std::path::Path) -> Result<(), Strin
 
 // ---------- 通用动作 ----------
 
+// ---------- 统一结果动作（spec 2026-12-26-unified-actions） ----------
+
+/// 列出适用于某目标类型的动作（内置在前、同组按稳定 ID 序）。
+///
+/// `target` 取 `app` / `file` / `window` / `selection`。插件动作**只来自清单**，
+/// 不运行插件做枚举。
+#[tauri::command]
+pub fn result_actions(
+    target: String,
+    data: State<'_, Shared>,
+) -> Result<Vec<efto_core::actions::Action>, String> {
+    let kind = efto_core::actions::TargetKind::parse(&target)
+        .ok_or_else(|| format!("未知目标类型: {target}（可用: app / file / window / selection）"))?;
+    Ok(crate::actions::actions_for(&data, kind))
+}
+
+/// 执行前复查（目标是否还在 / 插件是否启用 / 权限是否还有）。
+///
+/// 返回 `{ ok: false, reason }` 时前端给出明确提示，不静默失败。
+#[tauri::command]
+pub fn result_action_check(
+    action: String,
+    target: String,
+    target_ok: bool,
+    data: State<'_, Shared>,
+) -> serde_json::Value {
+    let _ = target;
+    let check = crate::actions::recheck(&data, &action, target_ok);
+    if check.is_ok() {
+        serde_json::json!({ "ok": true })
+    } else {
+        serde_json::json!({ "ok": false, "reason": check.message() })
+    }
+}
+
+/// 插件动作的执行入口：先复查，再转给插件的 `onPluginEnter`（`cmd` 固定为 `action:<id>`）。
+///
+/// 内置动作仍走原有通道（`file_action` / `actions_run` / `run`），保持既有默认操作不变。
+#[tauri::command]
+pub async fn result_action_run(
+    action: String,
+    target: String,
+    payload: String,
+    app: AppHandle,
+    data: State<'_, Shared>,
+) -> Result<String, String> {
+    let target_kind = efto_core::actions::TargetKind::parse(&target)
+        .ok_or_else(|| format!("未知目标类型: {target}"))?;
+    // 目标有效性：文件看路径是否还在（被删就明确报失效，不静默失败）
+    let target_ok = match target_kind {
+        efto_core::actions::TargetKind::File => {
+            !payload.is_empty() && std::path::Path::new(&payload).exists()
+        }
+        _ => true,
+    };
+    let found = crate::actions::find_action(&data, &action)
+        .ok_or_else(|| format!("动作已不存在: {action}"))?;
+    let Some(plugin) = found.source.plugin().map(|p| p.to_string()) else {
+        return Err("这是内置动作，请走原有通道执行".into());
+    };
+    let check = crate::actions::recheck(&data, &action, target_ok);
+    if !check.is_ok() {
+        return Err(check.message());
+    }
+    let out = open_plugin(
+        &app,
+        &data,
+        &plugin,
+        &format!("action:{action}"),
+        &payload,
+    )?;
+    Ok(out.message)
+}
+
+// ---------- 跨插件显式内容传递（spec 2026-12-26-plugin-pipeline） ----------
+
+/// 当前待领取的内容与可选的接收方（「下一步」菜单用；不含正文）。
+#[tauri::command]
+pub fn pipeline_state(data: State<'_, Shared>) -> serde_json::Value {
+    crate::pipeline::state(&data)
+}
+
+/// 用户选定接收方：绑定来源 / 目标 / 引用（并结算它的挂起领取）。
+#[tauri::command]
+pub fn pipeline_bind(
+    offer_id: u64,
+    receiver: String,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    crate::pipeline::bind_receiver(&data, offer_id, receiver.trim())
+}
+
+/// 用户取消：引用失效，挂起的领取拿到明确错误。
+#[tauri::command]
+pub fn pipeline_cancel(data: State<'_, Shared>) -> Option<u64> {
+    crate::pipeline::cancel(&data)
+}
+
+// ---------- 关键词绑定与结果管理（spec 2026-12-26-result-preferences） ----------
+
+/// 结果偏好当前状态：别名 / 固定 / 隐藏（设置页列出与解除用）。
+#[tauri::command]
+pub fn result_prefs_state(data: State<'_, Shared>) -> efto_core::result_prefs::ResultPrefs {
+    data.result_prefs.lock().clone()
+}
+
+/// 给某个结果设置精确别名（`word` 是用户点的那个查询词）。
+///
+/// 目标按稳定 ID 取当前结果里的那一行（前端传 hit 的 id；这里从查询结果里找到它，
+/// 保证"按稳定 ID 存储"且不是同名猜测）。
+#[tauri::command]
+pub fn result_pref_add_alias(
+    word: String,
+    hit_id: String,
+    data: State<'_, Shared>,
+) -> Result<efto_core::result_prefs::ResultPrefs, String> {
+    let hit = find_hit_for_pref(&data, &word, &hit_id)?;
+    let mut p = data.result_prefs.lock();
+    p.add_alias(&word, &hit).map_err(|e| e.message())?;
+    save_result_prefs(&p);
+    Ok(p.clone())
+}
+
+/// 把当前查询的首选固定到某个结果（优先于习惯学习）。
+#[tauri::command]
+pub fn result_pref_add_pin(
+    query: String,
+    hit_id: String,
+    data: State<'_, Shared>,
+) -> Result<efto_core::result_prefs::ResultPrefs, String> {
+    let hit = find_hit_for_pref(&data, &query, &hit_id)?;
+    let mut p = data.result_prefs.lock();
+    p.add_pin(&query, &hit).map_err(|e| e.message())?;
+    save_result_prefs(&p);
+    Ok(p.clone())
+}
+
+/// 隐藏一个结果（按稳定 ID）。隐藏与绑定互斥（指向它的绑定会一并解除）。
+#[tauri::command]
+pub fn result_pref_hide(
+    hit_id: String,
+    data: State<'_, Shared>,
+) -> Result<efto_core::result_prefs::ResultPrefs, String> {
+    if hit_id.trim().is_empty() {
+        return Err("目标不能为空".into());
+    }
+    let mut p = data.result_prefs.lock();
+    p.hide(&hit_id);
+    save_result_prefs(&p);
+    Ok(p.clone())
+}
+
+/// 取消隐藏（设置页恢复）。
+#[tauri::command]
+pub fn result_pref_unhide(
+    hit_id: String,
+    data: State<'_, Shared>,
+) -> Result<efto_core::result_prefs::ResultPrefs, String> {
+    let mut p = data.result_prefs.lock();
+    p.unhide(&hit_id);
+    save_result_prefs(&p);
+    Ok(p.clone())
+}
+
+/// 解除别名绑定。
+#[tauri::command]
+pub fn result_pref_remove_alias(
+    word: String,
+    data: State<'_, Shared>,
+) -> Result<efto_core::result_prefs::ResultPrefs, String> {
+    let mut p = data.result_prefs.lock();
+    p.remove_alias(&word);
+    save_result_prefs(&p);
+    Ok(p.clone())
+}
+
+/// 解除固定首选。
+#[tauri::command]
+pub fn result_pref_remove_pin(
+    query: String,
+    data: State<'_, Shared>,
+) -> Result<efto_core::result_prefs::ResultPrefs, String> {
+    let mut p = data.result_prefs.lock();
+    p.remove_pin(&query);
+    save_result_prefs(&p);
+    Ok(p.clone())
+}
+
+/// 在某个查询的结果里找到 `hit_id` 那一行（用于把偏好按稳定 ID 存下来）。
+fn find_hit_for_pref(
+    data: &Shared,
+    _word: &str,
+    hit_id: &str,
+) -> Result<efto_core::search::SearchHit, String> {
+    let id = hit_id.trim();
+    if id.is_empty() {
+        return Err("目标不能为空".into());
+    }
+    // 用当前索引/注册表按 id 定位：应用看 index，插件命令看 registry；
+    // 偏好只存稳定 ID，这里必须拿到真实那一行（不按同名猜）。
+    if let Some(app) = data.index.read().get(id) {
+        return Ok(efto_core::search::SearchHit::new(
+            efto_core::ItemKind::App,
+            app.id.clone(),
+            app.name.clone(),
+            1.0,
+            efto_core::search::HitPayload::Launch {
+                target: app.target.clone(),
+            },
+        ));
+    }
+    // 插件命令：id 形如 plugin:<plugin>:<cmd>（或 plugin:<id>）
+    if let Some(rest) = id.strip_prefix("plugin:") {
+        let (plugin, cmd) = match rest.split_once(':') {
+            Some((p, c)) => (p, c),
+            None => (rest, rest),
+        };
+        let reg = data.registry.read();
+        if let Some(d) = reg.get(plugin) {
+            let title = d
+                .manifest
+                .cmds
+                .iter()
+                .find(|c| c.cmd == cmd)
+                .map(|c| c.label.clone())
+                .unwrap_or_else(|| d.manifest.name.clone());
+            let mut h = efto_core::search::SearchHit::new(
+                efto_core::ItemKind::Plugin,
+                id,
+                title,
+                1.0,
+                efto_core::search::HitPayload::Plugin {
+                    plugin_id: plugin.to_string(),
+                    cmd: cmd.to_string(),
+                    feature: String::new(),
+                },
+            );
+            h.reason = "exact".into();
+            return Ok(h);
+        }
+    }
+    Err(format!("目标不存在于当前索引 / 插件注册表: {id}"))
+}
+
+fn save_result_prefs(p: &efto_core::result_prefs::ResultPrefs) {
+    let path = efto_core::fsutil::data_root().join("result-prefs.json");
+    if let Err(e) = p.save_to(&path) {
+        tracing::warn!("结果偏好落盘失败: {e}");
+    }
+}
+
+// ---------- 轻量串行工作流（spec 2026-12-26-light-workflows） ----------
+
+/// 工作流状态：可编排动作目录 + 已保存的工作流。
+#[tauri::command]
+pub fn workflow_state(data: State<'_, Shared>) -> serde_json::Value {
+    crate::workflow::state(&data)
+}
+
+/// 保存一个新工作流（校验不过就不写）。
+#[tauri::command]
+pub fn workflow_save(
+    workflow: serde_json::Value,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    let wf = crate::workflow::save_workflow(&data, &workflow)?;
+    Ok(serde_json::to_value(wf).unwrap_or(serde_json::Value::Null))
+}
+
+/// 替换（按名称）已有工作流。
+#[tauri::command]
+pub fn workflow_replace(
+    workflow: serde_json::Value,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    let wf = crate::workflow::replace_workflow(&data, &workflow)?;
+    Ok(serde_json::to_value(wf).unwrap_or(serde_json::Value::Null))
+}
+
+/// 删除一个工作流。
+#[tauri::command]
+pub fn workflow_remove(name: String, data: State<'_, Shared>) -> bool {
+    crate::workflow::remove_workflow(&data, &name)
+}
+
+/// 运行一个工作流：逐步复核权限、串行执行、失败或取消即停。
+#[tauri::command]
+pub fn workflow_run(
+    name: String,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    let out = crate::workflow::run_workflow(&data, &name)?;
+    Ok(serde_json::to_value(out).unwrap_or(serde_json::Value::Null))
+}
+
+/// 取消当前运行（Esc / 关闭运行面板）。
+#[tauri::command]
+pub fn workflow_cancel(data: State<'_, Shared>) {
+    crate::workflow::cancel_run(&data);
+}
+
+// ---------- 配置迁移（spec 2026-12-26-settings-portability） ----------
+
+/// 导出可携带配置（白名单字段；不含密钥、授权、历史、剪贴板、索引与本机路径）。
+///
+/// 给了 `path` 就写到该文件（走保存对话框），没给就只把 JSON 文本返回给界面。
+#[tauri::command]
+pub async fn portable_export(
+    window: tauri::WebviewWindow,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    let settings = data.settings.lock().clone();
+    let prefs = data.result_prefs.lock().clone();
+    let plugins: Vec<(String, String)> = {
+        let reg = data.registry.read();
+        reg.plugins()
+            .iter()
+            .map(|p| (p.id(), p.manifest.version.clone()))
+            .collect()
+    };
+    let text = efto_core::portable::export_json(&settings, &prefs, &plugins);
+    // 让用户挑保存位置（取消 → 只把文本给界面，不写文件）
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("导出配置")
+            .set_file_name("efto-config.json")
+            .add_filter("JSON", &["json"])
+            .save_file()
+    })
+    .await
+    .map_err(|e| format!("保存对话框失败：{e}"))?;
+    let Some(path) = picked else {
+        return Ok(serde_json::json!({ "ok": true, "written": false, "text": text }));
+    };
+    std::fs::write(&path, text.as_bytes()).map_err(|e| format!("写入失败：{e}"))?;
+    Ok(serde_json::json!({
+        "ok": true,
+        "written": true,
+        "path": path.to_string_lossy(),
+        "text": text,
+    }))
+}
+
+/// 读取一个配置文件供导入预览（走打开对话框；取消返回 None）。
+#[tauri::command]
+pub async fn portable_pick_file(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("导入配置")
+            .add_filter("JSON", &["json"])
+            .pick_file()
+    })
+    .await
+    .map_err(|e| format!("打开对话框失败：{e}"))?;
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    std::fs::read_to_string(&path)
+        .map(Some)
+        .map_err(|e| format!("读取失败：{e}"))
+}
+
+/// 导入预览：解析并列出新增 / 覆盖 / 冲突 / 不支持项（**不写任何配置**）。
+#[tauri::command]
+pub fn portable_preview(
+    text: String,
+    data: State<'_, Shared>,
+) -> Result<efto_core::portable::ImportPreview, String> {
+    let incoming = efto_core::portable::parse_import(&text).map_err(|e| e.message())?;
+    let settings = data.settings.lock().clone();
+    let prefs = data.result_prefs.lock().clone();
+    let installed: Vec<(String, String)> = {
+        let reg = data.registry.read();
+        reg.plugins()
+            .iter()
+            .map(|p| (p.id(), p.manifest.version.clone()))
+            .collect()
+    };
+    let mut pv = efto_core::portable::preview(&incoming, &settings, &prefs, &installed);
+    // 原文里出现的非白名单字段（本机路径 / 密钥 / 授权 / 历史…）一律列为「不支持」，
+    // 应用时不会写进本机（平台路径需用户自己映射，敏感数据绝不带入）
+    for field in efto_core::portable::non_portable_fields(&text) {
+        pv.push(efto_core::portable::PreviewItem {
+            kind: "unsupported".into(),
+            name: field,
+            action: efto_core::portable::PreviewAction::Unsupported,
+            note: "不在白名单里（本机路径 / 敏感数据），不会导入".into(),
+        });
+    }
+    Ok(pv)
+}
+
+/// 应用导入：先备份原配置，写入失败或热键应用失败都**恢复原配置**。
+#[tauri::command]
+pub fn portable_apply(
+    text: String,
+    app: AppHandle,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    let incoming = efto_core::portable::parse_import(&text).map_err(|e| e.message())?;
+    let settings_before = data.settings.lock().clone();
+    let prefs_before = data.result_prefs.lock().clone();
+    // 预览基于当前状态（调用方看到的就是这个）
+    let pv = {
+        let installed: Vec<(String, String)> = {
+            let reg = data.registry.read();
+            reg.plugins().iter().map(|p| (p.id(), p.manifest.version.clone())).collect()
+        };
+        efto_core::portable::preview(&incoming, &settings_before, &prefs_before, &installed)
+    };
+    // 备份（写盘一份，便于人工恢复）
+    let backup_path = efto_core::fsutil::data_root().join("settings.pre-import.json");
+    let prefs_path = efto_core::fsutil::data_root().join("result-prefs.json");
+    // 应用：备份 → 写设置 → 写结果偏好 → 重新应用热键；任一步失败都恢复原配置与注册状态
+    let mut settings_now = settings_before;
+    let mut prefs_now = prefs_before;
+    let applied = crate::portable::apply_import(
+        &incoming,
+        &pv,
+        &mut settings_now,
+        &mut prefs_now,
+        &backup_path,
+        |s| s.save().map_err(|e| e.to_string()),
+        |p| p.save_to(&prefs_path),
+        || crate::hotkey::rebind(&app),
+    )?;
+    *data.settings.lock() = settings_now;
+    *data.result_prefs.lock() = prefs_now;
+    Ok(serde_json::json!({
+        "ok": true,
+        "applied": applied.applied,
+        "skipped": applied.skipped,
+        "backup": applied.backup,
+    }))
+}
+
+// ---------- 插件来源与手动更新（spec 2026-12-26-plugin-distribution） ----------
+
+/// 当前配置的插件源（默认无源）与已安装来源（离线也能看）。
+#[tauri::command]
+pub fn plugin_sources(data: State<'_, Shared>) -> serde_json::Value {
+    crate::source::installed_sources(&data)
+}
+
+/// 保存源配置（每个 URL 必须 https；默认 enabled=false 不发请求）。
+#[tauri::command]
+pub fn plugin_sources_save(
+    config: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let cfg: efto_core::plugins::SourceConfig = serde_json::from_value(config)
+        .map_err(|e| format!("源配置格式错误: {e}"))?;
+    crate::source::save_sources(&cfg)?;
+    Ok(serde_json::to_value(cfg).unwrap_or(serde_json::Value::Null))
+}
+
+/// 检查更新（**只有用户点它**才发请求）：返回待确认项与错误。
+#[tauri::command]
+pub fn plugin_sources_check(data: State<'_, Shared>) -> Result<serde_json::Value, String> {
+    crate::source::check_updates(&data)
+}
+
+/// 执行已确认的更新（下载 → 摘要 → 暂存校验 → 备份 → 切换；失败保留旧版）。
+#[tauri::command]
+pub fn plugin_sources_apply(
+    plugin: String,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    crate::source::apply_update(&data, &plugin)
+}
+
+// ---------- 插件声明式视图（列表/表单） ----------
+
+/// 共享视图窗口打开时拉取当前待结算请求（没有返回 null）。
+#[tauri::command]
+pub fn plugin_view_data(app: AppHandle) -> Value {
+    crate::plugin_view::current_payload(&app)
+}
+
+/// 页面握手就绪：宿主补发排队的渲染指令。
+#[tauri::command]
+pub fn plugin_view_ready(app: AppHandle) {
+    crate::plugin_view::flush_ready(&app);
+}
+
+/// 确认提交（列表给 id 字符串；表单给字段值对象）。按规格校验后结算给插件。
+#[tauri::command]
+pub fn plugin_view_submit(
+    request_id: u64,
+    value: Value,
+    app: AppHandle,
+) -> Result<(), String> {
+    crate::plugin_view::submit(&app, request_id, value)
+}
+
+/// 取消：结算为 null（只结算一次）。
+#[tauri::command]
+pub fn plugin_view_cancel(request_id: u64, app: AppHandle) -> bool {
+    crate::plugin_view::cancel(&app, request_id)
+}
+
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ActionsData {
     pub text: String,
     pub ids: Vec<&'static str>,
+    /// 上下文类型（url / json / text / image / file）；空选区时为 `none`。
+    pub context_kind: String,
+    /// 上下文来源（selection / picked_file）；空选区时为 `none`。
+    pub context_source: String,
+    /// 不透明引用编号（执行时回传校验）；空选区时 0。
+    pub context_id: u64,
 }
 
 #[tauri::command]
 pub fn actions_data(data: State<'_, Shared>) -> ActionsData {
     let text = data.selection.lock().clone().unwrap_or_default();
     let (translate, ai) = selection_plugins(&data);
+    // 上下文会话（spec 2026-12-26-context-routing）：类型由 core 分类，动作由类型给出，
+    // 推荐阶段只给动作 id —— 不把正文交给插件。
+    let refs = data.context_refs.lock();
+    let (kind, source, id, actions): (String, String, u64, Vec<&'static str>) =
+        match refs.current() {
+            Some(r) => {
+                let from_core =
+                    efto_core::context::recommended_actions(r.kind, translate, ai);
+                (r.kind.as_str().to_string(), r.source.as_str().to_string(), r.id, from_core)
+            }
+            None => (
+                "none".into(),
+                "none".into(),
+                0,
+                crate::universal::action_ids(&text, translate, ai),
+            ),
+        };
+    drop(refs);
     ActionsData {
-        ids: crate::universal::action_ids(&text, translate, ai),
+        ids: actions,
         text,
+        context_kind: kind,
+        context_source: source,
+        context_id: id,
     }
 }
 
@@ -2746,9 +3454,32 @@ fn run_selection_plugin(
 #[tauri::command]
 pub async fn actions_run(
     action: String,
+    context_id: Option<u64>,
     app: AppHandle,
     data: State<'_, Shared>,
 ) -> Result<String, String> {
+    // 执行前按引用校验授权（spec 边界与失败态）：会话已取消 / 引用过期 / 动作不适用当前类型
+    // 都拒绝，避免窗口停留期间旧引用触发动作。
+    {
+        let refs = data.context_refs.lock();
+        if refs.current().is_some() {
+            // 文件类上下文只允许它自己的动作集（copy_path / reveal / open / preview）
+            let kind = refs.current().map(|r| r.kind);
+            let is_file_kind = matches!(
+                kind,
+                Some(efto_core::context::ContextKind::Image)
+                    | Some(efto_core::context::ContextKind::File)
+            );
+            if is_file_kind {
+                refs.authorize(context_id, &action)?;
+            } else if let Err(e) = refs.authorize(context_id, &action) {
+                // 文本类保留 copy/paste/web（paste 不在推荐集里但仍是既有兜底）
+                if action != "paste" {
+                    return Err(e);
+                }
+            }
+        }
+    }
     let text = data.selection.lock().clone().unwrap_or_default();
     let text = text.trim().to_string();
     match action.as_str() {
@@ -2808,18 +3539,104 @@ pub async fn actions_run(
             windows::hide_actions(&app);
             Ok("已打开".into())
         }
+        // 文件类上下文的动作（spec 2026-12-26-context-routing）
+        "copy_path" => {
+            if text.is_empty() {
+                return Err("没有可复制的内容".into());
+            }
+            crate::host::copy_text(&text).map_err(|e| e.to_string())?;
+            Ok("已复制路径".into())
+        }
+        "reveal" => {
+            if text.is_empty() || !std::path::Path::new(&text).exists() {
+                return Err("路径不存在".into());
+            }
+            efto_core::apps::launch::reveal_in_folder(&text).map_err(|e| e.to_string())?;
+            windows::hide_actions(&app);
+            Ok("已在资源管理器中定位".into())
+        }
+        "preview" => {
+            if text.is_empty() || !std::path::Path::new(&text).exists() {
+                return Err("路径不存在".into());
+            }
+            let payload = crate::preview::build(&SearchHit::new(
+                efto_core::ItemKind::File,
+                format!("file:{text}"),
+                text.clone(),
+                0.0,
+                efto_core::search::HitPayload::Open { path: text.clone() },
+            ))
+            .ok_or_else(|| "该文件不支持预览".to_string())?;
+            crate::windows::show_preview(&app, &format!("ctx:{text}"), payload);
+            windows::hide_actions(&app);
+            Ok("已打开预览".into())
+        }
         other => Err(format!("未知通用动作: {other}")),
     }
 }
 
 #[tauri::command]
 pub fn hide_actions(app: AppHandle) {
+    // 取消/关闭会话：释放上下文引用（旧 id 立即失效，旧窗口不能用旧引用触发动作）
+    if let Some(data) = app.try_state::<Shared>() {
+        let released = data.context_refs.lock().cancel();
+        if released.is_some() {
+            *data.selection.lock() = None;
+        }
+    }
     windows::hide_actions(&app);
 }
 
 #[tauri::command]
 pub fn show_file_buffer(app: AppHandle) {
     windows::show_files(&app);
+}
+
+/// 显式选取文件（系统文件选择框）建上下文会话：图片 / 文件两类。
+///
+/// 只有真实文件选择对话框的结果才建文件上下文（spec 行为约定 1）；
+/// 文本里的路径不会走这里、也不会自动读盘。
+#[tauri::command]
+pub async fn pick_context_files(
+    window: tauri::WebviewWindow,
+    data: State<'_, Shared>,
+) -> Result<ContextPick, String> {
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_parent(&window)
+            .set_title("选择文件")
+            .pick_file()
+            .map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("文件选择框失败：{e}"))?;
+    let Some(path) = picked else {
+        return Err("已取消".into());
+    };
+    let mut refs = data.context_refs.lock();
+    let Some(session) =
+        refs.open_file(&path, efto_core::context::ContextSource::PickedFile)
+    else {
+        return Err("无法识别所选文件".into());
+    };
+    let summary = session.summary();
+    drop(refs);
+    *data.selection.lock() = Some(path);
+    Ok(ContextPick {
+        kind: summary.kind,
+        source: summary.source,
+        actions: summary.actions,
+        text: data.selection.lock().clone().unwrap_or_default(),
+    })
+}
+
+/// `pick_context_files` 的返回：上下文类型/来源/动作与所选路径（不含文件内容）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct ContextPick {
+    pub kind: String,
+    pub source: String,
+    pub actions: Vec<String>,
+    pub text: String,
 }
 
 #[tauri::command]
@@ -3138,6 +3955,30 @@ pub fn appearance_settings(data: State<'_, Shared>) -> efto_core::config::Appear
     data.settings.lock().appearance.clone()
 }
 
+/// 前端性能探针上报：`wake_focus`（热键回调 → 输入框聚焦）与 `input_to_frame`
+/// （输入 → 列表渲染后下一帧）。探针未开启时直接返回 `ok:false`，宿主不落任何样本。
+/// 只接收会话编号、分段名和毫秒数 —— 没有查询词字段，前端也无法塞进来。
+#[tauri::command]
+pub fn perf_report(
+    session: String,
+    name: String,
+    ms: f64,
+    data: State<'_, Shared>,
+) -> Value {
+    if !matches!(
+        name.as_str(),
+        "wake_focus" | "input_to_frame" | "plugin_first" | "plugin_reuse"
+    ) {
+        return json!({ "ok": false, "reason": "unknown_segment" });
+    }
+    let probe = data.perf.lock();
+    if !probe.is_enabled() {
+        return json!({ "ok": false, "reason": "probe_disabled" });
+    }
+    probe.record(&session, &name, ms, true);
+    json!({ "ok": true })
+}
+
 /// 解析后的界面语言；前端 i18n 用它决定加载哪个词典。
 #[tauri::command]
 pub fn ui_language(data: State<'_, Shared>) -> Value {
@@ -3257,6 +4098,21 @@ pub struct SettingsPatch {
     /// 截图时鼠标下窗口/控件自动识别模式：off / window / smart（非法值回落 window）。
     #[serde(default)]
     pub shot_detect_mode: Option<String>,
+    /// 性能探针开关：只记录匿名会话编号、分段名与毫秒数，默认关闭。
+    #[serde(default)]
+    pub perf_probe_enabled: Option<bool>,
+    /// 本地查询习惯学习开关，默认关闭。
+    #[serde(default)]
+    pub query_learning_enabled: Option<bool>,
+    /// 主窗口定位模式：current / pointer / foreground / fixed（非法值回落 current）。
+    #[serde(default)]
+    pub monitor_placement: Option<String>,
+    /// 固定显示器编号（从 0 起）。
+    #[serde(default)]
+    pub fixed_monitor: Option<usize>,
+    /// 主动取消后恢复原窗口焦点（默认开）。
+    #[serde(default)]
+    pub restore_focus_on_cancel: Option<bool>,
 }
 
 #[tauri::command]
@@ -3401,6 +4257,21 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
         if let Some(v) = patch.shot_detect_mode {
             s.shot_detect_mode = efto_core::config::ShotDetectMode::from_raw(&v);
         }
+        if let Some(v) = patch.perf_probe_enabled {
+            s.perf_probe_enabled = v;
+        }
+        if let Some(v) = patch.query_learning_enabled {
+            s.query_learning_enabled = v;
+        }
+        if let Some(v) = patch.monitor_placement {
+            s.monitor_placement = efto_core::placement::MonitorPlacement::from_raw(&v);
+        }
+        if let Some(v) = patch.fixed_monitor {
+            s.fixed_monitor = v;
+        }
+        if let Some(v) = patch.restore_focus_on_cancel {
+            s.restore_focus_on_cancel = v;
+        }
         s.normalize_models();
         s.normalize_command();
         s.normalize_universal_actions();
@@ -3409,7 +4280,10 @@ pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared
         s.normalize_tool_hotkeys();
         s.normalize_shot_settings();
         s.normalize_appearance();
+        s.normalize_monitor_placement();
         s.save().map_err(|e| e.to_string())?;
+        data.perf.lock().set_enabled(s.perf_probe_enabled);
+        data.apply_query_learning_enabled(s.query_learning_enabled);
         let ua_changed = before_ua
             != (
                 s.universal_actions_enabled,
@@ -3620,6 +4494,17 @@ pub fn show_main(app: AppHandle) {
 #[tauri::command]
 pub fn hide_main(app: AppHandle) {
     windows::hide_main(&app);
+}
+
+/// 主动取消（Esc 隐藏 / 再按热键）：隐藏并在焦点仍属启动器时把焦点还给唤起前的窗口
+/// （受设置 `restore_focus_on_cancel` 控制，默认开）。
+#[tauri::command]
+pub fn cancel_main(app: AppHandle, data: State<'_, Shared>) {
+    if data.settings.lock().restore_focus_on_cancel {
+        windows::hide_main_cancelled(&app);
+    } else {
+        windows::hide_main(&app);
+    }
 }
 
 #[tauri::command]

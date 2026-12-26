@@ -44,6 +44,131 @@ interface PluginEnterInfo {
   msg: unknown;
 }
 
+/**
+ * 清单里 `actions` 可声明的一条结果动作（spec 2026-12-26-unified-actions）。
+ *
+ * 宿主**只读清单**就知道插件提供哪些动作，**不会运行插件做枚举**。
+ * 用户执行该动作时，插件的 `onPluginEnter` 收到 `code = "action:<id>"`，
+ * `payload` 是动作的目标载荷（例如文件绝对路径）。
+ */
+interface EftoManifestAction {
+  /** 命名空间 ID：`<namespace>.<name>`，全局唯一（与内置动作重复会被拒绝） */
+  id: string;
+  /** 菜单标题；缺省用 id */
+  title: string;
+  /** 适用目标类型：app / file / window / selection */
+  targets: Array<'app' | 'file' | 'window' | 'selection'>;
+  /** 执行所需能力（必须同时在清单 permissions 里声明并获批） */
+  permission?: 'network' | 'exec' | 'file' | 'clipboard' | 'context' | 'ui';
+  /** 可选说明 */
+  hint?: string;
+}
+
+/**
+ * 跨插件显式内容传递的一步（spec 2026-12-26-plugin-pipeline）。
+ *
+ * 单步、手动：生产者调用 `efto.pipeline.offer` 提交内容 → 用户从「下一步」里选接收方 →
+ * 接收方 `efto.pipeline.take(id)` 领取**一次**。不自动串联、不开放任意插件互调。
+ */
+interface EftoPipelineOfferOptions {
+  /** 内容类型 */
+  type: 'text' | 'file' | 'image';
+  /** `type === 'text'` 时的正文（≤ 1 MiB） */
+  text?: string;
+  /** `type === 'file' | 'image'` 时的绝对路径（必须是已授权的路径） */
+  path?: string;
+  /** 展示标签（不含正文） */
+  label?: string;
+}
+
+interface EftoPipelineOfferResult {
+  /** 一次性引用 id（60 秒内有效） */
+  id: number;
+  kind: 'text' | 'file' | 'image';
+  bytes: number;
+  ttl_secs: number;
+  /** 按 `accepts` 过滤出的候选接收方 */
+  receivers: Array<{ plugin: string; name: string; accepts: string[] }>;
+}
+
+interface EftoPipelineTaken {
+  type: 'text' | 'file' | 'image';
+  /** 正文（`type === 'text'`） */
+  text?: string;
+  /** 路径引用（`type === 'file' | 'image'`，不改原件） */
+  path?: string;
+}
+
+interface EftoPipeline {
+  offer(options: EftoPipelineOfferOptions): EftoPipelineOfferResult;
+  /** 领取被指定的内容（Promise；拒绝时带明确原因） */
+  take(id: number): Promise<EftoPipelineTaken>;
+}
+
+/**
+ * 轻量串行工作流（spec 2026-12-26-light-workflows）。
+ *
+ * 首版不做分支、循环、定时或任意脚本；步骤动作来自宿主的固定可编排目录（`wf.*` 文本变换）。
+ * **校验与执行都在宿主**：保存时类型 / 冲突 / 递归由宿主判定，运行前逐步复核权限。
+ */
+interface EftoWorkflowStep {
+  /** 可编排动作 ID（`wf.upper` / `wf.lower` / `wf.trim` / `wf.json.pretty` / `wf.length`） */
+  action: string;
+  /** 输入：常量文本，或上一步的输出（第一步不能用 `previous`） */
+  input: { kind: 'constant'; text: string } | { kind: 'previous' };
+}
+
+interface EftoWorkflow {
+  /** 名称（唯一标识） */
+  name: string;
+  /** 触发词（列表里输入它回车即运行） */
+  trigger: string;
+  /** 1–10 步 */
+  steps: EftoWorkflowStep[];
+}
+
+interface EftoWorkflowCatalogItem {
+  id: string;
+  title: string;
+  input_kind: string;
+  output_kind: string;
+}
+
+interface EftoWorkflowState {
+  catalog: EftoWorkflowCatalogItem[];
+  max_steps: number;
+  workflows: EftoWorkflow[];
+}
+
+interface EftoWorkflowStepOutcome {
+  index: number;
+  action: string;
+  ok: boolean;
+  output: string;
+  error: string;
+}
+
+interface EftoWorkflowRunOutcome {
+  steps: EftoWorkflowStepOutcome[];
+  ok: boolean;
+  output: string;
+  /** 失败停在第几步（0-based）；全成功时不出现 */
+  failed_at?: number;
+  cancelled: boolean;
+}
+
+interface EftoWorkflowApi {
+  state(): EftoWorkflowState;
+  /** 保存（校验不过就报错且不写入） */
+  save(workflow: EftoWorkflow): EftoWorkflow;
+  /** 按名称替换（校验不过就报错且不改动既有配置） */
+  replace(workflow: EftoWorkflow): EftoWorkflow;
+  remove(name: string): boolean;
+  /** 运行：逐步复核权限、串行执行；失败或取消即停（后续步骤不执行、不重试） */
+  run(name: string): EftoWorkflowRunOutcome;
+  cancel(): boolean;
+}
+
 interface EftoDb {
   put(doc: DbDoc): { ok: boolean; id: string; rev: string };
   bulkPut(docs: DbDoc[]): Array<{ ok: boolean; id: string; rev: string }>;
@@ -235,6 +360,43 @@ interface EftoSearchItem {
   cmd: string;
 }
 
+/** 列表视图的一项。`id` 必须唯一且非空；`title` 必须非空。 */
+interface EftoListItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+}
+
+/** `efto.ui.showList` 的选项。 */
+interface EftoListOptions {
+  title?: string;
+  items: EftoListItem[];
+}
+
+/** 表单字段类型：文本 / 布尔 / 单选。 */
+type EftoFieldType = 'text' | 'boolean' | 'radio';
+
+/** 单选选项：字符串或 `{ value, label }`。 */
+type EftoRadioOption = string | { value: string; label?: string };
+
+/** 表单字段。`required` 为 true 时缺失或空值会阻止提交。 */
+interface EftoFormField {
+  id: string;
+  label: string;
+  type: EftoFieldType;
+  required?: boolean;
+  /** 默认值：text 为 string、boolean 为 boolean、radio 为某个选项的 value */
+  default?: string | boolean;
+  /** radio 必填：非空选项列表 */
+  options?: EftoRadioOption[];
+}
+
+/** `efto.ui.showForm` 的选项。 */
+interface EftoFormOptions {
+  title?: string;
+  fields: EftoFormField[];
+}
+
 interface Efto {
   /** 宿主平台：`win32`（Windows）/ `darwin`（macOS）/ `linux`，与清单 `platform.os` 同一套取值 */
   readonly platform: 'win32' | 'darwin' | 'linux';
@@ -289,6 +451,10 @@ interface Efto {
    * 传空数组即注销。
    */
   setSearchItems(items: EftoSearchItem[]): void;
+  /** 跨插件显式内容传递（单步手动，一次性引用，60 秒有效）。 */
+  pipeline: EftoPipeline;
+  /** 轻量串行工作流（固定目录的文本变换，1–10 步，逐步复核权限）。 */
+  workflow: EftoWorkflowApi;
 
   onPluginEnter(cb: (info: PluginEnterInfo) => void): (info: PluginEnterInfo) => void;
   onPluginOut(cb: (info?: { code?: string }) => void): unknown;
@@ -301,6 +467,19 @@ interface Efto {
   removeListener(event: string, cb: unknown): void;
 
   showUI(options?: { title?: string; width?: number; height?: number }): Promise<{ ok: boolean }>;
+  /**
+   * 声明式列表视图：宿主打开共享视图窗口，用户选中一项返回它的 `id`，
+   * 取消（Esc / 关闭窗口）返回 `null`。
+   * 每个 item 的 `id` 必须唯一且非空，`title` 必须非空；文本一律按纯文本显示。
+   */
+  ui: {
+    showList(options: EftoListOptions): Promise<string | null>;
+    /**
+     * 声明式表单视图：用户确认返回字段值对象（文本 string / 布尔 boolean / 单选 string），
+     * 取消返回 `null`。必填项缺失时窗口内提示、不提交。
+     */
+    showForm(options: EftoFormOptions): Promise<Record<string, string | boolean> | null>;
+  };
   hideUI(): Promise<{ ok: boolean }>;
   hideMainWindow(): Promise<{ ok: boolean }>;
   showMainWindow(): Promise<{ ok: boolean }>;

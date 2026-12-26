@@ -16,7 +16,8 @@
 //! ## 已知边界（第一阶段）
 //! - 不支持 node_modules 与 Node 内置模块（垫片会给出明确报错，而不是静默失败）
 //! - TS 只做类型剥离：`enum` / 带值的 `namespace` / 装饰器 / JSX 会被拒绝并提示预编译
-//! - 异步能力的超时、取消与崩溃隔离（V8 terminate）留到第二阶段
+//! - 取消（协作式停止长任务）与崩溃隔离（独立进程）仍留到后续阶段；
+//!   连续执行超时与能力等待超时由 [`watchdog`] 负责
 
 #![warn(missing_docs)]
 
@@ -28,6 +29,7 @@ pub mod pool;
 pub mod prelude;
 pub mod runtime;
 pub mod ts;
+pub mod watchdog;
 
 pub use bridge::PluginShared;
 pub use engine::{call_global, eval, init_v8, PluginHandle};
@@ -35,3 +37,25 @@ pub use ipc::{Host, HostEvent, JsError, JsResult, PluginContext, PluginEvent, Re
 pub use modules::{load as load_module, resolve as resolve_module, LoadedModule};
 pub use runtime::{prepare_source, PluginRuntime, RuntimeEvent, StartRequest};
 pub use ts::{looks_like_jsx, transpile_ts};
+pub use watchdog::{
+    arm_capability, begin_exec, capability_timeout, finish_exec, ExecOutcome, ExecTicket,
+    WatchdogState, DEFAULT_CAP_TIMEOUT_MS, DEFAULT_EXEC_TIMEOUT_MS,
+};
+
+/// 跨线程终止句柄：把 V8 的 `IsolateHandle` 包成 crate 自己的类型，
+/// 宿主不需要知道 V8。可从任意线程调用 [`Self::terminate_execution`]。
+#[derive(Clone)]
+pub struct TerminateHandle(pub(crate) v8::IsolateHandle);
+
+impl std::fmt::Debug for TerminateHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TerminateHandle")
+    }
+}
+
+impl TerminateHandle {
+    /// 请求终止当前 isolate 里的执行（任意线程可调）。
+    pub fn terminate_execution(&self) -> bool {
+        self.0.terminate_execution()
+    }
+}

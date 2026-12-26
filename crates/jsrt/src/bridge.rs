@@ -42,6 +42,8 @@ pub struct PluginShared {
     pub running: AtomicBool,
     timers: Mutex<TimerTable>,
     next_timer_id: AtomicU32,
+    /// 看门狗状态：连续执行代次、能力请求限时、跨线程终止句柄
+    pub watchdog: crate::watchdog::WatchdogState,
 }
 
 impl PluginShared {
@@ -62,7 +64,53 @@ impl PluginShared {
             running: AtomicBool::new(false),
             timers: Mutex::new(HashMap::new()),
             next_timer_id: AtomicU32::new(1),
+            watchdog: crate::watchdog::WatchdogState::new(),
         }
+    }
+
+    // ---- 看门狗状态转发（engine/宿主不直接摸字段） ----
+
+    pub(crate) fn next_exec_gen(&self) -> u64 {
+        self.watchdog.next_exec_gen()
+    }
+    pub(crate) fn current_exec_gen(&self) -> u64 {
+        self.watchdog.current_exec_gen()
+    }
+    pub(crate) fn clear_exec_gen(&self) {
+        self.watchdog.clear_exec_gen()
+    }
+    pub(crate) fn mark_exec_timed_out(&self, token: u64) {
+        self.watchdog.mark_exec_timed_out(token)
+    }
+    pub(crate) fn exec_was_timed_out(&self) -> bool {
+        self.watchdog.exec_was_timed_out()
+    }
+    pub(crate) fn exec_timeout(&self) -> Duration {
+        self.watchdog.exec_timeout()
+    }
+    pub(crate) fn terminate_execution(&self) {
+        self.watchdog.terminate_execution()
+    }
+    pub(crate) fn track_capability(&self, id: u64) {
+        self.watchdog.track_capability(id)
+    }
+    pub(crate) fn expire_capability_call(&self, id: u64) -> bool {
+        self.watchdog.expire_capability_call(id)
+    }
+    pub(crate) fn complete_capability(&self, id: u64) -> bool {
+        self.watchdog.complete_capability(id)
+    }
+    pub(crate) fn capability_expired(&self, id: u64) -> bool {
+        self.watchdog.capability_expired(id)
+    }
+    pub(crate) fn forget_expired(&self, id: u64) {
+        self.watchdog.forget_expired(id)
+    }
+    pub(crate) fn pending_capabilities(&self) -> usize {
+        self.watchdog.pending_capabilities()
+    }
+    pub(crate) fn take_timeout_report(&self, id: u64) -> bool {
+        self.watchdog.take_timeout_report(id)
     }
 
     /// 登记一个定时器；周期任务的间隔会被钳制到下限。
@@ -330,6 +378,7 @@ fn is_async_module(module: &str) -> bool {
     matches!(
         module,
         "ui" | "redirect" | "workflow" | "network" | "dbAsync" | "runtime" | "hosts" | "ai"
+            | "pipeline"
     )
 }
 
@@ -434,10 +483,14 @@ fn host_call_async_inner(
     let inbound = shared.inbound.clone();
     let plugin = shared.plugin_id.clone();
     crate::pool::bump();
+    // 能力请求独立限时：默认 30 秒，请求带明确期限（timeoutMs/timeoutSecs）就沿用它的期限。
+    // 到点后由看门狗作废该 id 并回拒绝；之后到达的结果按 id 丢弃。
+    crate::watchdog::arm_capability(&shared, id, crate::watchdog::capability_timeout(&params));
     let queued = crate::pool::submit(move || {
         host.call_async(&plugin, &module, &method, &params, inbound, id);
     });
     if !queued {
+        let _ = shared.complete_capability(id);
         let _ = shared.inbound.send(HostEvent::Reply {
             id,
             ok: false,

@@ -146,6 +146,14 @@ struct RawManifest {
     platform: Vec<PlatformSpec>,
     #[serde(default)]
     plugin: Option<PluginSection>,
+    /// 用 `Option` 区分「没写这个字段」与「写了空数组」——见 `permissions_declared`。
+    #[serde(default)]
+    permissions: Option<Vec<String>>,
+    #[serde(default)]
+    actions: serde_json::Value,
+    /// 清单 `accepts`：该插件接受哪些跨插件传递的内容类型（spec 2026-12-26-plugin-pipeline）。
+    #[serde(default)]
+    accepts: Vec<String>,
 }
 
 /// 清单里的 `engines`：目前只认 `efto`（宿主版本要求）。
@@ -190,6 +198,24 @@ pub struct PluginManifest {
     /// 插件级平台限定（与 cmds[].platform 同一套词汇），空 = 全平台。
     #[serde(default)]
     pub platform: Vec<PlatformSpec>,
+    /// 声明的宿主能力权限（清单 `permissions`）。**空 = 旧插件，进待审状态**
+    /// （见 `core::plugins::grants`）：不静默全放行。
+    #[serde(default)]
+    pub permissions: Vec<crate::plugins::grants::Permission>,
+    /// 清单里**写了** `permissions` 字段（哪怕是空数组）。
+    ///
+    /// 区分两种「空」：没写字段 = 旧插件（待审，需要迁移说明）；
+    /// 显式写 `[]` = 作者声明「本插件不需要任何受控能力」，不是待审。
+    #[serde(default)]
+    pub permissions_declared: bool,
+    /// 清单声明的动作（`actions`，spec 2026-12-26-unified-actions）。**只声明、不枚举** ——
+    /// 宿主不运行插件就能知道它提供哪些动作。
+    #[serde(default)]
+    pub actions: serde_json::Value,
+    /// 清单 `accepts`：接受的跨插件传递类型。**空 = 不接受任何传递**（不出现在"下一步"菜单）。
+    /// 未知取值会让清单解析失败（不静默忽略）。
+    #[serde(default)]
+    pub accepts: Vec<crate::plugins::pipeline::ContentKind>,
 }
 
 /// 宿主自身版本，用于校验清单 `engines.efto`。
@@ -293,6 +319,10 @@ impl PluginManifest {
                 file_types.push(ext);
             }
         }
+        let raw_permissions = raw.permissions;
+        let permissions_declared = raw_permissions.is_some();
+        let permissions =
+            crate::plugins::grants::parse_declared(raw_permissions.as_deref().unwrap_or(&[]))?;
         Ok(Self {
             name,
             version: raw.version,
@@ -313,6 +343,11 @@ impl PluginManifest {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             platform: raw.platform,
+            permissions,
+            permissions_declared,
+            actions: raw.actions,
+            accepts: crate::plugins::pipeline::parse_accepts(&raw.accepts)
+                .map_err(CoreError::InvalidManifest)?,
         })
     }
 }
@@ -692,5 +727,31 @@ mod tests {
         );
         let d = load_descriptor(&dir.path().to_path_buf()).unwrap();
         assert!(d.ui_entry.is_none());
+    }
+
+    /// `permissions` 解析：缺省/空 = 没声明任何权限（旧插件 → 待审）；
+    /// 合法值归一化成集合；未知条目必须明确拒绝而不是静默忽略。
+    #[test]
+    fn permissions_are_parsed_and_unknown_entries_rejected() {
+        use crate::plugins::grants::Permission;
+        let m = PluginManifest::from_json(r#"{"name":"h"}"#).unwrap();
+        assert!(
+            m.permissions.is_empty(),
+            "缺省 permissions 必须是空集合（旧插件待审，不静默放行）"
+        );
+        let m = PluginManifest::from_json(r#"{"name":"h","permissions":[]}"#).unwrap();
+        assert!(m.permissions.is_empty());
+        let m = PluginManifest::from_json(
+            r#"{"name":"h","permissions":["network","clipboard","NETWORK"]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.permissions.len(), 2, "重复项要去重");
+        assert!(m.permissions.contains(&Permission::Network));
+        assert!(m.permissions.contains(&Permission::Clipboard));
+        // 未知权限 → 清单解析失败
+        let e = PluginManifest::from_json(r#"{"name":"h","permissions":["camera"]}"#).unwrap_err();
+        let msg = format!("{e}");
+        assert!(msg.contains("未知权限"), "{msg}");
+        assert!(msg.contains("camera"), "{msg}");
     }
 }

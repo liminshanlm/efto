@@ -11,12 +11,14 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/package-plugins.ps1 -Only markdown,timestamp-ts
 param(
     [string]$OutDir = '',
-    [string[]]$Only = @()
+    [string[]]$Only = @(),
+    # Optional override: package from another directory (used by fixtures/tests).
+    [string]$PluginsRoot = ''
 )
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
-$pluginsRoot = Join-Path $repo 'plugins'
+$pluginsRoot = if ($PluginsRoot) { $PluginsRoot } else { Join-Path $repo 'plugins' }
 if (-not (Test-Path -LiteralPath $pluginsRoot)) { throw "plugins directory not found: $pluginsRoot" }
 if (-not $OutDir) { $OutDir = Join-Path $repo 'dist\plugins' }
 
@@ -136,6 +138,39 @@ Get-ChildItem -LiteralPath $pluginsRoot -Directory | ForEach-Object {
     $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $manifest.name) { throw "missing name field: $manifestPath" }
     if ($wanted.Count -gt 0 -and $wanted -notcontains $manifest.name) { return }
+
+    # --- publish gate: manifest, icon and entry must all be present -------------
+    # A plugin with no icon or no runnable entry is incomplete (see AGENTS.md 11),
+    # so refuse to package it and name the plugin id in the error.
+    $hasBackend = $false
+    if ($manifest.main) {
+        $mainRel = [string]$manifest.main
+        if (Test-Path -LiteralPath (Join-Path $dir.FullName $mainRel)) {
+            $hasBackend = $true
+        } elseif ($mainRel.ToLower().EndsWith('.js')) {
+            # main is main.js but only main.ts exists: the host falls back to .ts
+            $tsRel = $mainRel.Substring(0, $mainRel.Length - 3) + '.ts'
+            if (Test-Path -LiteralPath (Join-Path $dir.FullName $tsRel)) { $hasBackend = $true }
+        }
+    }
+    $hasUi = $false
+    if ($manifest.index) {
+        if (Test-Path -LiteralPath (Join-Path $dir.FullName ([string]$manifest.index))) { $hasUi = $true }
+    } else {
+        foreach ($cand in @('index.html', 'dist/index.html', 'ui/index.html')) {
+            if (Test-Path -LiteralPath (Join-Path $dir.FullName $cand)) { $hasUi = $true; break }
+        }
+    }
+    if (-not ($hasBackend -or $hasUi)) {
+        throw ("plugin {0}: no runnable entry (main missing and no index.html)" -f $manifest.name)
+    }
+    if (-not $manifest.logo) {
+        throw ("plugin {0}: manifest has no logo field (AGENTS.md requires an icon)" -f $manifest.name)
+    }
+    $logoPath = Join-Path $dir.FullName ([string]$manifest.logo)
+    if (-not (Test-Path -LiteralPath $logoPath)) {
+        throw ("plugin {0}: logo file not found: {1}" -f $manifest.name, $manifest.logo)
+    }
 
     $version = if ($manifest.version) { $manifest.version } else { '0.0.0' }
 

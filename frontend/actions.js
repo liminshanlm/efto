@@ -14,9 +14,14 @@
     web: { title: 'actions.web', hint: 'actions.webHint' },
     translate: { title: 'actions.translate', hint: 'actions.translateHint' },
     ai: { title: 'actions.ai', hint: 'actions.aiHint' },
-    open: { title: 'actions.open', hint: 'actions.openHint' }
+    open: { title: 'actions.open', hint: 'actions.openHint' },
+    preview: { title: 'actions.preview', hint: 'actions.previewHint' },
+    copy_path: { title: 'actions.copyPath', hint: 'actions.copyPathHint' },
+    reveal: { title: 'actions.reveal', hint: 'actions.revealHint' }
   };
   var ids = [];
+  // 上下文会话的不透明引用（执行时回传校验；取消后宿主的旧引用立即失效）
+  var contextId = 0;
 
   function invoke(cmd, payload) {
     if (!I || typeof I.invoke !== 'function') {
@@ -48,6 +53,7 @@
 
   function render(data) {
     ids = (data && data.ids) || [];
+    contextId = (data && data.context_id) || 0;
     var text = (data && data.text) || '';
     textEl.textContent = text;
     emptyEl.hidden = !!text.trim();
@@ -76,7 +82,7 @@
   }
 
   function run(id) {
-    invoke('actions_run', { action: id })
+    invoke('actions_run', { action: id, context_id: contextId })
       .then(function (msg) {
         statusEl.textContent = msg || '';
         if (id === 'copy') {

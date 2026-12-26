@@ -221,6 +221,166 @@ RFC1123 与中文行的星期/月份名不用 chrono 的 `%a`/`%b`（依赖 loca
 （避免收藏夹/应用的子序列混入）；普通输入、以及没有冒号的 `ms-settings`
 一律不触发；该前缀同时让 Everything 文件源让路。
 
+### 搜索请求与执行一致性（`frontend/query-consistency.js`）
+
+主搜索（`commands::search`）由前端 `frontend/app.js` 以查询代次闸门
+（`frontend/query-consistency.js` 的 `createSearchGate`）驱动：输入变化即递增代次，
+成功、失败、忙碌状态与文件追加只接受当前代次；清空、隐藏（宿主 `hide_main` 推 `main:hide`）
+与切换面板会让在途请求和挂起执行失效，但已完成且无新输入的结果仍属当前代次。
+`Enter` 跳过剩余 40ms 防抖并复用同代在途请求，结果落地后最多执行一次；输入法组合中的
+`Enter` 不执行；只有最新主查询成功且无结果时才把输入当路径/URL 兜底（失败过的查询不兜底）。
+渲染给每行记下渲染时的代次，鼠标点击与 `Alt+1..9` 对旧代次的行直接拒绝。
+文件行追加按当前选中 ID 保持选择，只追加在应用结果之后，重复 id 跳过。
+回归由 `scripts/check-query-consistency.js` 守护（纯逻辑 + 最小 DOM/IPC 桩驱动真实 `app.js`），
+已接入 `scripts/verify.ps1` / `verify.sh`。
+
+### 启动器性能探针与基线（`crates/app/src/perf.rs`、`crates/core/src/bench.rs`）
+
+**探针默认关闭**：关闭时不建目录、不写样本，`perf_report` 直接回 `probe_disabled`。
+开启只有三种方式——设置页「关于 → 性能探针」（`settings.json` 的 `perf_probe_enabled`）、
+环境变量 `EFTO_PERF_PROBE=1`、基准命令 `bench --probe on`。
+
+分段与预算（`crates/core/src/bench.rs::BUDGETS`，首版只告警不阻断，超标报 `over_by_ms` 差值）：
+
+| 分段 | 起点 → 终点 | 建议 P95 |
+| --- | --- | --- |
+| `cache_to_searchable` | 进程入口 → 索引/缓存可搜索（`lib.rs` 建好 `AppData` 后打点；`bench` 里用冷进程子命令计时） | 500ms |
+| `wake_to_focus` | 热键回调/显示请求 → 输入框聚焦后一帧（`wake_dispatch` + `wake_focus` 按会话 ID 相加） | 80ms |
+| `input_to_frame` | 输入事件 → 列表渲染后的下一帧（`requestAnimationFrame` 后上报） | 50ms |
+| `plugin_first` | 空插件后端首次启动 | 150ms |
+| `plugin_reuse` | 同插件再次 `enter` | 30ms |
+
+**跨时钟只按会话 ID 关联，不减时间戳**：宿主 `show_main` 给每次唤起分配匿名会话编号
+（`s1`、`s2`…），随 `main:show` 事件下发；前端算完 `wake_focus` 与 `input_to_frame` 后调用
+`perf_report` 上报。报告里 `wake_to_focus` 由 `bench::combine_pairs` 把同一会话的两段毫秒数
+相加得到；任一半缺失按失败计（`SessionTracker::close` 把没结束的分段各记一条 `ok=false`）。
+
+样本一行一条 JSONL 写进 `~/.efto/perf/samples.jsonl`，字段只有 `session` / `name` / `ms` / `ok`，
+**没有查询词字段**（`perf_report` 也不接受查询词）。报告含硬件摘要、版本、样本数、
+`samples_written`、P50/P95、失败数、`over_budget_groups` 与 `untested`（无 GUI 通道时
+`wake_to_focus` 不编数字，标未测）。脚本入口 `scripts/bench-launcher.ps1`。
+
+### 本地查询习惯学习（`crates/core/src/query_learning.rs`）
+
+`~/.efto/query_learning.json`：`{版本, 词 → {last_ts, 目标 id → [成功时间戳…]}}`。**默认关闭**
+（`settings.json` 的 `query_learning_enabled`；关闭时启动不读、记录不写，内存里也是空表）。
+开关在设置页「常规 → 查询习惯」，旁边有「清空」按钮（`clear_query_learning`）与词数展示
+（`query_learning_status`）。
+
+记录边界（`normalize_word`）：去首尾空格、转小写后 **1–16 位字母数字**（Unicode
+`is_alphanumeric`，中文词也算）才学；带空格、标点、`>` 命令前缀、路径、插件参数一律
+`None`。只记**应用启动成功之后**的一次（`invoke_hit` 的 `Launch` 分支，
+`state.record_query_success`），失败不记。最多 500 个词，超出按 `last_ts` 淘汰最久未用；
+窗口 30 天（`WINDOW_SECS`），31 天后计数为 0。文件损坏时 `load_from` 记诊断并回空表
+（搜索照常按基础排序），存储异常只记日志不影响搜索。
+
+重排边界（`search::service::apply_query_learning`）：只对 **`ItemKind::App`** 且 **`reason`
+相同**的行、在它们原本占用的槽位之间交换 —— 非应用行（文件/时间/计算/插件/动作/片段…）
+位置一动不动，精确匹配行不会与模糊行混排；同分（次数相同）稳定排序沿用原序。零计数快路径
+直接原样返回。GUI（`AppData::search`）与 CLI（`cmd_search`）走同一个函数。
+
+### 应用索引增量更新（`crates/core/src/apps/watch.rs`）
+
+启动仍先载入磁盘缓存（`Indexer::load_cache`），随后宿主在 `lib.rs::spawn_index_watch` 起一个
+轮询线程：**每 1 秒**对开始菜单目录、桌面目录、`extra_dirs`（开启目录扫描时）算一次
+**目录指纹**（`dir_fingerprint`：目录树里每个文件的 路径 + 修改时间毫秒 + 长度，排序后拼串）。
+指纹没变的目录**不重扫**，只有变化的才重新 `scan_dir`；注册表来源按 Uninstall 子键名集合的
+指纹判断是否需要重扫（`registry_fingerprint`）。
+
+**500ms 合并**（`COALESCE_MS`）：检测到变化后先睡 500ms 再 poll 一次取最终状态，
+解压安装器这类一次写几十个快捷方式的突发事件只触发一次重建。
+
+**按代次原子替换**：`GenerationBoard` 发号（`begin` 只增不减），提交时 `commit` 只接受严格更大的
+代次 —— 晚到的旧扫描（例如慢的全量 `rebuild` 与增量同时跑）会被拒绝，内存索引与磁盘缓存都不倒退。
+宿主侧 `AppData::commit_index_snapshot` 落盘 + 换内存快照；`rebuild` 也走同一个代次门。
+
+**合并规则**：`merge_with_untouched_sources` 把增量器的目录条目与旧快照里未被监听的来源
+（注册表、目录扫描裸 exe、系统工具、手动）合并；注册表有重扫结果时整体替换。被监听三个来源
+（`StartMenu`/`Desktop`/`Custom`）只取增量器结果 —— 目录里删掉的不会从旧快照里被补回来，
+而注册表/系统工具不会因为一次增量重建被抹掉。合并还是 `AppIndex::from_entries`，
+复用 `resolve_key` 去重：同一目标双来源删掉其一，另一来源仍可启动。
+
+**失败态**：目录读不到（权限/占用）→ `scan_dir` 返回 `WatchError`，旧条目保留，
+`index_watch` 记 `last_error` 并置 `watching=false`（设置页「索引 → 变更监听」显示"已回退定时策略"）；
+扫描成功且确实是空集时允许清空该来源。`refresh_interval_secs == 0` 时监听与定时一起关掉，
+只留手动重建。`index_status` 命令新增 `watch` 字段（`watching` / `last_error` /
+`last_generation` / `last_count`）。
+
+### 主窗口多显示器定位与焦点恢复（`crates/core/src/placement.rs`）
+
+设置项 `monitor_placement`（`current` 默认 / `pointer` / `foreground` / `fixed` + `fixed_monitor`
+编号 0..15）与 `restore_focus_on_cancel`（默认开），只在「常规 → 启动器」页，**只影响主窗口**——
+截图覆盖层、钉图、便签与独立插件窗口的位置逻辑不动。
+
+纯几何在 `core::placement`：`Monitor` 带显示器矩形 + **工作区**（去任务栏）+ `scale`；
+`physical_size` 把 520×320 逻辑尺寸按目标屏 DPI 换算；`clamp_into_work_area` 在工作区居中并
+限制边界（窗口比工作区大时左上对齐；全程 i64 中间运算，负坐标与极大偏移不溢出）。
+`pick_monitor`：`current` 不移动窗口；`pointer`/`foreground` 取点所在屏，点不在任何屏上退回主屏；
+`fixed` 找不到该编号（拔插）时回退主屏并标 `fell_back`（**不改用户偏好**，屏回来自然恢复）。
+
+应用层 `crates/app/src/mainplacement.rs`：`show_main` 在显示**之前**记下前台窗口
+（`foreground_target`：pid + 中心点），随后按模式算位置并 `set_position`。显示器信息来自
+`WebviewWindow::available_monitors()`/`primary_monitor()`/`cursor_position()`（物理像素）。
+
+**焦点恢复**：`hide_main_with(app, action)` 按动作来源判定 —— 只有 `FocusAction::Cancelled`
+（前端 Esc 调 `cancel_main`、再按唤起热键 `toggle_main`）**且隐藏前 `is_focused()` 为真**、
+且唤起前有记录的前台进程，才在隐藏之后把前台还给原窗口（`winproc::info_by_pid` + `activate`）。
+失焦隐藏（`FocusAction::Other`）、启动/打开条目（`Launched`）与焦点已不在启动器时都不抢焦点；
+原窗口已失效（`info_by_pid` 拿不到）同样什么都不做。判定本身在
+`placement::should_restore_focus`，有单测。
+
+### 上下文识别与动作推荐（`crates/core/src/context.rs`）
+
+通用动作原来只按"像链接或已存在路径"给 `open`。现在先把输入分成**五类**
+（`ContextKind`：`url` / `json` / `text` / `image` / `file`），再按类型给推荐动作：
+
+- `classify_text`：去空白后 `is_http_url`（整串 http/https + 有主机名 + 无空白）→ URL；
+  否则若以 `{` / `[` 开头且 `serde_json` 能**完整解析为对象或数组** → JSON（裸数字/字符串不算）；
+  其余 → Text。**残缺 JSON 解析失败自然退回 Text**。空/空白返回 None（不建会话）。
+- `classify_file`：按扩展名（与预览模块同一份 `IMAGE_EXTS`）分 Image / File。
+  **只有显式选取的文件才走这条路** —— 文本里的路径不自动读盘、也不变成 File 类型。
+- `recommended_actions(kind, translate, ai)`：`copy` 始终兜底；URL 给 `open`/`copy`/`web`；
+  JSON/Text 给 `copy`/`web`（+ `translate`/`ai` 当插件可用）；Image 给
+  `preview`/`copy_path`/`reveal`/`open`；File 给 `copy_path`/`reveal`/`open`。
+
+**会话与引用**：`ContextRefs` 同一时刻只持有一个活动引用（`ContextRef{id, kind, source, body}`），
+由两种入口创建 —— 通用动作热键（`universal::capture`，选区文本）与显式选取文件
+（命令 `pick_context_files`，真实文件选择框）。`summary()` 是给前端/推荐的投影：
+只有 `kind` / `source` / `actions`，**不含正文**（推荐阶段不给插件正文）。
+`authorize(id, action)` 在执行前校验引用仍活动、id 匹配、动作适用于该类型；
+`hide_actions`（Esc / 关闭）调用 `cancel()` 释放引用，旧 id 立即失效。
+
+**抓取失败不沿用旧剪贴板**：`universal::picked_selection(before, after)` 只有剪贴板在模拟
+Ctrl+C 前后**变化**才视为抓到选区；不变（抓取超时/无选区）返回空串 → 不建会话、不留引用。
+普通唤起与划词翻译两条路径未改动（划词翻译仍用同一判据，只是不弹菜单）。
+
+### 插件声明式视图（`crates/core/src/plugin_view.rs` + `crates/app/src/plugin_view.rs`）
+
+可选声明式 UI：插件不必自带 HTML 页面也能让用户做「选一个」和「填个表单」。
+
+- **接口**：`efto.ui.showList(options)` / `efto.ui.showForm(options)`，都是**异步能力**（Promise）。
+  列表确认返回选中项的 `id`，表单确认返回字段值对象（text→string / boolean→bool / radio→string），
+  **取消返回 `null`**（Esc、取消按钮、关窗、被新请求覆盖）。
+- **结构校验**（core，`parse_list` / `parse_form`）：列表每项 `id` 唯一非空、`title` 非空；
+  表单字段 `type` 限 `text`/`boolean`/`radio`，`radio` 必须有非空 `options`；
+  `default` 类型必须匹配、`radio` 默认值必须在选项内；重复 id、未知类型一律**明确报错**。
+  提交时 `validate_form_submit` 校验必填缺失/类型错误（必填为空返回「X 为必填项」），
+  未知字段丢弃。所有文本按**纯文本**处理。
+- **一次一个请求**：`ViewState` 只持有一个待结算请求（`PendingView{request_id, plugin, spec, reply, call_id}`）。
+  新请求进来先结算旧请求（旧请求拿 `null`）；`request_id` 由宿主分配并随渲染指令下发，
+  前端提交/取消必须回传它 —— 请求号不匹配直接拒绝，**旧窗口的迟到提交不会串到新请求上**（防串线）。
+  结算只发生一次（`settle` 取出 `pending`），重复提交/重复取消无效。
+- **共享窗口**：`plugin-view.html` + `plugin-view.js` + `plugin-view.css`，复用 `theme.js`
+  （主题、界面缩放）与 `i18n.js`（语言）；只按纯文本渲染（`textContent`，绝不用 `innerHTML`，
+  由 `scripts/check-frontend.js` 守卫）。窗口由 `windows::open_plugin_view_window` 在**独立线程**
+  建窗（与插件 UI 同一条硬约束，主线程 build 会自锁）。
+- **排队与关闭**：窗口未建好时渲染指令排队（`QUEUED`），页面握手 `plugin_view_ready` 后补发；
+  `plugin-view` 窗口的 `CloseRequested` 走 `plugin_view::cancel_current` 结算为 `null`
+  （不结算的话插件的 Promise 会永远挂着）。
+- **键盘与输入法**：列表 ↑↓ / Tab 移动、Enter 确认、Esc 取消；表单 Tab 在字段间移动。
+  输入法组合期间（`composing` / `isComposing` / `keyCode 229`）Enter 不提交。
+  必填缺失的错误显示在窗口内不关闭，让用户改正。
+
 ### 默认面板（空查询）
 
 搜索框刚打开（空查询）时后端不再返回空列表，而是 `SearchService::query_with_panel` 拼出的两段：
@@ -564,6 +724,29 @@ GUI 与 CLI 共用 `runtime_capability`，CLI 的解释器同样从 settings.jso
 
 ## 插件运行时（crates/jsrt）
 
+### 执行看门狗（`crates/jsrt/src/watchdog.rs`）
+
+独立线程不能自行结束死循环，超时返回也不代表执行已停止，所以每一次 JS 进入都受看门狗约束：
+
+- **连续执行限时**：`eval_guarded` / `dispatch_guarded`（入口求值、`__efto_dispatch`、定时器）
+  进入时领一个**代次**（`begin_exec`）并把代次连同 `IsolateHandle`（`TerminateHandle`）交给
+  全局调度线程；默认 3 秒（`DEFAULT_EXEC_TIMEOUT_MS`）到点调用 `terminate_execution()`。
+  线程在等事件（空闲 UI、等用户输入）**不在执行里**，不计时。
+- **旧计时器不得终止下一次调用**：计时器醒来先比对 `current_exec_gen() == token`，不符即什么也不做；
+  执行结束 `finish_exec` 清掉当前代次。
+- **能力请求限时**：每个异步能力调用 `arm_capability`（默认 30 秒，`DEFAULT_CAP_TIMEOUT_MS`）；
+  请求里带 `timeoutMs`/`timeout_ms`/`timeoutSecs` 时沿用它的期限（+2 秒余量，上限 10 分钟）。
+  到点由看门狗回一条 `Reply{ok:false}` 让 Promise reject，同时把该 id 记入作废集合；
+  **之后到达的宿主结果按 id 丢弃**（`dispatch_guarded`），所以只失败一次、迟到回调无效。
+  不宣称撤销已产生的外部副作用。
+- **终止后废弃实例**：被终止的实例退出事件循环（isolate 随线程释放），挂起的 Promise 回调一起释放；
+  下次唤起按新实例重建（`PluginRuntime::start` 幂等，`stop` 之后再 `start` 即可）。
+- **可区分的错误**：`JsError::Script` 消息含「执行超时（看门狗…）」/「能力调用等待超时（看门狗…）」；
+  GUI 的 `plugin:error` 事件带 `timeout: true` 字段并走专门文案（`main.plugin.timeout`）；
+  CLI 的 `plugin-run --json` 给 `exec_timeout` / `capability_timeout` 布尔字段，执行超时退出码为 `4`
+  （与普通失败的 `1` 区分）。
+- 测试钩子：`PluginRuntime::set_exec_timeout_ms` 可缩短超时；`pending_capabilities` 观察在途请求。
+
 插件进入运行时之前有两道闸门，都只影响"能不能被搜到 / 被唤起"，不影响是否列出：
 
 | 闸门 | 依据 | 不满足时 |
@@ -664,6 +847,211 @@ spawn(plugin)
   不会卡住插件 isolate；UAC 取消（1223）立即返回明确错误，不靠超时判断。
 - 兼容性说明：如果 UAC 提权到的是**另一个管理员账户**，`%APPDATA%` 会不同，提权侧会拒绝请求。
   普通个人机器（当前用户即管理员）不受影响。
+
+### 插件脚手架与开发模式（`core/src/plugins/scaffold.rs` + `cli` 三个子命令）
+
+给插件作者的最短路径，**不依赖 Node**（TS 由内嵌 SWC 直接剥离，与运行时同一条规则）。
+
+- `efto-cli plugin-init <目录> [--id 名字]`：生成最小可运行插件 —— `efto-plugin.json`
+  （`main` 指向 `main.ts`、`cmds[0].cmd` 是唤起关键字）、`main.ts`（只用类型注解与 `interface`，
+  刻意避开 enum/装饰器/JSX）、`README.md`、`efto.d.ts`（SDK 类型引用）、`logo.png`
+  （64×64 透明底圆角，由 `logo_png_bytes` 用最小 PNG 编码器写出：stored deflate + CRC32，
+  不引入 image crate）。**目标目录非空一律拒绝**（列出已有条目，一个字节都不改）。
+- `efto-cli plugin-check <目录>`：复用 `manifest::load_descriptor` 与 `jsrt::transpile_ts`，
+  校验清单、入口存在性、TS 转译与清单声明的 `logo` 文件。TS 语法错误带
+  `at …:行:列` 与源码片段；`enum`/带值 namespace/装饰器/JSX 按运行时同一规则报错。
+  任一问题 → 非零退出并逐条列出 `problems`。
+- `efto-cli plugin-dev <目录> [--wait-ms N]`：轮询目录指纹（路径 + 修改时间毫秒 + 长度，
+  跳过 `.` 开头的隐藏项与 `node_modules`）做**变更合并**；一轮里校验通过才执行
+  `stop(旧实例) + start(新实例)`，并且替换后断言活动实例数为 1；校验失败**保留最后可用版本**
+  （runtime 里不动旧实例）。每次输出 `{ ok, stage, files, problems, elapsed_ms }`，
+  `stage` 取 `manifest` / `transpile` / `restart` / `start`。退出（Ctrl+C 或 `--wait-ms` 到期）
+  立刻 `stop` 并结束进程 —— 监听只活在本进程里，不留下后台线程。
+- 开发模式**不绕过权限**：它用的是与 GUI 同一份 `CliHost` 能力实现与 `Host` trait。
+
+### 插件权限与授权边界（`core/src/plugins/grants.rs` + `host.rs::check_permission`）
+
+**不是 OS 沙箱**：这只是一个宿主能力的授权边界 —— 插件没声明、用户没授权、或授权被撤销的能力，
+执行端统一拒绝。六类权限（`Permission`）：`network` / `exec` / `file` / `clipboard` / `context` / `ui`。
+
+- **能力归属表只有一份**：`grants::permission_for(module, method)`。`TauriHost::call`、
+  `TauriHost::call_async`、`CliHost::call`、`CliHost::call_async` 与 `fileapi` 的
+  `plugin_file_{read,write,save_as}` 全部查它 —— 不存在「JS 拦了 UI 没拦」。
+  受控映射：`ai.{chat,ocr,models}`→network；`efto.exec` / `runtime.run` / `hosts.save`→exec；
+  `file.{read,write,saveAs}` / `shell.{openPath,showItemInFolder,openExternal}`→file；
+  `system.{copyText,pasteText,pasteImage,sendToFocusWindow}`→clipboard；`ui.{showList,showForm}`→ui。
+  `db.*` / `notify.*` / `module.resolve` / `output.set` / `search.setItems` / `broadcast` /
+  `ui.showUI` 等**不受控**（默认放行），但其中的原生能力已按上表受控。
+- **清单声明**：`efto-plugin.json` 的 `permissions`。未知取值在清单解析阶段**明确报错**
+  （不静默忽略）。`permissions` 字段**没写** = 旧插件，`permissions_declared=false` → 待审；
+  显式写 `[]` = 声明「不需要任何受控能力」，不是待审。
+- **授权按 id + 内容摘要**（`GrantsFile`，落盘 `~/.efto/plugin-grants.json`）：摘要由
+  `content_digest(root)` 算（清单与源文件的相对路径 + 内容 sha256，跳过隐藏文件与 `node_modules`）。
+  **同 id 换内容 → 摘要变化 → 旧授权不继承**（`Verdict::DigestChanged`），必须重新确认。
+- **三种拒绝各不相同**：`Undeclared`（未声明）/ `NotGranted`（未授权）/ `DigestChanged`（内容变了），
+  消息分别指向「补清单」「去设置页确认」「重新授权」，插件侧拿到的都是 Err。
+- **CLI 非交互不挂起**：`CliHost::check_permission` 同样判定，但无弹窗通道 —— 未授权直接返回
+  明确错误；`efto-cli plugin-grant <id> --permissions a,b` / `--revoke` 负责批准与撤销，
+  无参数列出全部状态（`pending_review` 标待确认）。
+- **设置页**：设置 → 插件 的「权限」区块（`list_plugin_grants` / `approve_plugin_grants` /
+  `revoke_plugin_grants`）展示来源、请求范围、待确认原因，逐项勾选后确认；只能批准清单里
+  声明过的能力（伪造的额外能力一律报错）。
+- **伪造来源无法绕过**：UI 侧的插件 id 从窗口 label 反查（`ui::plugin_of`），不接受前端传入；
+  直接调用命令同样会过 `check_permission`，所以绕过前端也没用。
+
+### 统一结果动作（`core/src/actions.rs` + `app/src/actions.rs`）
+
+文件动作、窗口菜单与通用动作原本各自一套。现在收敛成**一份描述 + 一个调度**：
+
+- **描述**（`Action`）：命名空间 ID（`<namespace>.<name>`，如 `file.open` / `window.focus` /
+  `selection.copy`）、标题（i18n key + 默认中文）、适用类型（`TargetKind`：app / file / window /
+  selection）、来源（内置 / 插件 id）、所需能力（可选 `Permission`）、说明。
+  ID 合法性 `is_valid_action_id`（小写字母、数字、`-`、`_`，恰好一段 `.`）。
+- **排序**：`ActionRegistry::for_target` —— **内置在前，同组按稳定 ID 字典序**。与插入顺序无关，
+  可测可复现。
+- **插件动作只来自清单**（`efto-plugin.json` 的 `actions`）：`ActionRegistry::from_manifest`
+  是纯数据解析，**不运行插件做枚举**。重复 ID（跨插件或与内置）一律拒绝注册并告警。
+- **执行前复查**：`check_execute`（core 纯函数）→ 动作存在 / 目标还在（文件被删、窗口已关）/
+  插件启用 / 权限仍够（复用 `plugins::grants` 同一条判定）。四种失败各有 `ExecCheck` 变体与消息。
+  `app::actions::recheck` 提供宿主侧的四个查询来源。
+- **前端**：
+  - 文件行：`Tab` 展开菜单，ID 与 `file_action` 的短名一一对应
+    （`file.add_buffer` ↔ `add_buffer`，由测试 `file_buffer_short_names_match_unified_action_ids` 守住）；
+    `Ctrl+Enter` 仍快速「加入文件缓冲」；`Enter` 仍是原默认动作（打开）。
+  - 窗口行：`Tab` 展开统一动作菜单（内置 `window.focus` 等 + 插件动作）；`Esc` 退一级并恢复
+    展开前的选中行（`rowMenuRestore` 快照 hits 与 active）。
+  - 已有专用键位优先：预览（Shift）、Alt+N、Ctrl+Enter、文件菜单的既有路径都没变。
+- **命令**：`result_actions(target)` 列出动作；`result_action_check` 复查；
+  `result_action_run` 执行插件动作（先复查再转 `onPluginEnter(cmd="action:<id>")`）。
+  内置动作仍走原通道（`file_action` / `actions_run` / `invoke_hit`），默认操作不变。
+
+### 跨插件显式内容传递（`core/src/plugins/pipeline.rs` + `app/src/pipeline.rs`）
+
+**单步、手动、不自动串联**：插件 A 提交一条带类型的结果，用户从「下一步」里选接收方 B，
+B 领取**一次**。不开放任意插件互调、不做自动流水线。
+
+- **模型**（core）：`ContentKind`（`text` / `file` / `image`）、`OfferBoard`（只保留**一条**
+  待领取引用 —— 队列只会扩大重放机会）、`Offer{id, from, kind, label, bytes, created_at, content}`。
+  `offer` 校验类型与内容一致（文本 ≤ 1 MiB，不受理空文本）、新提交**替换**旧引用并清掉接收方绑定。
+- **接收者声明**：清单 `accepts: ["text"]`；`parse_accepts` 未知取值**明确报错**（不静默忽略）。
+  空/缺失 = 不接受任何传递（不出现在候选列表里）。
+- **两步：绑定 → 领取**。`bind_receiver(id, receiver, accepts, enabled, now)` 绑定「来源 / 目标 / 引用」，
+  拒绝：引用不存在/过期、接收方是生产者自己（`SamePlugin`）、类型不接受（`KindNotAccepted`）、
+  接收方已停用（`ReceiverDisabled`）。`take(id, receiver, accepts, now)` **只允许被绑定的接收方**，
+  跨插件重放报 `NotTheReceiver`（消息写明"重放被拒绝"），**消费后引用立即消失**（再领 = NotFound）。
+- **失效**：取消（`cancel`）、过期（`REF_TTL_SECS = 60`，`expire_due` 每秒轮询）、
+  生产者停用/卸载（`drop_from`）都让引用与绑定一起失效；挂起的 `take` 拿到明确错误。
+- **正文不进日志**：`tracing` 只记 `id / from / kind / bytes`；`state()` 给前端的投影也只含
+  `kind / label / bytes / age_secs`，**不含正文**（测试断言这一点）。
+- **宿主侧**（app）：`pipeline::offer` 校验参数与路径授权（文件/图片必须是用户挑选/拖入过、
+  或插件目录内的路径）、`receivers_for` 按 `accepts` + `usable()` 过滤、`begin_take` 挂起
+  （`Shared::pipeline_take` 只留一个挂起请求）、`bind_receiver` 结算挂起的领取、
+  `spawn_pipeline_gc` 每秒清理过期。
+- **权限**：`pipeline.offer` / `pipeline.take` 归 `context` 权限（与"接收上下文"同一档），
+  受控能力表照常生效。
+- **文件/图片只传引用**：传的是路径字符串，不复制、不移动、不改写原件（测试断言字节与位置不变）。
+
+### 关键词绑定与结果管理（`core/src/result_prefs.rs`）
+
+来源别名表达不了"用户对重名应用的选择"。这里加三件事，**只记偏好、不改源清单**：
+
+- **精确别名**（`Alias{word, target, title}`）：`wx` 精确等于绑定词时把目标抬到它所在
+  `reason` 组的最前槽位。**只做精确词**（不做前缀扩展）。
+- **固定首选**（`Pin{query, target, title}`）：`query` 的首选固定到目标，**优先于习惯学习**。
+- **隐藏**（`hidden: Vec<String>`）：按稳定 ID 隐藏结果；隐藏与绑定**互斥**
+  （`hide` 会清掉指向该 ID 的别名与固定，避免"绑了却搜不出"）。
+
+判定顺序（与 spec 行为约定 2 一致）：
+**现有特殊入口判定 → 隐藏 → 精确别名 → 习惯学习 → 显式固定 → 基础排序**。
+特殊入口（命令 `>`、网页搜索、系统设置前缀、计算器、系统时间/时间戳）先跑，
+绑定词不能抢它们 —— `is_reserved_word` 与它们**同一口径**（判据直接调那些模块）。
+
+**为什么固定要在学习之后**：实测（`pin_outranks_query_learning_in_search`）学习会把固定到
+组首的行换走，所以拆成 `apply_prefs`（隐藏 + 别名，学习之前）与 `apply_pin`（固定，学习之后）。
+
+其他约定：
+- 目标按**稳定 ID** 存（`SearchHit.id`）；可绑定的类型限 `app` / `plugin` / `action` / `snippet`
+  （`is_bindable_kind`），文件与外部目标不参与。
+- 拒绝：空值、重复绑定/固定、隐藏目标、保留词、非绑定类型（`PrefError` 六类，各有消息）。
+- 目标不在当前结果集时**什么都不做**（不按同名自动改绑）；失效项只是不生效。
+- 落盘 `~/.efto/result-prefs.json`（解析失败退化成空，不阻断启动）。
+- 前端：结果行 `Tab` 菜单末尾给"设别名 / 固定首选 / 隐藏"三项（只对可绑定类型的行）；
+  设置 → 常规 的「结果偏好」列出并支持解除与恢复。
+
+### 轻量串行工作流（`core/src/workflow.rs` + `app/src/workflow.rs` + `plugins/workflows`）
+
+把可复用的文本变换按顺序组合，**编排由官方插件做、模型与执行在宿主**。
+
+- **模型**（core）：`Transform`（固定可编排目录：`wf.upper` / `wf.lower` / `wf.trim` /
+  `wf.json.pretty` / `wf.length`，全部 `text → text`）、`Step{action, input}`、
+  `StepInput{Constant{text} | Previous}`、`Workflow{name, trigger, steps}`。
+  **首版不做分支、循环、定时或任意脚本** —— 动作只来自这份固定目录。
+- **保存时校验**（`validate`）：名字/触发词非空、名字长度、同名冲突、触发词不能是保留词
+  （复用 `result_prefs::is_reserved_word`，与命令/计算/时间入口同一口径）、步数 1–10、
+  未知动作、不可编排动作、**自引用**（`wf.workflow.<name>`）、第一步用 `previous`、空常量。
+  **任一条不过就不写入**（旧配置保持不变）。
+- **串行执行**（`run`）：每步先问「这步允许吗」（宿主查权限），再问「取消了吗」，
+  然后执行。**失败、撤权或取消立即停**：`steps` 里只有执行过的步骤，后续步骤的
+  执行计数为 0；**不重试、不回滚**已产生的副作用（本首版步骤都是纯文本变换，无副作用）。
+  `RunOutcome{steps, ok, output, failed_at, cancelled}` 把失败步骤与已完成项都交回界面。
+- **权限**：`workflow.*` 归 `context` 权限（与"接收上下文"同档）；GUI 宿主逐步复核
+  （`check_step_permission` 走 `plugins::grants` 的同一条判定 —— 撤权后后续步骤不执行）；
+  CLI 宿主在入口统一过一次（未授权直接报错，不弹窗、不挂起）。
+- **落盘**：`~/.efto/workflows.json`。
+- **插件**（`plugins/workflows`）：只做界面编排，校验与执行都调宿主 —— `efto.workflow.{state,save,replace,remove,run,cancel}`。
+  唤起时列出已保存的工作流；带触发词或名字的运行那一个，失败时输出"停在第几步 + 已完成项"。
+
+### 插件来源、分发与更新（`core/src/plugins/distribution.rs` + `app/src/source.rs`）
+
+**可选**目录源 + **手动**更新。不建公开市场、**不做后台自动安装**（没有任何定时器调它）。
+
+- **默认关闭远程访问**：`SourceConfig` 默认空（`has_enabled() == false`）→ 检查更新直接报
+  「没有启用的插件源」，**一个请求都不发**（测试断言）。
+- **源必须 HTTPS**：`check_source_url` 只放行 `https://…`（连本地回环 http 也不放行）。
+- **签名索引**：源提供 `index.json` + `index.json.sig`（索引原文的 **Ed25519** 签名，base64）。
+  用**预置信任公钥**（hex 或 base64 都接受）验签（`ring`）。验签失败 / 格式错 → 拒绝。
+- **更新判定**（`evaluate_update`，纯函数）：降级拒绝、**同版本但摘要不同**拒绝（同版本被替换）、
+  来源不明（没有安装记录却有已装版本）拒绝、**已有安装时新增权限**拒绝（必须先批准）。
+  返回 `PendingUpdate`：ID / 当前版本 / 可用版本 / 来源 URL / 新增权限 / 摘要 / 说明。
+- **切换**（`switch_with_backup`）：备份旧版到 `~/.efto/plugin-backup/<id>-previous` → 换上新内容；
+  失败**恢复旧版**并报「切换失败，已恢复旧版」。**用户数据不覆盖**（插件数据在
+  `~/.efto/plugin-data/<id>.json`，与插件目录分开）。
+- **暂存校验**：下载的包会先解压到 `~/.efto/plugin-staging/<id>-<version>/`，复用 `import_path`
+  的安全解包（路径越界被拒）与 `load_descriptor`（清单 / 兼容性），版本还要与源声明一致。
+  摘要用 sha256 核验（`DigestMismatch`）。
+- **来源记录**（`InstallLedger`，落盘 `~/.efto/plugin-installs.json`）：来源类型（本地 / 远程源）、
+  原始路径或源 URL、内容摘要、当前版本与**上一版本**、安装时刻。**离线也能查看**已安装来源
+  （`plugin_sources` 命令把记录与当前插件对照，`digest_matches` 标出记录是否已失效）。
+- **本地导入也记录摘要与来源**：`import_plugin` 成功后写一条 `InstallSource::Local`。
+- 前端：设置 → 插件的「来源与更新」分组 —— 「检查更新」按钮（按了才联网）、每项显示来源与
+  上一版本、有更新时给出「更新到 x」（逐个确认）。
+
+### 配置迁移（`core/src/portable.rs` + `app/src/portable.rs`）
+
+**手动离线导入导出**，不引入账户、云同步或自动安装。
+
+- **白名单**（`PortableConfig`）：外观（`theme` / `appearance` / `language`）、快捷键
+  （主热键 / 通用动作热键 / 划词翻译热键 / `tool_hotkeys`）、`cmd_aliases`、
+  `result_prefs`（精确别名 / 固定首选 / 隐藏）、界面偏好（`max_results` / `hide_on_blur` /
+  `always_on_top` / `restore_focus_on_cancel` / `monitor_placement` / `fixed_monitor`）、
+  插件清单（**只有 ID 与版本**）。
+- **明确排除**（导出时根本不写入，不是写空）：密钥（`models[].api_key`）、授权
+  （`plugin-grants.json`）、历史 / 剪贴板、索引、插件私有数据、**本机路径**（`extra_dirs` /
+  `file_search_dirs` / `plugin_dirs` / `shot_dir` / `scan_roots` / `node_path` / `python_path` /
+  `everything_es_path` / `command_shell_path`）。测试用哨兵字符串断言它们不出现在导出里。
+- **解析**（`parse_import`）：JSON 损坏 → `Malformed`；**未知高版本** → `UnsupportedVersion`
+  （`version > FORMAT_VERSION`）；缺版本号 → `MissingVersion`。
+- **预览**（`preview`）：逐项给 `Add` / `Overwrite` / `Same` / `Conflict` / `Unsupported`。
+  快捷键在同一组合出现两处 → `Conflict`（跳过）；缺插件 → `Unsupported`（只列清单，不装不下载）。
+  非白名单字段（`non_portable_fields`）由宿主在预览里补 `Unsupported` 项 —— 本机路径与敏感数据
+  **不会被带入**。
+- **应用**（`apply`）：**保留本机冲突项**（同名别名目标不同不覆盖；冲突热键跳过）。
+  `app/src/portable.rs::apply_import` 负责「备份 → 写设置 → 写结果偏好 → 重新应用热键」，
+  **任一步失败都恢复原配置与注册状态**（写失败 / 热键注册失败都回滚并报错），备份落在
+  `~/.efto/settings.pre-import.json`。
+- **前端**：设置 → 关于页的「配置迁移」分组 —— 「导出…」走保存对话框、「导入…」走打开对话框，
+  预览行显示新增 / 覆盖 / 相同 / 冲突 / 不支持，「应用导入」逐个确认后才写。
+  取消 = 不调用 apply，什么都不改。
 
 ### 线程与锁约束
 

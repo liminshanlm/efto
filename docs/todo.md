@@ -1,5 +1,31 @@
 # 待办清单（TODO）
 
+## 2026-12-26 启动器路线图分派索引
+
+逐份由用户批准后实施。阶段表示产品目标，施工按前置编号排序。首批可并行 1、3、4、5、6、7，2 和 1 协调埋点。第二阶段涉及插件时提前实施 14 和 12。共享入口 app.js、commands.rs、设置与 SDK 串行合并。按 AGENTS.md 补测试、帮助、多语言、SDK、macOS 清单与施工记录。
+
+| 编号 | 阶段 | 优先级 | 规格 | 前置编号 |
+|---|---|---|---|---|
+| 1 | 1 | P0 | [快速输入与执行一致性](specs/2026-12-26-search-consistency.md)（已完成，status: done） | 无 |
+| 2 | 1 | P0 | [启动器性能基线与回归](specs/2026-12-26-launcher-benchmarks.md)（已完成，status: done） | 无 |
+| 3 | 1 | P0 | [本地查询习惯学习](specs/2026-12-26-query-learning.md)（已完成，status: done） | 无 |
+| 4 | 1 | P1 | [应用增量索引与失败恢复](specs/2026-12-26-incremental-app-index.md)（已完成，status: done） | 无 |
+| 5 | 1 | P0 | [插件超时与故障隔离](specs/2026-12-26-plugin-watchdog.md)（已完成，status: done） | 无 |
+| 6 | 1 | P1 | [多显示器定位与焦点恢复](specs/2026-12-26-monitor-focus.md)（已完成，status: done） | 无 |
+| 7 | 2 | P1 | [上下文识别与动作推荐](specs/2026-12-26-context-routing.md)（已完成，status: done） | 无 |
+| 8 | 2 | P1 | [统一结果动作与插件扩展](specs/2026-12-26-unified-actions.md)（已完成，status: done） | 7、14 |
+| 9 | 2 | P1 | [关键词绑定与结果管理](specs/2026-12-26-result-preferences.md)（已完成，status: done） | 3、8 |
+| 10 | 2 | P1 | [跨插件显式内容传递](specs/2026-12-26-plugin-pipeline.md)（已完成，status: done） | 8、14 |
+| 11 | 2 | P1 | [轻量串行工作流](specs/2026-12-26-light-workflows.md)（已完成，status: done） | 10、12 |
+| 12 | 3 | P1 | [插件标准列表与表单](specs/2026-12-26-plugin-standard-ui.md)（已完成，status: done） | 5 |
+| 13 | 3 | P1 | [插件脚手架与开发模式](specs/2026-12-26-plugin-devtools.md)（已完成，status: done） | 5 |
+| 14 | 3 | P1 | [插件权限声明与授权管理](specs/2026-12-26-plugin-grants.md)（已完成，status: done） | 5 |
+| 15 | 3 | P1 | [官方插件集合与兼容验收](specs/2026-12-26-official-plugin-set.md)（已完成，status: done） | 12、14、10 |
+| 16 | 3 | P2 | [插件来源、分发与更新](specs/2026-12-26-plugin-distribution.md)（已完成，status: done） | 14 |
+| 17 | 3 | P2 | [配置迁移与跨平台兼容](specs/2026-12-26-settings-portability.md)（已完成，status: done） | 9 |
+
+## 早期候选池
+
 - **Date**: 2026-11-19
 - **状态**: 第 1、2、4、5、6 项已完成；第 3 项的 4 个 P1 能力与 3 个可闭环 P2 能力（#5/#7/#8）已完成（2026-11-20），其余 P2/P3 待排期
 - **范围**: 用户新提出的功能需求与缺口分析。阶段性的路线规划仍在 [`roadmap.md`](roadmap.md)；本文件只记录"要做什么、做到什么程度算完成"。

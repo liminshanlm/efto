@@ -42,6 +42,91 @@ my-plugin/
 | `cmds[].platform` | 同插件级 `platform`，只限定这一条 cmd 的可见性 |
 | `fileTypes` | 可打开的扩展名数组，例如 `["md", "markdown"]`。宿主统一成小写、去掉前导点，用于系统「打开方式」与 `efto.exe --open-file` 路由；不写表示不参与 |
 | `engines.efto` | 宿主版本要求，例如 `">=0.1.0"`。只支持单条比较 `>=` `>` `<=` `<` `=`（省略操作符等价 `=`，可写 `x.y` 缺省段按 0）；`^`/`~`/`||` 等写法会被判为不兼容并报错。不写表示不限制。**不满足时插件仍出现在 `cli plugins`（标注"宿主版本不匹配"），但不进搜索、不能被唤起**，`plugin-run` 报 `host_version_mismatch` |
+| `permissions` | 需要的宿主能力，例如 `["network", "clipboard"]`。**不写 = 旧版插件（待审）**：受控能力一律被拒绝，直到在清单里声明并在 设置 → 插件 里确认。显式写 `[]` = 声明"不需要任何受控能力"（不是待审）。未知取值会**直接让清单解析失败** |
+| `actions` | 结果动作声明（spec 2026-12-26-unified-actions），宿主**只读清单不运行插件**：`[{ "id": "file.shred", "title": "彻底删除", "targets": ["file"], "permission": "exec" }]`。用户执行时 `onPluginEnter` 收到 `code = "action:<id>"`、`payload` 为目标载荷。`id` 必须全局唯一（与内置或其它插件重复会被拒绝注册） |
+| `accepts` | 接受哪些跨插件传递的内容类型（`text` / `file` / `image`，spec 2026-12-26-plugin-pipeline）。空/不写 = 不接受任何传递（不会出现在「下一步」候选里）。未知取值会让清单解析失败 |
+
+### 轻量串行工作流（`efto.workflow`，官方插件 `workflows`）
+
+把 1–10 个**固定目录里的文本变换**按顺序组合 —— 首版不做分支、循环、定时或任意脚本。
+
+```ts
+const st = efto.workflow.state();   // { catalog: [...], max_steps: 10, workflows: [...] }
+efto.workflow.save({               // 校验不过会抛错，且不写入
+  name: '整理文本', trigger: 'zw',
+  steps: [
+    { action: 'wf.trim', input: { kind: 'constant', text: '  hello  ' } },
+    { action: 'wf.upper', input: { kind: 'previous' } }
+  ]
+});
+const out = efto.workflow.run('整理文本');   // { steps, ok, output, failed_at?, cancelled }
+```
+
+可编排目录：`wf.upper`（转大写）/ `wf.lower`（转小写）/ `wf.trim`（去首尾空白）/
+`wf.json.pretty`（格式化 JSON，非法 JSON 即失败）/ `wf.length`（统计字数）。
+
+规则：**模型、校验与执行都在宿主**（`core/src/workflow.rs`）——
+- 保存时校验名字/触发词/同名冲突/保留词/步数 1–10/未知动作/**自引用**/第一步用 `previous`/空常量；
+  任一条不过就报错**且不写入**。
+- 运行前**逐步复核权限**（`workflow.*` 归 `context` 权限）；**失败、撤权或取消立即停**：
+  后续步骤不执行、不重试、不回滚（首版步骤无副作用）。
+- 落盘 `~/.efto/workflows.json`；插件只做界面，不自己执行步骤。
+
+### 跨插件显式内容传递（`efto.pipeline`）
+
+单步、手动：插件 A 提交一个带类型的结果 → 用户从「下一步」里选接收方 B → B 领取**一次**。
+**不自动串联，不开放任意插件互调。**
+
+```ts
+// 生产者 A：提交文本（或 file / image 的路径引用）
+const offer = efto.pipeline.offer({ type: 'text', text: '要交给下游的内容', label: '翻译结果' });
+// → { id, kind, bytes, ttl_secs, receivers: [{ plugin, name, accepts }] }
+
+// 接收者 B（清单里写 "accepts": ["text"]）：
+const got = await efto.pipeline.take(offer.id);   // → { type: 'text', text: '要交给下游的内容' }
+```
+
+规则：
+
+- **接收方必须先声明** `accepts`；不匹配的插件不会出现在 `receivers` 里，硬要 `take` 会报
+  「没有声明接受 X 类型」。
+- **一次性引用**：有效期 60 秒；`take` 成功后引用立即消失，再次领取报「不存在」。
+  取消、过期、生产者被停用/卸载都会让引用失效（挂起的 `take` 拿到明确错误）。**禁止跨插件重放**：
+  不是用户选定的接收方去领会被拒绝。
+- **文本上限 1 MiB**；文件 / 图片传的是**路径引用**，不复制、不移动、不改写原件，且路径必须是
+  用户挑选/拖入过的，或插件目录内的（否则报「路径未获授权」）。
+- **正文不进日志**：宿主只记 id / 类型 / 字节数；前端拿到的状态也不含正文。
+- 权限：`pipeline.offer` / `pipeline.take` 需要清单声明 `context` 权限并获批。
+
+### 插件权限（`permissions`）
+
+宿主能力有授权边界（不是 OS 沙箱，见 `docs/specs/2026-12-26-plugin-grants.md`）。
+清单里按能力列出，取值与受控入口：
+
+| 权限 | 受控入口 |
+| --- | --- |
+| `network` | `efto.ai.chat` / `efto.ai.ocr` / `efto.ai.models` |
+| `exec` | `efto.exec` / `efto.node.run` / `efto.python.run` / `efto.hosts.save`（含提权写 hosts） |
+| `file` | `efto.file.read/write/saveAs`（UI 侧）、`efto.shellOpenPath` / `shellShowItemInFolder` / `openExternal` |
+| `clipboard` | `efto.copyText` / `pasteText` / `pasteImage` / `sendToFocusWindow` |
+| `context` | 从宿主接收上下文（选区 / 默认输出） |
+| `ui` | `efto.ui.showList` / `showForm`（弹宿主共享视图窗口） |
+
+规则：
+
+- **执行端统一拒绝**未声明、未授权、已撤销三种情况，错误文案各不相同（「未在清单声明」/
+  「尚未授权」/「内容已变化需重新确认」），JS 通道与 UI IPC 通道走**同一张能力表**。
+- 授权按 **插件 id + 内容摘要** 保存（`~/.efto/plugin-grants.json`）。**同 id 但内容变了绝不继承旧授权** ——
+  升级/被替换后必须重新确认。摘要是清单与源文件的 sha256（跳过隐藏文件与 `node_modules`）。
+- 旧插件（清单里**没写** `permissions` 字段）进入待审状态，设置页给出迁移说明
+  （`declared_present=false`），不会静默全放行。
+- **非交互 CLI 不弹窗、不挂起**：无授权直接返回明确错误并提示去设置页确认或用
+  `efto-cli plugin-grant <id> --permissions a,b` 批准。
+- 授权管理：设置 → 插件 的「权限」区块逐项勾选后「确认授权所选范围」/「撤销授权」；
+  CLI 为 `plugin-grant`（无参数列出全部，`--permissions` 批准，`--revoke` 撤销）。
+- 不受控的通道（明确列出）：DB / KV、`efto.output`、`notify`、`ui.showUI` / `ipcMessage` /
+  `postMessage`、`module.resolve`、`search.setItems`、`broadcast`、`getPath` 等 —— 这些默认放行，
+  其中的原生能力（exec / node / python / hosts / 文件读写 / AI）**已经**按上表受控。
 
 ### 用插件打开文件（系统「打开方式」）
 
@@ -476,6 +561,44 @@ UI 侧的文件相关能力：
 
 注意 main 侧与 UI 侧的 `efto.db` **形态不同**：main 里是同步返回值，UI 页面里是 Promise（跨进程必须异步）。这是本项目刻意的设计，别在 UI 里写 `var v = efto.db.get(k)` 然后直接用。
 
+### 声明式列表与表单（不需要 HTML 页面）
+
+简单交互（选一项 / 填几个字段）不必自己维护页面、键盘和主题：纯 TS/JS 后端直接调
+`efto.ui.showList` 与 `efto.ui.showForm`，宿主会打开共享视图窗口（继承主题、语言与界面缩放），
+确认后把结果交回插件：
+
+```ts
+const picked = await efto.ui.showList({
+  title: '选择动作',
+  items: [
+    { id: 'open', title: '打开', subtitle: '用默认程序打开' },
+    { id: 'copy', title: '复制' }
+  ]
+});                 // 'open' | 'copy' | null（取消）
+
+const values = await efto.ui.showForm({
+  title: '新建条目',
+  fields: [
+    { id: 'name', label: '名称', type: 'text', required: true, default: '' },
+    { id: 'enabled', label: '启用', type: 'boolean', default: true },
+    { id: 'mode', label: '模式', type: 'radio', options: ['a', 'b'], default: 'a' }
+  ]
+});                 // { name: string, enabled: boolean, mode: string } | null（取消）
+```
+
+规则（校验在宿主 `core/src/plugin_view.rs`，错误会以 Promise reject 返回）：
+
+- 列表每项 `id` 必须唯一且非空、`title` 必须非空；表单字段 `type` 只支持
+  `text` / `boolean` / `radio`，`radio` 必须有非空 `options`（字符串或 `{ value, label }`）。
+- `default` 类型必须匹配（text 给字符串、boolean 给布尔、radio 给某个选项的 value）；
+  重复 id、未知类型、非法默认值一律明确报错。
+- 必填（`required: true`）缺失或空值会阻止提交，并在窗口内提示，窗口不关闭。
+- 所有文本都按**纯文本**渲染（不解析 HTML、不执行标签），标签只会原样显示。
+- 取消（Esc、取消按钮、关闭窗口）返回 `null`；同一时刻宿主只保留一个视图请求，
+  新的请求会让旧的先结算为 `null`（旧窗口的提交不会串到新请求上）。
+- 键盘：列表 ↑↓ / Tab 移动、Enter 确认、Esc 取消；表单 Tab 切换字段、Enter 确认、Esc 取消；
+  输入法组合期间的 Enter 不会提交。
+
 ## 5. TypeScript
 
 `main.ts` 由宿主用 SWC **原地剥类型**，不需要 tsc/构建步骤。支持：类型注解、`interface`、`type`、泛型、`as`、非空断言、`import type`（会被删除）、可选参数与默认值。
@@ -503,6 +626,22 @@ exports.onPluginEnter = (info: { payload?: unknown }) => {
 把 `plugin-sdk/efto.d.ts` 拷进插件目录（或 `tsconfig.json` 的 `include` 里指向它），编辑器就有完整提示。
 
 ## 6. 调试
+
+**从零开始一个插件（不需要 Node）**：
+
+```powershell
+efto-cli plugin-init my-plugin              # 生成清单 / main.ts / README / efto.d.ts / logo.png
+efto-cli plugin-check my-plugin --json      # 校验清单 + TS 转译（enum 等会报错并定位文件）
+efto-cli plugin-dev my-plugin               # 监听改动，校验通过才替换实例
+```
+
+- `plugin-init` 拒绝覆盖非空目录（一个字节都不改），目录名会归一化成插件名
+  （`--id 名字` 可覆盖）。生成的 `main.ts` 只用类型注解与 `interface` —— 宿主只做**类型剥离**，
+  所以 `enum` / 带值 `namespace` / 装饰器 / 参数属性 / JSX 都会被明确拒绝（改用 const 对象）。
+- `plugin-dev` 把连续保存合并成一轮：指纹变了才重建，`manifest` 或 `transpile` 阶段失败
+  会**保留最后可用版本**并打印可定位的行列；通过后 `stop` 旧实例再 `start` 新实例
+  （替换后活动实例恒为 1）。退出（Ctrl+C 或 `--wait-ms N`）立刻停止监听。
+- `plugin-check` 的退出码：0 通过、1 有问题、2 参数错误、3 目录不存在。
 
 **不启动 GUI 就能跑插件**——这是本项目内置的验证通道，插件作者可以用它在 CI 里测 main 逻辑：
 
@@ -536,6 +675,17 @@ $env:RUST_LOG = "debug"; ..\..\scripts\dev-run.ps1
 - 宿主回调内部若有 Rust panic，会被 panic 屏障转成 JS 异常（不会把启动器整个打死），日志里能看到 `内部 panic` 字样。
 
 ## 7. 打包与分发
+
+**官方插件集合（首批三件套）**：`timestamp-ts`、`text-beautify`、`markdown` —— 用途、入口、
+离线能力、依赖、支持平台与最小权限见 [`docs/official-plugins.md`](official-plugins.md)。
+打包命令：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/package-plugins.ps1 -Only timestamp-ts,text-beautify,markdown
+```
+
+发布闸门：**缺 `logo` 字段或图标文件不存在、或没有可运行入口（main 与 index.html 都没有）时
+直接报错并指出插件 id**，不会产出不完整的包；其它插件不受影响、仍可独立打包。
 
 - 目录拷贝，或把目录压成 `.zip` 后在设置页导入。
 - 设置 → 插件 → 导入，支持 `.zip` 包或已解压目录；导入时把每个插件复制到

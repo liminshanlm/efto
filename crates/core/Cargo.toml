@@ -22,6 +22,8 @@ flate2 = "1"
 # macOS .app 的 Info.plist（XML/二进制都能读），纯 Rust 无 C 依赖
 plist = "1"
 ureq = { version = "2", default-features = false, features = ["native-tls", "json", "gzip"] }
+# 插件源签名索引：Ed25519 验签（ring 是成熟库，且已在离线缓存里）
+ring = "0.17"
 
 # Win32_System_Console: GetConsoleOutputCP；Win32_Globalization: MultiByteToWideChar/GetACP
 # （es.exe 输出 GBK，不是 UTF-8，必须按控制台代码页解码）

@@ -186,6 +186,48 @@ pub fn foreground() -> Option<WindowInfo> {
     info(hwnd as isize)
 }
 
+/// 窗口的物理像素矩形 `(left, top, right, bottom)`。窗口不存在或最小化时返回 None。
+#[cfg(windows)]
+pub fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    use windows_sys::Win32::Foundation::RECT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic, IsWindow};
+
+    let raw = hwnd as *mut core::ffi::c_void;
+    unsafe {
+        if IsWindow(raw) == 0 || IsIconic(raw) != 0 {
+            return None;
+        }
+        let mut rc: RECT = std::mem::zeroed();
+        if GetWindowRect(raw, &mut rc) == 0 {
+            return None;
+        }
+        Some((rc.left, rc.top, rc.right, rc.bottom))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn window_rect(_hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    None
+}
+
+/// 按进程号找第一个可见顶层窗口（焦点恢复用：唤起前记录的是进程，进程可能换了窗口）。
+#[cfg(windows)]
+pub fn info_by_pid(pid: u32) -> Option<WindowInfo> {
+    visible_windows()
+        .into_iter()
+        .find(|w| w.pid == pid && !w.title.trim().is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub fn info_by_pid(pid: u32) -> Option<WindowInfo> {
+    visible_windows().into_iter().find(|w| w.pid == pid)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn info_by_pid(_pid: u32) -> Option<WindowInfo> {
+    None
+}
+
 /// 当前前台窗口；macOS 上取窗口列表（前到后排序）的第一个普通窗口。
 #[cfg(target_os = "macos")]
 pub fn foreground() -> Option<WindowInfo> {

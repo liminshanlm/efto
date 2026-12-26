@@ -355,6 +355,9 @@ select.text-input { cursor: pointer; }
 
 .runtime-guide[hidden] { display: none; }
 
+/* 导入预览那一行由 JS 用 .hidden 显隐，而 .row 设了 display:flex —— 必须补这条规则。 */
+.row[hidden] { display: none; }
+
 .link-btn {
   flex: 0 0 auto;
   appearance: none;

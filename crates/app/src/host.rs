@@ -6,6 +6,7 @@
 //! - 所有路径操作都限定在插件根目录内，越界直接拒绝。
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -18,6 +19,29 @@ use efto_jsrt::{Host, ReplyTo};
 use efto_core::exec;
 use crate::state::Shared;
 use crate::windows;
+
+/// 权限放行判定（纯函数，供 `TauriHost::check_permission` 与单测共用）。
+///
+/// `declared` 是清单声明的权限，`grants` 是当前授权表，`digest` 是插件当前内容摘要。
+/// 返回 `Ok(())` 或带可操作提示的拒绝原因。
+pub fn permission_verdict(
+    plugin: &str,
+    digest: &str,
+    declared: &[efto_core::plugins::Permission],
+    grants: &efto_core::plugins::GrantsFile,
+    module: &str,
+    method: &str,
+) -> Result<(), String> {
+    let Some(perm) = efto_core::plugins::grants::permission_for(module, method) else {
+        return Ok(());
+    };
+    let v = grants.verdict(plugin, digest, declared, perm);
+    if v.is_allowed() {
+        Ok(())
+    } else {
+        Err(v.message(perm))
+    }
+}
 
 /// `efto.exec({ name, args, timeoutMs })` 的参数校验与落地。
 ///
@@ -195,6 +219,8 @@ impl TauriHost {
 
 impl Host for TauriHost {
     fn call(&self, plugin: &str, module: &str, method: &str, args: &[Value]) -> Result<Value, String> {
+        // 权限边界（spec 2026-12-26-plugin-grants）：声明 + 授权 + 摘要三者都过才放行。
+        self.check_permission(plugin, module, method)?;
         let data = self.data();
         match (module, method) {
             ("ai", "beginTerminal") if plugin == "ai-chat" => {
@@ -365,6 +391,38 @@ impl Host for TauriHost {
                 Ok(Value::Bool(true))
             }
 
+            // ---------------- 跨插件显式内容传递（spec 2026-12-26-plugin-pipeline） ----------------
+            ("pipeline", "offer") => {
+                let opts = args.first().cloned().unwrap_or(Value::Null);
+                crate::pipeline::offer(&self.data(), plugin, &opts)
+            }
+
+            // ---------------- 轻量串行工作流（spec 2026-12-26-light-workflows） ----------------
+            ("workflow", "state") => Ok(crate::workflow::state(&self.data())),
+            ("workflow", "save") => {
+                let wf = args.first().cloned().unwrap_or(Value::Null);
+                crate::workflow::save_workflow(&self.data(), &wf)
+                    .map(|w| serde_json::to_value(w).unwrap_or(Value::Null))
+            }
+            ("workflow", "replace") => {
+                let wf = args.first().cloned().unwrap_or(Value::Null);
+                crate::workflow::replace_workflow(&self.data(), &wf)
+                    .map(|w| serde_json::to_value(w).unwrap_or(Value::Null))
+            }
+            ("workflow", "remove") => {
+                let name = arg_str(args, 0)?;
+                Ok(Value::Bool(crate::workflow::remove_workflow(&self.data(), &name)))
+            }
+            ("workflow", "run") => {
+                let name = arg_str(args, 0)?;
+                crate::workflow::run_workflow(&self.data(), &name)
+                    .map(|o| serde_json::to_value(o).unwrap_or(Value::Null))
+            }
+            ("workflow", "cancel") => {
+                crate::workflow::cancel_run(&self.data());
+                Ok(Value::Bool(true))
+            }
+
             // ---------------- 广播 ----------------
             // 插件 console.* 的落点。之前模块存在但没人实现，插件侧日志全丢，
             // 白屏/点了没反应时在宿主侧完全看不到线索。
@@ -413,9 +471,56 @@ impl Host for TauriHost {
         reply: ReplyTo,
         id: u64,
     ) {
+        // 异步能力同样要过权限边界（否则 AI 对话 / exec 会成为绕过口）
+        if let Err(e) = self.check_permission(plugin, module, method) {
+            let _ = reply.send(reply_event(id, Err(e)));
+            return;
+        }
         let outcome: Result<Value, String> = match (module, method) {
             ("ai", "terminal") if plugin == "ai-chat" => {
                 crate::agent::run(&self.app, args.first().unwrap_or(&Value::Null))
+            }
+            // 插件声明式视图（spec 2026-12-26-plugin-standard-ui）：
+            // 这两个能力自己接管 reply（用户确认/取消后才回投），所以这里直接 return，
+            // 不能落到函数末尾的 reply_event —— 否则会先回一个 null 把 Promise 提前结算。
+            ("ui", "showList") | ("ui", "showForm") => {
+                let opts = args.first().cloned().unwrap_or(Value::Null);
+                let spec = if method == "showList" {
+                    efto_core::plugin_view::parse_list(&opts)
+                } else {
+                    efto_core::plugin_view::parse_form(&opts)
+                };
+                let reply_to_plugin = reply.clone();
+                let outcome = match spec {
+                    Ok(spec) => crate::plugin_view::begin_request(
+                        &Arc::new(self.app.clone()),
+                        &self.data(),
+                        plugin,
+                        Ok(spec),
+                        reply_to_plugin.clone(),
+                        id,
+                    ),
+                    Err(e) => Err(e),
+                };
+                if let Err(e) = outcome {
+                    let _ = reply_to_plugin.send(reply_event(
+                        id,
+                        Err(format!("efto.ui.{method}: {e}")),
+                    ));
+                }
+                return;
+            }
+            // 跨插件传递的领取（spec 2026-12-26-plugin-pipeline）：挂起等用户选接收方，
+            // 结果由 `pipeline_bind` / 取消 / 过期回投 —— 同样直接 return，不由末尾 reply_event 收尾。
+            ("pipeline", "take") => {
+                let offer_id = args.first().and_then(|v| v.as_u64()).unwrap_or(0);
+                let reply_to_plugin = reply.clone();
+                let outcome =
+                    crate::pipeline::begin_take(&self.data(), plugin, offer_id, reply_to_plugin.clone(), id);
+                if let Err(e) = outcome {
+                    let _ = reply_to_plugin.send(reply_event(id, Err(e)));
+                }
+                return;
             }
             ("ui", "showUI") => {
                 let options = args.first().cloned().unwrap_or(Value::Object(Default::default()));
@@ -503,6 +608,34 @@ impl Host for TauriHost {
 }
 
 impl TauriHost {
+    /// 能力 → 权限边界检查（spec 2026-12-26-plugin-grants）。
+    ///
+    /// 返回 `Ok(())` 的情形：该能力不需要授权；或插件声明了该权限、且当前内容摘要下
+    /// 用户已批准。其余情况一律 Err（带可操作提示），由调用方原样回给插件。
+    ///
+    /// 摘要按插件根目录现算（缓存见 `Shared::grant_digest`）—— 同 id 换内容即不继承旧授权。
+    pub(crate) fn check_permission(
+        &self,
+        plugin: &str,
+        module: &str,
+        method: &str,
+    ) -> Result<(), String> {
+        let data = self.data();
+        let Some(root) = data.plugin_root(plugin) else {
+            // 未知插件：交给后续分支按原来的方式报错（不在这里改变语义）
+            return Ok(());
+        };
+        let declared: Vec<efto_core::plugins::grants::Permission> = {
+            let reg = data.registry.read();
+            reg.get(plugin)
+                .map(|d| d.manifest.permissions.clone())
+                .unwrap_or_default()
+        };
+        let digest = data.grant_digest(plugin, &root);
+        let grants = data.plugin_grants.lock();
+        permission_verdict(plugin, &digest, &declared, &grants, module, method)
+    }
+
     fn show_plugin_ui(&self, plugin: &str, options: &Value) -> Result<(), String> {
         // State 是临时借用，必须先绑定到局部变量，否则 guard 会借用一个已释放的临时值
         let data = self.data();
@@ -796,5 +929,92 @@ mod tests {
         )
         .unwrap_err();
         assert!(e.contains("字符串"), "{e}");
+    }
+
+    /// 验收 1：每个受控能力都要覆盖「允许 / 缺声明 / 未授权 / 撤销」四种判定，
+    /// 并且 JS 通道（host.call/call_async）与 UI 通道（fileapi 命令）走的是同一张表 ——
+    /// 两处都调 `permission_for`，所以表一致即通道一致。
+    #[test]
+    fn every_controlled_capability_has_four_verdicts_identical_across_channels() {
+        use efto_core::plugins::grants::{GrantsFile, Permission};
+        use efto_core::plugins::permission_for;
+
+        // 受控能力（JS 通道与 UI 通道各挑代表）
+        let caps: Vec<(&str, &str, Permission)> = vec![
+            ("ai", "chat", Permission::Network),
+            ("efto", "exec", Permission::Exec),
+            ("system", "copyText", Permission::Clipboard),
+            ("shell", "openPath", Permission::File),
+            ("file", "read", Permission::File),
+            ("ui", "showList", Permission::Ui),
+        ];
+        let digest = "digest-a";
+        for (module, method, perm) in &caps {
+            assert_eq!(
+                permission_for(module, method),
+                Some(*perm),
+                "{module}.{method} 的权限归属丢了"
+            );
+            // 1) 缺声明 → 拒绝（提示未声明）
+            let e = permission_verdict("p", digest, &[], &GrantsFile::default(), module, method)
+                .unwrap_err();
+            assert!(e.contains("未在清单"), "{module}.{method}: {e}");
+            // 2) 声明了但没批准 → 拒绝（提示尚未授权）
+            let declared = vec![*perm];
+            let e = permission_verdict(
+                "p",
+                digest,
+                &declared,
+                &GrantsFile::default(),
+                module,
+                method,
+            )
+            .unwrap_err();
+            assert!(e.contains("尚未授权"), "{module}.{method}: {e}");
+            // 3) 批准后 → 允许
+            let mut g = GrantsFile::default();
+            g.approve("p", digest, &declared, 1).unwrap();
+            assert!(permission_verdict("p", digest, &declared, &g, module, method).is_ok());
+            // 4) 撤销后 → 再次拒绝
+            g.revoke("p");
+            let e = permission_verdict("p", digest, &declared, &g, module, method).unwrap_err();
+            assert!(e.contains("尚未授权"), "{module}.{method}: {e}");
+        }
+        // 不需要授权的能力始终放行（没授权记录也过）
+        assert!(permission_verdict("p", digest, &[], &GrantsFile::default(), "db", "get").is_ok());
+        assert!(permission_verdict("p", digest, &[], &GrantsFile::default(), "notify", "show").is_ok());
+    }
+
+    /// UI 通道专用能力（file.*）与 JS 通道用同一张权限表 —— 不存在「JS 拦了 UI 没拦」。
+    #[test]
+    fn ui_only_channels_share_the_same_capability_table() {
+        use efto_core::plugins::grants::permission_for;
+        for (module, method) in [("file", "read"), ("file", "write"), ("file", "saveAs")] {
+            assert_eq!(
+                permission_for(module, method),
+                Some(efto_core::plugins::Permission::File),
+                "{module}.{method} 必须归到 file 权限"
+            );
+        }
+    }
+
+    /// 验收 2：同 id 替换内容（摘要变了）不继承旧授权，重新确认后可恢复运行。
+    #[test]
+    fn content_change_revokes_inheritance_until_reapproved() {
+        use efto_core::plugins::grants::{GrantsFile, Permission};
+        let declared = vec![Permission::Network, Permission::Clipboard];
+        let mut g = GrantsFile::default();
+        g.approve("p", "d1", &declared, 1).unwrap();
+        assert!(permission_verdict("p", "d1", &declared, &g, "ai", "chat").is_ok());
+        // 内容变了：旧授权不继承
+        let e = permission_verdict("p", "d2", &declared, &g, "ai", "chat").unwrap_err();
+        assert!(e.contains("重新确认"), "{e}");
+        assert!(permission_verdict("p", "d2", &declared, &g, "system", "copyText").is_err());
+        // 重新批准（新摘要）后恢复
+        g.approve("p", "d2", &declared, 2).unwrap();
+        assert!(permission_verdict("p", "d2", &declared, &g, "ai", "chat").is_ok());
+        assert!(permission_verdict("p", "d2", &declared, &g, "system", "copyText").is_ok());
+        // 旧摘要的授权已不存在（不会反向兼容）
+        assert!(permission_verdict("p", "d1", &declared, &g, "ai", "chat").is_err());
     }
 }

@@ -381,9 +381,46 @@ pub const PRELUDE: &str = r#"(function () {
       }
       return call('output', 'set', [rows]);
     },
+    /**
+     * 轻量串行工作流（spec 2026-12-26-light-workflows）：模型、校验与执行都在宿主。
+     *
+     * state() → { catalog, max_steps, workflows }
+     * save(wf) / replace(wf) → 校验通过才保存（失败不写入）
+     * run(name) → RunOutcome（逐步复核权限，失败或取消即停，后续步骤不执行）
+     * remove(name) / cancel()
+     */
+    workflow: {
+      state: function () { return call('workflow', 'state', []); },
+      save: function (wf) { return call('workflow', 'save', [wf || {}]); },
+      replace: function (wf) { return call('workflow', 'replace', [wf || {}]); },
+      remove: function (name) { return call('workflow', 'remove', [mustString(name, 'name')]); },
+      run: function (name) { return call('workflow', 'run', [mustString(name, 'name')]); },
+      cancel: function () { return call('workflow', 'cancel', []); }
+    },
     // main -> UI 页面。原生插件看不到 plugin.*，但 UI 通信仍是必需能力。
     ipcMessage: function (name, data) {
       return callAsync('ui', 'postMessage', [mustString(name, 'name'), data === undefined ? null : data]);
+    },
+    /**
+     * 跨插件显式内容传递（spec 2026-12-26-plugin-pipeline）：单步、手动，不自动串联。
+     *
+     * offer({ type: 'text'|'file'|'image', text? | path?, label? }) → 提交一条带类型的中间结果，
+     * 返回 { id, kind, bytes }（一次性引用，60 秒内有效）。
+     * take(id) → 领取被指定的内容（只有用户选定的接收方能领；领完引用即失效）。
+     * 接收者需在清单 `accepts` 里声明接受该类型。
+     */
+    pipeline: {
+      offer: function (opts) {
+        if (!isObj(opts)) throw new TypeError('efto.pipeline.offer 需要 { type, text? | path? }');
+        var o = { type: String(opts.type == null ? '' : opts.type) };
+        if (opts.text !== undefined) o.text = String(opts.text);
+        if (opts.path !== undefined) o.path = String(opts.path);
+        if (opts.label !== undefined) o.label = String(opts.label);
+        return call('pipeline', 'offer', [o]);
+      },
+      take: function (id) {
+        return callAsync('pipeline', 'take', [Number(id) || 0]);
+      }
     },
     /** Node.js 脚本（需在 设置 → 运行时 配置 node 解释器）。 */
     node: { run: function (opts) { return runScript('node', opts); } },
@@ -424,7 +461,11 @@ pub const PRELUDE: &str = r#"(function () {
       return callAsync('redirect', 'to', [mustString(label, 'label'), options || {}]);
     },
     closeWindow: function (winName) { return call('ui', 'closeWindow', [winName || '']); },
-    setFrameRate: function (v) { return call('ui', 'setFrameRate', [Number(v) || 60]); }
+    setFrameRate: function (v) { return call('ui', 'setFrameRate', [Number(v) || 60]); },
+    // 声明式视图（spec 2026-12-26-plugin-standard-ui）：异步 Promise。
+    // 确认返回选中 id（showList）或字段值对象（showForm），取消返回 null。
+    showList: function (options) { return callAsync('ui', 'showList', [options || {}]); },
+    showForm: function (options) { return callAsync('ui', 'showForm', [options || {}]); }
   };
 
   // ---------- 其余系统能力 ----------
@@ -515,6 +556,11 @@ pub const PRELUDE: &str = r#"(function () {
     showMainWindow: windowApi.showMainWindow,
     setSubTitle: windowApi.setSubTitle,
     closeWindow: windowApi.closeWindow,
+    // efto 扩展：声明式列表与表单（返回 Promise；确认给 id/字段值，取消给 null）
+    ui: {
+      showList: windowApi.showList,
+      showForm: windowApi.showForm
+    },
 
     copyText: system.copyText,
     pasteText: system.pasteText,
@@ -551,6 +597,8 @@ pub const PRELUDE: &str = r#"(function () {
     python: ext.python,
     hosts: ext.hosts,
     ai: ext.ai,
+    pipeline: ext.pipeline,
+    workflow: ext.workflow,
     setSearchItems: searchExt.setItems
   };
 
