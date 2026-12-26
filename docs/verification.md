@@ -3188,3 +3188,9 @@ mac 真机 GUI 手测（2026-12-25/26）：外观设置（强调色输入+默认
 ### AI 搜索直发与移除联网（2026-12-26）
 
 `node --test plugins/ai-chat/tests/agent.test.js` 11 项通过。覆盖搜索词匹配、最近记录不重放、划词预填、历史和模型异步到达、当前会话直发、草稿附件保护、无模型、联网参数移除。CLI 搜索 `ai hello` 命中 ai-chat，参数为 hello。未用真实模型发送测试消息。
+
+### Agent 本地附件（2026-12-26）
+
+macOS 运行 `bash scripts/cargo.sh "test --workspace"`，518 通过、2 忽略。运行 `node --test plugins/ai-chat/tests/agent.test.js`，21 通过。覆盖环境变量绑定、粘贴文件隔离、模拟确认页、模型请求和自动回传、模式切换、历史和重新生成。详见 docs/specs/2026-12-26-ai-chat-agent-local-attachments.md。
+
+真机待测：先开启 Agent，拖入带空格的文档并粘贴两张图片，移除其中一张，要求只统计大小。确认窗口应展示两个本地变量映射。拒绝一次后重新生成并批准，核对结果。切回普通聊天不应重发历史附件。Windows 使用 pwsh。未向外部模型发送真实附件。

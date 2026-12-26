@@ -76,10 +76,14 @@ pub fn run(app: &AppHandle, opts: &Value) -> Result<Value, String> {
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 1000)
         .ok_or("缺少目的或目的过长")?;
+    let attachments = match opts.get("attachments") {
+        Some(paths) => serde_json::from_value(paths.clone()).map_err(|_| "附件路径格式错误")?,
+        None => Vec::new(),
+    };
     let plan = AgentTerminal::prepare(
         opts["command"].as_str().ok_or("缺少命令")?,
         dirs::home_dir().ok_or("无法获取主目录")?,
-    )?;
+    )?.with_attachments(attachments)?;
     let label = format!("terminal-review-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let (tx, rx) = mpsc::channel();
     let cancelled = {

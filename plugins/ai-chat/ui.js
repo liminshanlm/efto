@@ -43,6 +43,7 @@
     streaming: null,
     previewSeq: 0,
     ocrSeq: 0,
+    pendingFiles: 0,
     previewPaths: {}
   };
 
@@ -126,6 +127,7 @@
               text: m.text,
               images: (m.images || []).map(function (img) { return { path: img.path }; }),
               docs: (m.docs || []).map(function (d) {
+                if (d.local) return { local: true, name: d.name, path: d.path };
                 return { name: d.name, path: d.path, pages: d.pages, text: String(d.text || '').slice(0, 60000) };
               }),
               ts: m.ts
@@ -178,9 +180,10 @@
             .filter(function (img) { return img && typeof img.path === 'string'; })
             .map(function (img) { return { path: img.path }; }),
           docs: (Array.isArray(m.docs) ? m.docs : [])
-            .filter(function (d) { return d && typeof d.text === 'string' && d.text; })
+            .filter(function (d) { return d && (d.local === true ? typeof d.path === 'string' && d.path : typeof d.text === 'string' && d.text); })
             .map(function (d) {
               return {
+                local: d.local === true,
                 name: typeof d.name === 'string' ? d.name : '文档',
                 path: typeof d.path === 'string' ? d.path : '',
                 pages: Number(d.pages) || 0,
@@ -658,7 +661,7 @@
         msg.docs.forEach(function (d) {
           var chip = document.createElement('span');
           chip.className = 'msg-doc-chip';
-          chip.textContent = '文档 · ' + d.name + (d.pages ? '（' + d.pages + ' 页）' : '');
+          chip.textContent = (d.local ? '本地 · ' : '文档 · ') + d.name + (d.pages ? '（' + d.pages + ' 页）' : '');
           chip.title = d.path || d.name;
           docBox.appendChild(chip);
         });
@@ -787,7 +790,7 @@
       chip.className = 'doc-chip';
       chip.title = doc.path || doc.name;
       var label = document.createElement('span');
-      label.textContent = doc.name + (doc.pages ? ' · ' + doc.pages + ' 页' : '');
+      label.textContent = (doc.local ? '本地 · ' : '') + doc.name + (doc.pages ? ' · ' + doc.pages + ' 页' : '');
       var del = document.createElement('button');
       del.type = 'button';
       del.textContent = '×';
@@ -804,7 +807,24 @@
     });
   }
 
+  // 本地附件只保存路径，不进入普通图片或 OCR 数据流。
+  function addLocalFiles(paths) {
+    if (!Array.isArray(paths)) return;
+    paths.forEach(function (path) {
+      if (typeof path !== 'string' || !path || state.docs.some(d => d.path === path)) return;
+      var image = IMAGE_EXT.test(path);
+      var limit = image ? MAX_IMAGES : MAX_DOCS;
+      if (state.docs.filter(d => IMAGE_EXT.test(d.path) === image).length >= limit) {
+        showHint('每条消息最多 4 张图片和 3 份文档');
+        return;
+      }
+      state.docs.push({local: true, path: path, name: path.split(/[\\/]/).pop()});
+    });
+    renderDocs();
+  }
+
   function addDocPaths(paths) {
+    if (state.agent) return addLocalFiles(paths);
     paths = Array.isArray(paths) ? paths.filter(function (p) { return typeof p === 'string' && p; }) : [];
     if (!paths.length) return;
     var room = MAX_DOCS - state.docs.length;
@@ -813,12 +833,13 @@
       return;
     }
     paths = paths.slice(0, room);
+    state.pendingFiles += paths.length;
     showHint('正在识别文档，请稍候…');
     efto.ipcMessage('ocr', { id: String(++state.ocrSeq), paths: paths });
   }
 
   function addPaths(paths) {
-    if (state.agent) return showHint('Agent 仅支持文本');
+    if (state.agent) return addLocalFiles(paths);
     paths = Array.isArray(paths) ? paths.filter(function (p) { return typeof p === 'string' && p; }) : [];
     if (!paths.length) return;
     var images = paths.filter(function (p) { return IMAGE_EXT.test(p); });
@@ -844,7 +865,10 @@
       if (i === pendingIndex) return;
       if (m.role === 'user') {
         var text = m.text || '';
-        if (state.agent) {
+        if (state.agent || m.docs?.some(d => d.local)) {
+          if (!text && state.agent && i === pendingIndex - 1 && m.docs?.some(d => d.local)) {
+            text = '请先询问我希望如何处理附件，不执行命令。';
+          }
           if (text) out.push({ role: 'user', content: text });
           return;
         }
@@ -881,9 +905,11 @@
     if (!msg || msg.role !== 'assistant') return;
     msg.pending = true;
     var previous = conv.messages[pendingIndex - 1];
-    if (state.agent && previous && (previous.images?.length || previous.docs?.length)) {
+    var files = (previous?.docs || []).filter(d => d.local).map(d => d.path);
+    if ((!state.agent && files.length) ||
+        (state.agent && (previous?.images?.length || previous?.docs?.some(d => !d.local)))) {
       msg.pending = false;
-      msg.error = 'Agent 仅支持文本，请关闭 Agent 后重试';
+      msg.error = '请切回添加附件时使用的模式后重试';
       patchMessage(pendingIndex);
       return;
     }
@@ -902,6 +928,7 @@
     }
     efto.ipcMessage('ask', {
       agent: state.agent,
+      localFiles: files,
       id: requestId,
       model: state.model || '',
       messages: messages
@@ -952,8 +979,8 @@
     var text = separateText || el.input.value.trim();
     var images = separateText ? [] : state.attachments.slice();
     var docs = separateText ? [] : state.docs.slice();
-    if (state.agent && (images.length || docs.length)) {
-      showHint('Agent 仅支持文本，请移除附件');
+    if ((state.agent && images.length) || docs.some(d => !!d.local !== state.agent)) {
+      showHint('附件模式不匹配，请移除后重新添加');
       return;
     }
     if (!text && !images.length && !docs.length) return;
@@ -981,7 +1008,8 @@
       el.input.value = '';
       autoGrow();
       state.attachments = [];
-      state.docs = [];
+      // 仅附文件时先询问用途，保留可移除的引用供下一条指令使用。
+      if (!state.agent || text) state.docs = [];
     }
     renderAll();
     startRequest(conv);
@@ -994,6 +1022,11 @@
     if (!conv) return;
     var last = conv.messages.length - 1;
     if (last < 0 || conv.messages[last].role !== 'assistant') return;
+    var previous = conv.messages[last - 1];
+    if (previous && ((state.agent && previous.images?.length) ||
+        previous.docs?.some(d => !!d.local !== state.agent))) {
+      return showHint('请切回添加附件时使用的模式后重试');
+    }
     conv.messages.pop();
     conv.messages.push({
       role: 'assistant',
@@ -1128,13 +1161,22 @@
         return;
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V')) {
-        if (!state.agent) efto.ipcMessage('paste-image', {});
+        state.pendingFiles++;
+        efto.ipcMessage('paste-image', { local: state.agent });
       }
     });
 
+    function pickFiles(add) {
+      var local = state.agent;
+      return efto.pickFiles().then(function (paths) {
+        if (local !== state.agent) return showHint('模式已切换，请重新选择附件');
+        add(paths);
+      });
+    }
+
     el.pick.addEventListener('click', function () {
       try {
-        efto.pickFiles().then(function (paths) { addPaths(paths); }).catch(function (e) {
+        pickFiles(addPaths).catch(function (e) {
           showHint('选择图片失败：' + errorText(e));
         });
       } catch (e) {
@@ -1144,7 +1186,7 @@
 
     el.pickFile.addEventListener('click', function () {
       try {
-        efto.pickFiles().then(function (paths) { addDocPaths(paths); }).catch(function (e) {
+        pickFiles(addDocPaths).catch(function (e) {
           showHint('选择文档失败：' + errorText(e));
         });
       } catch (e) {
@@ -1153,15 +1195,18 @@
     });
 
     el.agent.addEventListener('click', function () {
-      if (!state.agent && (state.attachments.length || state.docs.length)) {
+      if (state.pendingFiles || Object.keys(state.previewPaths).some(id => !id.startsWith('hist-'))) {
+        return showHint('请等待附件处理完成');
+      }
+      if (state.attachments.length || state.docs.length) {
         showHint('请先移除附件');
         return;
       }
       state.agent = !state.agent;
       el.agent.classList.toggle('on', state.agent);
       el.agent.setAttribute('aria-pressed', String(state.agent));
-      el.pick.disabled = el.pickFile.disabled = state.agent;
-      showHint(state.agent ? 'Agent 仅读取对话文本。每条命令需确认，终端输出将发送给模型。' : '');
+      el.pickFile.title = state.agent ? '添加本地文档，不上传原文件' : '识别 PDF / Word / PPT / 图片中的文字';
+      showHint(state.agent ? '附件留在本机。批准命令后，输出会自动发送给模型。' : '');
     });
 
     try {
@@ -1316,12 +1361,17 @@
       renderAttachments();
     });
     efto.onMessage('paste-image', function (data) {
+      state.pendingFiles = Math.max(0, state.pendingFiles - 1);
       if (!data) return;
       if (data.error) {
         showHint('粘贴图片失败：' + data.error);
         return;
       }
-      if (!data.path || !data.preview) return;
+      if (data.local) {
+        if (state.agent && data.path) addLocalFiles([data.path]);
+        return;
+      }
+      if (state.agent || !data.path || !data.preview) return;
       if (state.attachments.length >= MAX_IMAGES) {
         showHint('一条消息最多 ' + MAX_IMAGES + ' 张图片');
         return;
@@ -1331,6 +1381,7 @@
     });
     efto.onMessage('ocr', function (data) {
       if (!data) return;
+      state.pendingFiles = Math.max(0, state.pendingFiles - 1);
       if (!data.ok) {
         showHint('文档识别失败：' + (data.error || data.path || ''));
         return;

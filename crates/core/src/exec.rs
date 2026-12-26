@@ -509,6 +509,7 @@ pub struct AgentTerminal {
     program: PathBuf,
     cwd: PathBuf,
     command: String,
+    attachments: Vec<PathBuf>,
 }
 
 impl AgentTerminal {
@@ -532,16 +533,38 @@ impl AgentTerminal {
             program,
             cwd,
             command: command.into(),
+            attachments: Vec::new(),
         })
     }
 
+    pub fn with_attachments(mut self, paths: Vec<PathBuf>) -> Result<Self, String> {
+        if paths.len() > 7 {
+            return Err("附件数量超限".into());
+        }
+        for (index, path) in paths.iter().enumerate() {
+            if !path.is_absolute() || !path.is_file() {
+                return Err(format!("本地附件 {} 不可用，请重新添加", index + 1));
+            }
+        }
+        self.attachments = paths;
+        Ok(self)
+    }
+
     pub fn preview(&self) -> serde_json::Value {
-        serde_json::json!({"program":self.program,"cwd":self.cwd,"command":self.command})
+        serde_json::json!({"program":self.program,"cwd":self.cwd,"command":self.command,"attachments":self.attachments})
     }
 
     pub fn execute(self, cancel: &AtomicBool) -> Result<RunOk, ExecError> {
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(self.cwd);
+        for i in 1..=7 {
+            let key = format!("EFTO_ATTACHMENT_{i}");
+            if let Some(path) = self.attachments.get(i - 1) {
+                cmd.env(key, path);
+            } else {
+                cmd.env_remove(key);
+            }
+        }
         if cfg!(windows) {
             cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
         } else {
@@ -560,6 +583,26 @@ impl AgentTerminal {
 #[cfg(test)]
 mod terminal_tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn agent_attachment_paths_are_data_not_shell_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let doc = dir.path().join("报告 $(false).txt");
+        let image = dir.path().join("图片 1.png");
+        std::fs::write(&doc, "hello").unwrap();
+        std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
+        let prepare = || AgentTerminal::prepare(
+            r#"cat "$EFTO_ATTACHMENT_1"; wc -c < "$EFTO_ATTACHMENT_2""#, dir.path().into()
+        ).unwrap();
+        let plan = prepare().with_attachments(vec![doc.clone(), image]).unwrap();
+        assert_eq!(plan.preview()["attachments"][0], doc.to_str().unwrap());
+        let result = plan.execute(&AtomicBool::new(false)).unwrap();
+        assert_eq!(result.code, 0);
+        assert_eq!(result.stdout.split_whitespace().collect::<String>(), "hello8");
+        assert!(prepare().with_attachments(vec![dir.path().join("missing")]).is_err());
+        assert!(prepare().with_attachments(vec![doc; 8]).is_err());
+    }
+
     #[test]
     fn agent_terminal_rejects_hidden_text() {
         for s in [" ", "ls\0", "x\u{202e}y", &"x".repeat(24001)] {

@@ -199,7 +199,7 @@ impl Host for TauriHost {
         match (module, method) {
             ("ai", "beginTerminal") if plugin == "ai-chat" => {
                 let s = data.settings.lock();
-                Ok(json!({"id":crate::agent::begin(),"platform":std::env::consts::OS,
+                Ok(json!({"localAttachments":true,"id":crate::agent::begin(),"platform":std::env::consts::OS,
                     "shell":if cfg!(windows) {"pwsh"} else {"bash"},
                     "node":s.node_path,"python":s.python_path}))
             }
@@ -259,7 +259,7 @@ impl Host for TauriHost {
                 copy_text(&text)
             }
             ("system", "pasteText") => paste_text(),
-            ("system", "pasteImage") => paste_image(),
+            ("system", "pasteImage") => paste_image(plugin == "ai-chat"),
             ("system", "imagePreview") => image_preview(args),
             ("system", "dbPath") => Ok(Value::String(fsutil::data_root().to_string_lossy().to_string())),
             ("system", "getPath") => special_dir(&arg_str(args, 0)?).map(Value::String),
@@ -586,8 +586,8 @@ fn paste_text() -> Result<Value, String> {
 /// 读剪贴板里的位图，落成临时 PNG 并返回绝对路径；没有图片时返回空字符串。
 ///
 /// 插件（尤其是 V8 主进程）拿不到剪贴板位图，也写不了文件，所以由宿主落盘，
-/// 再配合 `ai.chat` 的 `{ type: 'image', path }` 使用。固定文件名会覆盖上一次粘贴。
-fn paste_image() -> Result<Value, String> {
+/// 再配合 `ai.chat` 的 `{ type: 'image', path }` 使用。ai-chat 使用独立文件，防止跨模式覆盖。
+fn paste_image(is_chat: bool) -> Result<Value, String> {
     let mut cb = arboard::Clipboard::new().map_err(|e| format!("剪贴板不可用: {e}"))?;
     let img = match cb.get_image() {
         Ok(img) => img,
@@ -599,9 +599,31 @@ fn paste_image() -> Result<Value, String> {
     let bytes = crate::screenshot::png_bytes(&rgba)?;
     let dir = std::env::temp_dir().join("efto");
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建临时目录失败: {e}"))?;
+    if is_chat {
+        let path = save_chat_paste(&dir, &bytes).map_err(|e| format!("保存本地粘贴图片失败: {e}"))?;
+        return Ok(Value::String(path.to_string_lossy().to_string()));
+    }
     let path = dir.join("clipboard.png");
     std::fs::write(&path, bytes).map_err(|e| format!("写入临时图片失败: {e}"))?;
     Ok(Value::String(path.to_string_lossy().to_string()))
+}
+
+fn save_chat_paste(dir: &Path, bytes: &[u8]) -> std::io::Result<std::path::PathBuf> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default().as_nanos();
+    let path = dir.join(format!("chat-{stamp}-{}.png", NEXT.fetch_add(1, Ordering::Relaxed)));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(&path)?.write_all(bytes)?;
+    Ok(path)
 }
 
 /// 本地图片预览：返回 data URL。能解码就缩到 640px 内再编码 PNG，
@@ -648,6 +670,16 @@ pub(crate) fn redirect_to(app: &AppHandle, label: &str, options: &Value) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_pastes_keep_distinct_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = save_chat_paste(dir.path(), b"first").unwrap();
+        let second = save_chat_paste(dir.path(), b"second").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(first).unwrap(), b"first");
+        assert_eq!(std::fs::read(second).unwrap(), b"second");
+    }
 
     #[test]
     fn arg_str_requires_string() {

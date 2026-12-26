@@ -16,11 +16,12 @@
   button:disabled { opacity:.45 }
 </style>
 <h1>AI 对话请求运行终端命令</h1>
-<div>命令及其子进程将以你的权限运行，可读写文件和访问网络。输出会发给当前模型。请核对完整命令，尤其是脚本和目标路径。</div>
+<div>命令及其子进程将以你的权限运行，可读写文件和访问网络。批准后，标准输出和错误会自动发给当前模型，可能包含文件内容。请核对完整命令，尤其是脚本和目标路径。</div>
 <section>
   <small>模型说明</small>
   <div id="purpose"></div>
   <p id="location"></p>
+  <pre id="files" hidden></pre>
   <small>完整命令</small>
   <pre id="command">正在读取…</pre>
 </section>
@@ -38,6 +39,11 @@
   review(null).then(({purpose, plan}) => {
     get('purpose').textContent = purpose;
     get('location').textContent = plan.program + ' · 工作目录 ' + plan.cwd;
+    if (plan.attachments && plan.attachments.length) {
+      get('files').hidden = false;
+      get('files').textContent = plan.attachments.map((path, i) =>
+        'EFTO_ATTACHMENT_' + (i + 1) + ' = ' + JSON.stringify(path)).join('\n');
+    }
     get('command').textContent = plan.command;
     get('allow').disabled = false;
     get('allow').onclick = () => decide(true);

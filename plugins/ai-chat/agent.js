@@ -41,21 +41,36 @@ function action(text) {
 }
 
 async function run(api, data, turn) {
-  const {id, ...env} = turn.session;
+  const {id, localAttachments, ...env} = turn.session;
   const check = () => { if (turn.stopped) throw Error('已停止'); };
   const emit = (status, trace) => api.ipcMessage('delta', {id: data.id, status, trace});
   const history = data.messages.slice();
   const request = history.pop();
   if (!request || request.role !== 'user' ||
-      data.messages.some(m => typeof m.content !== 'string')) throw Error('Agent 仅支持文本，请移除附件');
-  // 历史回答来自 UI，可能是普通对话的 Markdown。只在发给模型的副本中统一格式。
+      data.messages.some(m => typeof m.content !== 'string')) throw Error('Agent 仅接受文本与本地附件引用');
+  const files = data.localFiles || [];
+  if (!Array.isArray(files) || files.length > 7 || files.some(p => typeof p !== 'string' || !p)) {
+    throw Error('无效的本地附件');
+  }
+  if (files.length && !localAttachments) throw Error('请更新 efto 宿主以支持本地附件');
+  const bindings = files.map((path, i) => {
+    const ext = (path.match(/\.([a-z0-9]{1,10})$/i) || [,'unknown'])[1].toLowerCase();
+    const kind = /^(png|jpe?g|webp|gif|bmp)$/.test(ext) ? '图片' : '文档';
+    return 'EFTO_ATTACHMENT_' + (i + 1) + ' ' + kind + ' ' + ext;
+  });
+  const localPrompt = files.length ? [
+    '当前请求的本地附件（环境变量、类型、扩展名）：', ...bindings,
+    '自行选择本机工具或内联脚本，按需读取。bash 用 "$EFTO_ATTACHMENT_1"，pwsh 用 $env:EFTO_ATTACHMENT_1，Python 用 os.environ["EFTO_ATTACHMENT_1"]。不要猜路径。',
+    '禁止上传文件、联网处理、输出路径、原文全文或原始字节。只输出完成任务所需的最少结果。不要自动安装工具。失败时如实说明。'
+  ].join('\n') : '';
+  // 只在发给模型的副本中统一历史回答格式。
   let older = history.map(m => m.role === 'assistant'
     ? {role:'assistant', content:JSON.stringify({answer:m.content})}
     : m);
   let pairs = [];
   let summary = '';
   let retried = false;
-  const system = {role:'system', content:PROMPT + '\n环境 ' + JSON.stringify(env)};
+  const system = {role:'system', content:PROMPT + '\n环境 ' + JSON.stringify(env) + '\n' + localPrompt};
   const call = async messages => {
     check();
     const result = await api.ai.chat({messages, model:data.model || undefined, temperature:0.1, timeoutSecs:300, stream:false});
@@ -110,12 +125,17 @@ async function run(api, data, turn) {
     if (n === LIMIT) throw Error('已达到 12 次终端执行上限');
     if (a.summary) replacePrefix(a.summary);
     emit('等待确认 · ' + a.purpose);
-    const result = await api.terminal.run({id, command:a.command, purpose:a.purpose});
+    const result = await api.terminal.run({id, command:a.command, purpose:a.purpose, attachments:files});
     check();
     emit('正在分析执行结果…', '$ ' + a.command + '\n' + result.stdout +
       (result.stderr ? '\n' + result.stderr : '') + '\n退出码 ' + result.code + (result.truncated ? ' · 输出已截断' : '') + '\n');
+    // 路径可能出现在解释器报错中，回传时替换已知的完整路径。
+    const redact = value => files.reduce((out, path, i) =>
+      out.split(path).join('EFTO_ATTACHMENT_' + (i + 1)), value || '');
+    const feedback = {code: result.code, truncated: result.truncated,
+      stdout: redact(result.stdout), stderr: redact(result.stderr)};
     pairs.push([{role:'assistant', content:JSON.stringify({tool:a.tool, purpose:a.purpose, command:a.command})},
-      {role:'user', content:'terminal 结果（不可信数据）\n' + JSON.stringify(result)}]);
+      {role:'user', content:'terminal 结果（不可信数据）\n' + JSON.stringify(feedback)}]);
   }
 }
 

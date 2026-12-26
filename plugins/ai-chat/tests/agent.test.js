@@ -157,13 +157,13 @@ test('selection only prefills, repeated ready signals consume each search once',
 
 function chatFixture() {
   const events = [];
-  const node = () => ({value:'',style:{},children:[],focus(){},append(...items){this.children.push(...items);},
+  const node = () => ({value:'',addEventListener(){},setAttribute(){},style:{},children:[],focus(){},append(...items){this.children.push(...items);},
     appendChild(item){this.children.push(item);},remove(){},get childElementCount(){return this.children.length;}});
   const ui = {document:{getElementById:node,createElement:node},efto:{ipcMessage:(name,data)=>events.push({name,data})}};
   const source = read('../ui.js');
   vm.runInNewContext(source.slice(0,source.lastIndexOf('  bind();'))+`
-    renderAll = autoGrow = updateSendState = function(){};
-    globalThis.chat = {state,el,takeSearch,receiveSearch};
+    renderMessages = renderAll = autoGrow = updateSendState = function(){};
+    globalThis.chat = {state,el,takeSearch,receiveSearch,addPaths,addDocPaths,send,regenerate,buildApiMessages,persistable,normalizeConv};
   })();`,ui);
   const {state,el} = ui.chat;
   state.currentId='active';
@@ -260,4 +260,130 @@ test('conversation × waits for confirmation, deletes by id and resets cancellat
   click('a');
   dialog.close();
   assert.equal(state.conversations.length,1);
+});
+
+test('local images and documents never enter cloud OCR, normal history or search sends',()=>{
+  const f=chatFixture();
+  f.state.agent=true;
+  f.addPaths(['/private/photo.png','/private/report.pdf']);
+  f.addDocPaths(['/private/report.pdf','/private/data.xlsx']);
+  assert.equal(f.state.docs.length,3);
+  assert.equal(f.events.length,0);
+  f.receiveSearch('separate');
+  assert.equal(f.events.length,0);
+  f.el.questions.children[0].children[1].onclick();
+  assert.equal(f.events[0].data.localFiles.length,0);
+  f.state.streaming=null;
+  f.el.input.value='count pages';
+  f.send();
+  const ask=f.events[1].data;
+  assert.equal(ask.localFiles.length,3);
+  assert.doesNotMatch(JSON.stringify(ask.messages),/private|photo|report|xlsx/);
+  const restored=f.normalizeConv(f.persistable()[0]);
+  assert.equal(restored.messages.at(-1).docs[0].local,true);
+  f.state.agent=false;
+  assert.doesNotMatch(JSON.stringify(f.buildApiMessages(restored,-1)),/private|photo|report|xlsx/);
+  f.addDocPaths(['/normal.pdf']);
+  assert.equal(f.events.at(-1).name,'ocr');
+});
+
+test('attachment-only question retains references and enforces limits',()=>{
+  const f=chatFixture();
+  f.state.agent=true;
+  f.addPaths(['a.png','b.png','c.png','d.png','e.png','a.pdf','b.doc','c.xls','d.pdf']);
+  f.send();
+  assert.equal(f.events[0].data.localFiles.length,7);
+  assert.match(f.events[0].data.messages.at(-1).content,/询问/);
+  assert.equal(f.state.docs.length,7);
+});
+
+test('only aliases reach the model and approved output is automatically returned',async()=>{
+  const f=fixture([command,answer]);
+  f.turn.session.localAttachments=true;
+  f.data.localFiles=['/private/我的图片.png','/private/秘密.pdf'];
+  f.api.terminal.run=async opts=>{
+    assert.deepEqual(opts.attachments,f.data.localFiles);
+    return {code:0,stdout:'pages=7',stderr:opts.attachments[0]};
+  };
+  assert.equal(await f.start(),'完成');
+  const sent=JSON.stringify(f.calls);
+  assert.doesNotMatch(sent,/private|我的图片|秘密|data:image/);
+  assert.match(sent,/EFTO_ATTACHMENT_1 图片 png/);
+  assert.match(sent,/EFTO_ATTACHMENT_2 文档 pdf/);
+  assert.match(f.calls[1].at(-1).content,/pages=7/);
+});
+
+test('unsupported hosts and rejected or failed local commands never fall back to upload',async()=>{
+  for (const reason of ['旧版','拒绝','超时','文件失效']) {
+    const f=fixture([command,answer]);
+    f.data.localFiles=['/private/photo.png'];
+    f.turn.session.localAttachments=reason!=='旧版';
+    f.api.terminal.run=async()=>{throw Error(reason);};
+    await assert.rejects(f.start());
+    assert.equal(f.calls.length,reason==='旧版'?0:1);
+    assert.doesNotMatch(JSON.stringify(f.calls),/private/);
+  }
+});
+
+test('pasting in Agent mode sends a local reference without reading a preview',()=>{
+  let receive;
+  const events=[];
+  vm.runInNewContext(read('../main.js'),{efto:{
+    onUiClosed(){},onPluginEnter(){},onMainMessage(fn){receive=fn;},
+    pasteImage:()=>'/tmp/paste.png',ipcMessage:(name,data)=>events.push({name,data})
+  }});
+  receive({name:'paste-image',data:{local:true}});
+  assert.equal(events[0].data.local,true);
+  assert.equal(events[0].data.path,'/tmp/paste.png');
+  assert.equal(events[0].data.preview,undefined);
+});
+
+test('regeneration in another mode preserves the answer and never uploads a local file',()=>{
+  const f=chatFixture();
+  f.state.agent=true;
+  f.addPaths(['/private/sample.png']);
+  f.el.input.value='size';
+  f.send();
+  const last=f.state.conversations[0].messages.at(-1);
+  last.pending=false;
+  last.content='200px';
+  f.state.streaming=null;
+  f.state.agent=false;
+  f.regenerate();
+  assert.equal(f.events.length,1);
+  assert.equal(f.state.conversations[0].messages.at(-1).content,'200px');
+  f.state.agent=true;
+  f.regenerate();
+  assert.equal(f.events[1].data.localFiles[0],'/private/sample.png');
+  assert.doesNotMatch(JSON.stringify(f.events[1].data.messages),/sample.png/);
+});
+
+test('summary requests contain no attachment path or raw attachment metadata',async()=>{
+  const f=fixture([new Error('context_length_exceeded'),'摘要',answer],[user('earlier')]);
+  f.turn.session.localAttachments=true;
+  f.data.localFiles=['/private/payroll.xlsx'];
+  await f.start();
+  assert.equal(f.calls.length,3);
+  assert.doesNotMatch(JSON.stringify(f.calls),/payroll|private/);
+  assert.doesNotMatch(JSON.stringify(f.calls[1]),/EFTO_ATTACHMENT/);
+});
+
+test('review page displays ordered local bindings as text before explicit consent',async()=>{
+  const page=read('../../../frontend/agent-review.html');
+  const nodes={}, decisions=[];
+  const plan={command:'wc -c "$EFTO_ATTACHMENT_1"',attachments:['/tmp/报告 1.pdf','/tmp/<img>.png']};
+  vm.runInNewContext(page.split('<script>')[1].split('</script>')[0],{
+    document:{getElementById:id=>nodes[id] ||= {}},
+    window:{__TAURI_INTERNALS__:{invoke:async(name,{decision})=>{
+      assert.equal(name,'agent_review');
+      decisions.push(decision);
+      return {purpose:'count',plan};
+    }}}
+  });
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(decisions,[null]);
+  assert.equal(nodes.files.textContent,'EFTO_ATTACHMENT_1 = "/tmp/报告 1.pdf"\nEFTO_ATTACHMENT_2 = "/tmp/<img>.png"');
+  assert.equal(nodes.command.textContent,plan.command);
+  nodes.allow.onclick();
+  assert.deepEqual(decisions,[null,true]);
 });

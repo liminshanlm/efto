@@ -175,6 +175,10 @@ efto.onMainMessage(function (msg) {
       efto.ipcMessage('paste-image', { path: '' });
       return;
     }
+    if (data.local) {
+      efto.ipcMessage('paste-image', {path: pasted, local: true});
+      return;
+    }
     var preview = '';
     try {
       preview = efto.imagePreview(pasted);

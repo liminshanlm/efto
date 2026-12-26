@@ -253,8 +253,9 @@ interface Efto {
 
   /** 仅 GUI ai-chat 主线程可用。每次 run 都须在宿主窗口单独确认。 */
   terminal: {
-    begin(): { id: string; platform: string; shell: 'pwsh' | 'bash'; node: string | null; python: string | null };
-    run(opts: { id: string; command: string; purpose: string }): Promise<{
+    begin(): { localAttachments: true; id: string; platform: string; shell: 'pwsh' | 'bash'; node: string | null; python: string | null };
+    /** attachments 为本地绝对路径，最多 7 项，按顺序绑定到 EFTO_ATTACHMENT_1 等子进程环境变量。批准后输出自动回传。 */
+    run(opts: { id: string; command: string; purpose: string; attachments?: string[] }): Promise<{
       code: number; stdout: string; stderr: string; truncated: boolean;
     }>;
     stop(id: string): void;
@@ -315,7 +316,7 @@ interface Efto {
 
   copyText(text: string): boolean;
   pasteText(): string;
-  /** 读剪贴板里的位图（main 进程可用），落成临时 PNG 并返回绝对路径；没有图片时返回空字符串。 */
+  /** 读剪贴板里的位图（main 进程可用），落成临时 PNG 并返回绝对路径。ai-chat 每次生成独立文件，没有图片时返回空字符串。 */
   pasteImage(): string;
   /** 本地图片预览（main 进程可用）：返回 data URL（大图会缩到 640px 内），空路径返回空字符串。 */
   imagePreview(path: string): string;
