@@ -70,6 +70,8 @@ Say 'build (debug)'
 if command -v node >/dev/null 2>&1; then
   Say 'frontend guard (node scripts/check-frontend.js)'
   if node "$root/scripts/check-frontend.js"; then echo '  OK'; else fail=$((fail + 1)); echo '  FAIL'; fi
+  Say 'screenshot geometry guard (node scripts/check-shot-geom.js)'
+  if node "$root/scripts/check-shot-geom.js"; then echo '  OK'; else fail=$((fail + 1)); echo '  FAIL'; fi
   Say 'i18n guard (node scripts/check-i18n.js)'
   if node "$root/scripts/check-i18n.js"; then echo '  OK'; else fail=$((fail + 1)); echo '  FAIL'; fi
   Say 'time stamp cross-check (node scripts/check-time-probe.js)'

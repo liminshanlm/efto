@@ -24,10 +24,15 @@ const sandbox = {
   path,
   fs,
   __dirname: pluginDir,
+  process: { platform: 'win32' },
   __stdout: '',
   __stderr: '',
   __error: null,
+  __cmd: '',
+  __args: [],
   execFile(cmd, args, opts, cb) {
+    sandbox.__cmd = cmd;
+    sandbox.__args = args;
     cb(sandbox.__error, sandbox.__stdout, sandbox.__stderr);
   },
   // 与 service.js 里的 fileMeta 同样的语义：只接受存在且是文件的路径
@@ -86,6 +91,31 @@ function ok(label, cond, detail) {
   sandbox.__stdout = JSON.stringify({ files: [1, '', null, real], error: '' });
   const r6 = await sandbox.readClipboardFiles();
   ok('非字符串路径被丢弃', r6.ok && r6.files.length === 1 && r6.missing.length === 0, JSON.stringify(r6));
+
+  // macOS 分支：读 NSPasteboard 的 file-url，同样做字符串过滤与存在性检查
+  sandbox.process.platform = 'darwin';
+  sandbox.__stdout = JSON.stringify({ files: [real, gone], error: '' });
+  const r7 = await sandbox.readClipboardFiles();
+  ok('macOS 走 osascript', sandbox.__cmd === 'osascript', sandbox.__cmd);
+  ok('macOS 用 JXA 读 NSPasteboard',
+    sandbox.__args.indexOf('-l') >= 0 && sandbox.__args.indexOf('JavaScript') >= 0 &&
+    /NSPasteboard/.test(sandbox.__args.join('\n')), sandbox.__args.join(' '));
+  ok('macOS 有效文件保留、失效文件进 missing',
+    r7.ok && r7.files.length === 1 && r7.files[0] === real &&
+    r7.missing.length === 1 && /gone\.txt$/.test(r7.missing[0]), JSON.stringify(r7));
+
+  sandbox.__stdout = JSON.stringify({ files: [], error: 'not authorized' });
+  const r8 = await sandbox.readClipboardFiles();
+  ok('macOS 脚本报错透出原文', r8.ok === false && /not authorized/.test(r8.error), JSON.stringify(r8));
+
+  sandbox.__stdout = '';
+  sandbox.__error = new Error('spawn EACCES');
+  sandbox.__stderr = 'spawn EACCES';
+  const r9 = await sandbox.readClipboardFiles();
+  ok('macOS 起不来 osascript 时透出 stderr', r9.ok === false && /EACCES/.test(r9.error), JSON.stringify(r9));
+  sandbox.__error = null;
+  sandbox.__stderr = '';
+  sandbox.process.platform = 'win32';
 
   try { fs.unlinkSync(real); } catch (e) { /* 已删 */ }
 

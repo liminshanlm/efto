@@ -122,15 +122,38 @@ function uniquePath(dir, name) {
   return dest;
 }
 
-// 读剪贴板里的文件列表（资源管理器「复制」产生的 CF_HDROP）。
+// 读剪贴板里的文件列表：Windows 是资源管理器「复制」产生的 CF_HDROP（clip.ps1 经
+// PowerShell 读）；macOS 是 Finder「拷贝」产生的 file-url（osascript JXA 读 NSPasteboard）。
 // 图片不走这里：位图由宿主 efto.pasteImage 落盘，UI 拿到路径后直接 /sendfile。
-// 参数只走 -File，不拼进脚本文本。
+// Windows 参数只走 -File，不拼进脚本文本。
 function readClipboardFiles() {
   return new Promise(function (resolve) {
-    var script = path.join(__dirname, 'clip.ps1');
-    if (!fs.existsSync(script)) return resolve({ ok: false, error: '插件缺少 clip.ps1' });
-    var args = ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script];
-    execFile('powershell.exe', args, { timeout: 8000, windowsHide: true }, function (err, stdout, stderr) {
+    var cmd = 'powershell.exe';
+    var args = [];
+    if (process.platform === 'darwin') {
+      cmd = 'osascript';
+      args = ['-l', 'JavaScript', '-e', [
+        'ObjC.import("AppKit");',
+        'var pb = $.NSPasteboard.generalPasteboard;',
+        'var files = [];',
+        'var errText = "";',
+        'try {',
+        '  var urls = pb.readObjectsForClassesOptions($.NSArray.arrayWithObject($.NSURL), $.NSDictionary.dictionary);',
+        '  if (urls) {',
+        '    for (var i = 0; i < urls.count; i++) {',
+        '      var u = urls.objectAtIndex(i);',
+        '      if (u.isFileURL) files.push(ObjC.unwrap(u.path));',
+        '    }',
+        '  }',
+        '} catch (e) { errText = String(e); }',
+        'JSON.stringify({ files: files, error: errText });'
+      ].join('\n')];
+    } else {
+      var script = path.join(__dirname, 'clip.ps1');
+      if (!fs.existsSync(script)) return resolve({ ok: false, error: '插件缺少 clip.ps1' });
+      args = ['-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', script];
+    }
+    execFile(cmd, args, { timeout: 8000, windowsHide: true }, function (err, stdout, stderr) {
       var out = String(stdout || '').trim();
       var data = null;
       try {

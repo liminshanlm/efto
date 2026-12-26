@@ -99,10 +99,9 @@
       root.style.removeProperty('--accent-hover');
     }
     if (isMainPanel()) {
+      // spec：--bg 的 alpha 替换为 panel_opacity，显式 90% 也生效（浅色 CSS 默认是 0.94）。
       var pct = Math.max(60, Math.min(100, Number(a.panel_opacity) || 90));
-      // 与默认值一致时不覆盖，保留浅色主题原有的 0.94 底色
-      if (pct === 90) root.style.removeProperty('--bg');
-      else root.style.setProperty('--bg', rgba(light ? [250, 251, 254] : [17, 19, 26], pct / 100));
+      root.style.setProperty('--bg', rgba(light ? [250, 251, 254] : [17, 19, 26], pct / 100));
     }
     if (!NO_ZOOM_PAGES[pageName()]) {
       var z = a.ui_scale === 110 || a.ui_scale === 120 ? a.ui_scale / 100 : 1;

@@ -4,6 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>efto</title>
+<script src="theme.js"></script>
 <style>
   html, body {
     margin: 0;
@@ -20,7 +21,7 @@
     box-sizing: border-box;
     padding: 6px 8px;
     background: rgba(17, 19, 26, .94);
-    border: 1px solid rgba(120, 162, 255, .55);
+    border: 1px solid rgba(var(--accent-rgb, 120, 162, 255), .55);
     border-radius: 10px;
     color: #eef1f7;
     font-size: 13px;
@@ -36,7 +37,7 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  button:hover:not(:disabled) { background: rgba(120, 162, 255, .28); }
+  button:hover:not(:disabled) { background: rgba(var(--accent-rgb, 120, 162, 255), .28); }
   button:disabled { opacity: .4; cursor: default; }
 </style>
 </head>

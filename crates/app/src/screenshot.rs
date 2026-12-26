@@ -945,8 +945,8 @@ pub fn virtual_desktop_rect() -> Result<(i32, i32, i32, i32), String> {
     Ok((
         (min_x as f64 * s).round() as i32,
         (min_y as f64 * s).round() as i32,
-        ((max_x - min_x) as f64 * s).round().max(1.0) as u32,
-        ((max_y - min_y) as f64 * s).round().max(1.0) as u32,
+        ((max_x - min_x) as f64 * s).round().max(1.0) as i32,
+        ((max_y - min_y) as f64 * s).round().max(1.0) as i32,
     ))
 }
 

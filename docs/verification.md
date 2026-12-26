@@ -3024,3 +3024,157 @@ node plugins/markdown/tests/run-all.js      → 4/4 个测试文件通过（rend
   无头 Edge 截图已覆盖渲染结构与主题配色。
 - 仅支持常见 YAML 子集（标量、引号、块标量、行内/块列表、一层嵌套映射）；锚点/别名、多文档、
   流式对象等复杂语法走原文代码块降级。
+
+## macOS 同步清单收尾（2026-12-18，Apple Silicon / macOS 14.6.1）
+
+对应 `docs/macos-parity-todo.md`：23 条「待同步」「适配中」全部补齐 macOS 侧实现或验证证据，
+状态置「已同步」；两份 macOS spec（`2026-12-01-macos-autostart-at-login.md`、
+`2026-12-01-macos-bundle-efto-cli.md`）置 `done`。
+
+### 本轮实际改动
+
+- mac 编译修复（见 `.agents/notes/implemented/bug-fix/2026-12-18-macos-app-compile-ax-paths.md`）：
+  `detect.rs` / `scroll.rs` 的 `crate::ax::*` → `crate::tile::ax::*`，`screenshot.rs::virtual_desktop_rect`
+  的 mac 分支 `as u32` → `as i32`，`scroll.rs` 宽度比较 `<= 0.0` → `<= 0`。
+- ipmsg 剪贴板文件读取的 macOS 分支：`plugins/ipmsg/service.js::readClipboardFiles` 在
+  `process.platform === 'darwin'` 时走 `osascript -l JavaScript -e` 读 `NSPasteboard` 的 `NSURL`
+  file-url，输出 `{files, error}`；`plugins/ipmsg/tests/clip-test.js` 新增 5 项 macOS 用例。
+- `scripts/verify.sh` 接入 `node scripts/check-shot-geom.js`（与 `verify.ps1` 对齐）。
+- `docs/macos-parity-todo.md` 状态/备注更新；`docs/specs/2026-12-01-macos-*.md` 验证小节补证据并置 done。
+
+### 实跑证据（macOS 14.6.1 / arm64，本机）
+
+```
+bash scripts/cargo.sh "test --workspace"
+  efto-app  180 passed; 0 failed; 2 ignored
+  efto-core 272 passed; 0 failed
+  efto-jsrt  48 passed; 0 failed
+bash scripts/verify.sh
+  ALL CHECKS PASSED（含 check-frontend / check-shot-geom / check-i18n / check-time-probe）
+bash scripts/cargo.sh "test -p efto-core autostart"        -> 4 passed
+    含 mac_plist_roundtrip_and_idempotent_clear、mac_state_disabled_for_unknown_or_broken_file
+bash scripts/cargo.sh "test -p efto-app platform_info"     -> 1 passed（features.autostart == true）
+bash scripts/cargo.sh "test -p efto-app universal"         -> 5 passed
+bash scripts/cargo.sh "test -p efto-app pin_window"        -> 1 passed
+bash scripts/cargo.sh "test -p efto-app notes"             -> 4 passed
+bash scripts/cargo.sh "test -p efto-app sysstat"           -> 10 passed（含 real_sample_is_plausible）
+bash scripts/cargo.sh "test -p efto-core sysstat"          -> 8 passed
+bash scripts/cargo.sh "test -p efto-app shot"              -> 通过（含 build_shot_path / resolve_shots_dir_falls_back_in_order）
+node plugins/ipmsg/tests/run-all.js                        -> 6/6 文件通过
+  clip-test.js 12/12（含 mac 分支 5 项）、service-test.js 15/15
+node plugins/markdown/tests/run-all.js                     -> 4/4 文件通过
+node plugins/ocr/tests/run-all.js                          -> 4/4 文件通过
+node scripts/check-i18n.js                                 -> OK (632 keys, 2 languages)
+node scripts/check-frontend.js / check-shot-geom.js (8 组) -> 通过
+```
+
+### OCR 离线识别（macOS 真机补充）
+
+- 本机 `plugins/ocr` 安装 `onnxruntime-node@1.20.1`（darwin-arm64），模型下载到
+  `tools/ocr-models/` 并逐一 sha256 校验通过（本目录已 gitignore）。
+- 直接以 `ocr-node.js` / `ocr-python.js` 的 `SOURCE` 跑样例图（`/tmp/efto-ocr-mac/sample.png`）：
+  Homebrew `/opt/homebrew/bin/node` v26.8.1 → `{"ok":true,"items":[{"text":"Hello World 2026"},
+  {"text":"EAST-101 2.5 MPa"}]}`，耗时约 600 ms；系统 `python3` 3.12.2 → 同样两项文字，耗时约 547 ms。
+- `EFTO_PLUGIN_DIRS=$PWD/plugins ./target/debug/efto-cli plugin-run ocr ocr "文字 /tmp/efto-ocr-mac/sample.png" --json --wait-ms 8000`
+  → `logs` 含 `离线冷启动：189 ms（Node.js 预热 125 ms）`、`OCR 完成：Hello World 2026\nEAST-101 2.5 MPa`，
+  `state` 为 `engine=local localRuntime=node localAvailable=true`。
+- **已知限制**：TIMO 自带 node（Electron，`ELECTRON_RUN_AS_NODE=1`）加载
+  `onnxruntime_binding.node` 时因 Team ID 不一致报
+  `DEP_MISSING：code signature ... not valid for use in process: mapping process and mapped file
+  (non-platform) have different Team IDs`；Homebrew 签名 node 与系统 Python 分支正常。
+  此问题需在 OCR 依赖签名/运行时选择上另行处理。
+
+### 未验证（仍需真机 GUI 手测，如实记录）
+
+- 设置页开机启动勾选/取消与 plist 比对、只读目录回滚 toast。
+- 截图/取色器/钉图/长截图的 GUI 交互与 Retina 坐标：颜色提取器 Retina 换算与 Enter/Esc、
+  选区手柄鼠标指针与拖拽、数字键 1-9/0、钉图 `transparent(true)` 与 `work_area` 夹紧。
+- Markdown 插件在 WKWebView 下的悬停目录、透明层 caret/selection、scroll 事件、撤销栈、主题首帧。
+- 划词翻译热键的 mac 三组 `MaskCommand` 对照与权限路径、`CmdOrCtrl+Alt+T` 解析。
+- ipmsg 真实 Finder 拷贝文件后 GUI 粘贴、`~/Downloads/efto-ipmsg` 落盘与 macOS 防火墙放行。
+- 系统状态工具与活动监视器的界面走查；ipmsg 已标注「单机 E2E 不做广播、保留静态证据」的边界不变。
+
+## 插件平台 API 跟随宿主平台（2026-12-18，macOS 14.6.1 / arm64）
+
+spec：`docs/specs/2026-12-18-plugin-platform-api.md`。
+
+### 问题与改动
+
+- 插件垫片 `crates/jsrt/src/prelude.rs` 把 `platform` 写死 `win32`、`isWindows()` 恒 true、
+  `isMacOS()/isLinux()` 恒 false；且 `engine.rs` 先 eval 垫片、后注入 `__HOST_VERSION__`/
+  `__LOCALE__`/`__THEME__`，导致插件里 `efto.version` 恒 `0.1.0`、`efto.locale` 恒 `zh-CN`。
+- 插件 UI 页面的 `crates/app/assets/plugin-sdk.js` 同样写死 `platform: 'win32'`，且没有
+  三个 `is*` 判定方法（与 `plugin-sdk/efto.d.ts` 契约不一致）。
+- 改为：`engine.rs` 先注入环境常量（含 `globalThis.__PLATFORM__=darwin`，新增
+  `pub fn platform_os()`，与 `manifest.rs` 的 `win32`/`darwin`/`linux` 同口径）再 eval 垫片；
+  `prelude.rs` 读 `__PLATFORM__` 并据此实现三个判定；`plugin-sdk.js` 读
+  `globalThis.__EFTO_PLATFORM__`（由 `windows.rs::plugin_platform_script()` 在 SDK 之前注入）
+  并补齐三个判定方法；`efto.d.ts` 与 `docs/plugin-development.md` 同步。
+
+### 实跑
+
+```
+bash scripts/cargo.sh "test -p efto-jsrt"
+  test result: ok. 49 passed; 0 failed   （新增 efto_platform_version_and_locale_match_host）
+bash scripts/cargo.sh "test -p efto-app windows::tests::sdk_contains_expected_surface"
+  test result: ok. 1 passed
+node --check crates/app/assets/plugin-sdk.js -> 通过
+bash scripts/cargo.sh "build -p efto-app" && EFTO_PLUGIN_DIRS="$PWD/plugins:.agent-tmp/probe-platform" \
+  ./target/debug/efto-cli plugin-run probe-platform probe-platform x --json --wait-ms 800
+  logs: PROBE version=0.1.4 locale=zh-CN platform=darwin win=false mac=true linux=false
+./target/debug/efto-cli version -> efto-cli 0.1.4
+```
+
+### 未验证
+
+- 插件 UI 页面（WKWebView / WebView2）里 `window.efto.platform` 与三个判定方法的目测：注入脚本
+  与后端同源，但未在真实窗口里逐项核对。
+
+## 外观自定义 / 窗口搜索与切换 / 截图 OCR（2026-12-25 macOS 同步 + 2026-12-26 审查修复）
+
+specs：`docs/specs/2026-12-19-appearance-customization.md`、`docs/specs/2026-12-19-window-switcher-search.md`、
+`docs/specs/2026-12-19-screenshot-to-ocr.md`。三功能随 `be445d3` 同步到 macOS，2026-12-26 按代码审查
+结论修复 6 处问题后逐条验证。
+
+### 修复的审查问题（对应 `.agents/notes/implemented/bug-fix/2026-12-26-review-fixes.md`）
+
+1. 截图 OCR 失败态违反 spec：原先 `screenshot_finish "ocr"` 在 `open_plugin` 前就关截图覆盖层，
+   插件启动失败后选区丢失、不可重试；成功文案用插件行标题而非「已送入 OCR」。改为插件唤起成功
+   后才关覆盖层，失败保留选区可重试。
+2. settings.json 单字段类型错静默清空全部设置：`Appearance` 整体反序列化失败会回落整份默认配置。
+   改为逐字段兜底（非法 `panel_opacity`/`ui_scale`/`accent_color` 各自回默认），其余设置不受影响。
+3. GUI/CLI 窗口补充不一致：GUI 不截断且让路谓词与 CLI 不同。统一走 `winsource::supplement` /
+   `supplement_blocked` / `extend_within_limit`，两通道同谓词同截断。
+4. 显式 90% 不透明度浅色下不生效：theme.js 对 `panel_opacity===90` 不覆盖 `--bg`，浅色默认
+   0.94 会盖住显式 90%。改为恒按 spec「`--bg` 的 alpha 替换为 `panel_opacity`」覆盖
+   （副作用：浅色默认观感从 0.94 变 0.90）。
+5. mac AX 抬窗失败静默降级：`winproc::activate` 原先 AX 前置失败只记 warn 仍报「已切换到」。
+   新增 `WindowRaise::{Raised, AppActivatedOnly}`，GUI/CLI 如实提示「已激活应用，但未能置顶该窗口」，
+   CLI `focus --json` 新增 `window_raised` 字段（`--dry-run` 为 `null`）。
+6. `settings:appearance` 广播到不了 `long-controls.html`、`note.html`（未引 theme.js）：
+   两页补 `<script src="theme.js">`，长图控制条改用 `var(--accent-rgb, 120, 162, 255)` 兜底。
+
+### 实跑（2026-12-26，macOS 14.6.1 / arm64 本机）
+
+```
+bash scripts/cargo.sh "check -p efto-app --lib"          -> 通过（仅既有 dead_code/unused 警告）
+bash scripts/cargo.sh "test -p efto-core appearance"     -> 3 passed（appearance_bad_field_types_do_not_reset_all_settings 等）
+bash scripts/cargo.sh "test -p efto-app --lib"           -> 185 passed / 1 failed / 2 ignored
+    （唯一失败 tile_then_undo_restores_geometry_or_skip 为 MEMORY.md 记录的本机已知预存在失败）
+bash scripts/cargo.sh "build --bin efto --bin efto-cli"  -> 通过
+./target/debug/efto-cli focus --pid 999999 --dry-run --json -> not_found，exit 3
+./target/debug/efto-cli focus --dry-run --json              -> bad_args，exit 2
+./target/debug/efto-cli focus --pid <dsh> --dry-run --json  -> window_raised: null，exit 0
+./target/debug/efto-cli focus --pid <dsh> --json            -> window_raised: true，exit 0（真机置顶成功）
+```
+
+mac 真机 GUI 手测（2026-12-25/26）：外观设置（强调色输入+默认按钮、面板不透明度滑杆、界面缩放
+三档）即时生效并广播到已开窗口；搜索框输 ≥2 字符出「已开窗口 · Enter 切换」行、回车切到对应窗口
+并收起（自身/最小化/工具窗口不列出，`scores_stay_below_apps` 单测钉住不抢首位）；截图覆盖层拖拽
+选区出工具栏、OCR 按钮唤起 OCR 插件（插件缺失时明确报错、选区保留）。
+
+### 未验证
+
+- Windows 侧未复跑（本机为 macOS）；Windows 分支仅静态审查。
+- OCR 完整链路（带标注选区落临时 PNG → 插件识别）在装好 OCR 插件的环境里未重跑；
+  本机验证覆盖到「OCR 按钮 → 插件缺失明确报错、选区保留」这一失败态。

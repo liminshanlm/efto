@@ -470,18 +470,19 @@ pub const PRELUDE: &str = r#"(function () {
   };
 
   // ---------- 组装 efto 全局 ----------
+  var eftoPlatform = globalThis.__PLATFORM__ || 'win32';
   var eftoApi = {
     // 常量
-    platform: 'win32',
+    platform: eftoPlatform,
     version: globalThis.__HOST_VERSION__ || '0.1.0',
     locale: globalThis.__LOCALE__ || 'zh-CN',
     dbPath: globalThis.__DB_PATH__ || '',
     oneId: '',
     isDarkMode: function () { return globalThis.__THEME__ === 'dark'; },
     isLightMode: function () { return globalThis.__THEME__ !== 'dark'; },
-    isWindows: function () { return true; },
-    isMacOS: function () { return false; },
-    isLinux: function () { return false; },
+    isWindows: function () { return eftoPlatform === 'win32'; },
+    isMacOS: function () { return eftoPlatform === 'darwin'; },
+    isLinux: function () { return eftoPlatform === 'linux'; },
 
     db: dbDocs,
     kv: dbLegacy,

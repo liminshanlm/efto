@@ -40,10 +40,20 @@ pub fn find(pid: Option<u32>, needle: &str) -> Option<WindowInfo> {
     })
 }
 
+/// 窗口前置的结果：`AppActivatedOnly` 表示应用到了前台，但指定窗口没能置顶
+/// （AX 不可用或被拒）——调用方必须如实提示，不能谎报"已切换到某窗口"。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRaise {
+    /// 指定窗口已置顶。
+    Raised,
+    /// 只激活了应用，指定窗口未置顶。
+    AppActivatedOnly,
+}
+
 /// 把窗口切到前台；最小化时先还原。
 ///
 /// 前台切换会被 Windows 的"前台锁定"拒绝，这种情况返回错误而不是假装成功。
-pub fn activate(w: &WindowInfo) -> Result<(), String> {
+pub fn activate(w: &WindowInfo) -> Result<WindowRaise, String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -61,12 +71,19 @@ pub fn activate(w: &WindowInfo) -> Result<(), String> {
                 ));
             }
         }
-        Ok(())
+        Ok(WindowRaise::Raised)
     }
     #[cfg(target_os = "macos")]
     {
         use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-        // 只用 pid 激活整个应用；hwnd 是 CGWindowID，AppKit 没有单窗口前置 API。
+        // AppKit 只能激活整个应用；指定窗口的前置走 AX（最小化先还原 + AXRaise），
+        // 两者合起来才等价于 Windows 的 SetForegroundWindow(hwnd)。AX 不可用
+        // （未授权辅助功能、目标应用没有 AX 窗口）时退化为只激活应用——与旧行为
+        // 一致，但记 warn 不静默。
+        //
+        // 顺序要紧：必须先激活应用、再 AXRaise 目标窗。实测（macOS 真机，
+        // 2026-12-25）应用激活会把该应用主窗重新排到其窗口组顶部，先把目标窗
+        // Raise 再激活会被这次重排覆盖，表现为切到了应用但不是指定窗口。
         let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(w.pid as i32)
         else {
             return Err(format!("没有匹配的窗口: 找不到 pid {} 对应的运行中应用", w.pid));
@@ -75,13 +92,32 @@ pub fn activate(w: &WindowInfo) -> Result<(), String> {
         // 旧系统上带上它激活更可靠。
         #[allow(deprecated)]
         let ok = app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
-        if ok {
-            Ok(())
-        } else {
-            Err(format!(
+        if !ok {
+            return Err(format!(
                 "macOS 拒绝把 {} ({}) 切到前台",
                 w.title, w.process
-            ))
+            ));
+        }
+        match crate::tile::ax::ax_window(w.pid, w.hwnd) {
+            Some(win) => {
+                if let Err(e) = win.raise() {
+                    tracing::warn!(
+                        "AX 前置 {} ({}) 失败，退化为只激活应用: {e}",
+                        w.title,
+                        w.process
+                    );
+                    return Ok(WindowRaise::AppActivatedOnly);
+                }
+                Ok(WindowRaise::Raised)
+            }
+            None => {
+                tracing::warn!(
+                    "找不到 {} ({}) 的 AX 窗口元素，退化为只激活应用",
+                    w.title,
+                    w.process
+                );
+                Ok(WindowRaise::AppActivatedOnly)
+            }
         }
     }
     #[cfg(not(any(windows, target_os = "macos")))]

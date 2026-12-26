@@ -72,6 +72,41 @@ pub fn hits(query: &str) -> Vec<SearchHit> {
     match_windows(query, &windows)
 }
 
+/// 低分补充源（文件、已开窗口）的让路谓词：命令前缀、网页搜索触发词、系统命令、
+/// Windows 设置页前缀命中时，补充源一律不出结果。GUI 与 CLI 共用这一份判定，
+/// 保证两条通道行为一致（见 window-switcher spec 行为约定 6）。
+pub fn supplement_blocked(query: &str, settings: &efto_core::config::Settings) -> bool {
+    #[allow(unused_mut)]
+    let mut blocked = efto_core::search::command::parse(query, settings).is_some()
+        || efto_core::websearch::parse(query, &settings.web_searches).is_some()
+        || efto_core::system::parse(query).is_some();
+    #[cfg(windows)]
+    {
+        blocked = blocked || efto_core::search::win_settings::is_query(query);
+    }
+    blocked
+}
+
+/// 窗口行作为低分补充源追加到结果尾部：只填空位（`limit` 减去已有结果数），
+/// 绝不挤掉已有结果；让路命中时什么都不做。GUI 与 CLI 共用同一套截断规则。
+pub fn supplement(
+    out: &mut Vec<SearchHit>,
+    query: &str,
+    settings: &efto_core::config::Settings,
+    limit: usize,
+) {
+    if supplement_blocked(query, settings) {
+        return;
+    }
+    extend_within_limit(out, hits(query), limit);
+}
+
+/// 只填空位的通用截断：把补充行追加到已有结果之后，总量不超过 `limit`。
+pub fn extend_within_limit(out: &mut Vec<SearchHit>, rows: Vec<SearchHit>, limit: usize) {
+    let room = limit.saturating_sub(out.len());
+    out.extend(rows.into_iter().take(room));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,5 +163,42 @@ mod tests {
     fn skips_empty_title() {
         let ws = vec![win(1, "", "notepad.exe")];
         assert!(match_windows("note", &ws).is_empty());
+    }
+
+    #[test]
+    fn supplement_blocked_yields_to_commands_and_triggers() {
+        let s = efto_core::config::Settings::default();
+        // 命令前缀 / 网页搜索触发词 / 系统命令命中 → 让路
+        assert!(supplement_blocked("> ipconfig", &s));
+        assert!(supplement_blocked("g efto", &s));
+        assert!(supplement_blocked("emptytrash", &s));
+        // 普通查询不拦
+        assert!(!supplement_blocked("chrome", &s));
+    }
+
+    #[test]
+    fn extend_within_limit_fills_only_empty_slots() {
+        let base = |n: usize| -> Vec<SearchHit> {
+            (0..n)
+                .map(|i| {
+                    SearchHit::new(
+                        ItemKind::App,
+                        format!("app:{i}"),
+                        format!("App{i}"),
+                        300.0,
+                        HitPayload::Action { name: format!("app:{i}") },
+                    )
+                })
+                .collect()
+        };
+        let mut out = base(4);
+        extend_within_limit(&mut out, base(3), 5);
+        // 只补 1 条：绝不挤掉已有 4 条，也不超 limit 5
+        assert_eq!(out.len(), 5);
+        assert_eq!(out[4].title, "App0");
+        // 已满时不动
+        let mut full = base(5);
+        extend_within_limit(&mut full, base(1), 5);
+        assert_eq!(full.len(), 5);
     }
 }

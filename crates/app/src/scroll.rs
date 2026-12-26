@@ -41,7 +41,7 @@ impl ScrollTarget {
         }
         #[cfg(target_os = "macos")]
         {
-            crate::ax::window_stack_with_ids()
+            crate::tile::ax::window_stack_with_ids()
                 .iter()
                 .any(|(id, _, _)| *id == self.window_id)
         }
@@ -184,8 +184,8 @@ fn platform_target_at(x: i32, y: i32) -> Option<ScrollTarget> {
     let pt_x = x as f64 / scale;
     let pt_y = y as f64 / scale;
     let self_pid = std::process::id() as i32;
-    for (id, pid, r) in crate::ax::window_stack_with_ids() {
-        if pid == 0 || pid == self_pid || r.width <= 0.0 || r.height <= 0.0 {
+    for (id, pid, r) in crate::tile::ax::window_stack_with_ids() {
+        if pid == 0 || pid == self_pid || r.width <= 0 || r.height <= 0 {
             continue;
         }
         let contains = pt_x >= r.x as f64

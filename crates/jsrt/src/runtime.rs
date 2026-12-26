@@ -555,6 +555,62 @@ exports.onMainMessage = function (msg) {
         rt.stop("unit");
     }
 
+    /// 插件看到的平台常量必须是宿主真实平台，且 `version`/`locale` 来自运行时上下文
+    /// （环境常量先于垫片注入，否则垫片定义 efto 全局时只能读到兜底默认值）。
+    #[test]
+    fn efto_platform_version_and_locale_match_host() {
+        let root = tmp_plugin(&[(
+            "main.js",
+            r#"
+exports.onPluginEnter = function () {
+  efto.copyText(JSON.stringify({
+    platform: efto.platform,
+    win: efto.isWindows(),
+    mac: efto.isMacOS(),
+    linux: efto.isLinux(),
+    version: efto.version,
+    locale: efto.locale
+  }));
+};
+"#,
+        )]);
+        let (host, rec) = RecordingHost::new();
+        let mut rt = PluginRuntime::new(Arc::new(host));
+        let mut c = ctx(&root);
+        c.host_version = "9.8.7".into();
+        c.locale = "en-US".into();
+        rt.start(StartRequest {
+            ctx: c,
+            entry: root.join("main.js"),
+        })
+        .unwrap();
+        rt.enter("unit", "go", json!(null)).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let mut got = None;
+        while std::time::Instant::now() < deadline {
+            let calls = rec.0.lock().unwrap();
+            if let Some((_, _, args)) = calls
+                .iter()
+                .find(|(m, me, _)| m == "system" && me == "copyText")
+            {
+                got = Some(args.first().and_then(|v| v.as_str()).unwrap_or("").to_string());
+                break;
+            }
+            drop(calls);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        rt.stop("unit");
+        let text = got.expect("插件应通过 efto.copyText 回报平台信息");
+        let v: Value = serde_json::from_str(&text).expect("copyText 应收到 JSON");
+        let expected = crate::engine::platform_os();
+        assert_eq!(v["platform"], expected, "{text}");
+        assert_eq!(v["win"], expected == "win32", "{text}");
+        assert_eq!(v["mac"], expected == "darwin", "{text}");
+        assert_eq!(v["linux"], expected == "linux", "{text}");
+        assert_eq!(v["version"], "9.8.7", "efto.version 应来自上下文：{text}");
+        assert_eq!(v["locale"], "en-US", "efto.locale 应来自上下文：{text}");
+    }
+
     /// `efto.ai.chat({ onDelta })` 的增量必须按顺序到达 JS 回调，最终 Promise 仍 resolve。
     /// 这条链路跨越 JS 垫片 → 宿主异步回投 → V8 dispatch，光测 HTTP 的 SSE 解析覆盖不到。
     #[test]

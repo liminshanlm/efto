@@ -60,5 +60,6 @@ else
 fi
 
 cd "$root/crates/app"
-echo "==> ${TAURI[*]} build ${SIGN_ARGS[*]} $*"
-exec "${TAURI[@]}" build "${SIGN_ARGS[@]}" "$@"
+# 空数组在 bash 3.2（macOS 自带）+ set -u 下展开报 unbound variable，用条件展开
+echo "==> ${TAURI[*]} build ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} $*"
+exec "${TAURI[@]}" build ${SIGN_ARGS[@]+"${SIGN_ARGS[@]}"} "$@"

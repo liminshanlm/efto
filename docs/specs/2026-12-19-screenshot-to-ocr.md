@@ -25,9 +25,9 @@ payload 直接识别（`plugins/ocr/main.js` 的 `onPluginEnter`）。两边各�
 2. 点击走现有 `screenshot_finish`，`action = "ocr"`；与复制/保存一样带标注合成
    （`overlay` 存在时用合成图）。
 3. 后端动作顺序：先确认 OCR 插件可用（否则明确报错，不关选区）→ 选区 UTF-8 PNG 写到
-   临时目录 `%TEMP%/efto/shot-ocr-<毫秒>.png` → 关闭截图覆盖层 → 以
-   `open_plugin(..., "ocr", "ocr", 路径)` 唤起插件；插件 `onPluginEnter` 拿到路径后
-   自动识别。
+   临时目录 `%TEMP%/efto/shot-ocr-<毫秒>.png` → 以
+   `open_plugin(..., "ocr", "ocr", 路径)` 唤起插件，成功后关闭截图覆盖层（启动失败不关，
+   保证约定 4 的可重试）；插件 `onPluginEnter` 拿到路径后自动识别。
 4. 成功返回「已送入 OCR」提示；失败（插件未安装、写盘失败、插件启动失败）返回错误
    文本，截图区保留，可重试。
 5. 不写 `settings`，不改 `shot_*` 字段；临时文件与 `paste_image` 同落在临时目录（不自动清理）。

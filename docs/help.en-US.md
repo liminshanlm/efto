@@ -69,7 +69,7 @@ Built-in sources appear only when the input matches their rules, so they never h
 - **File search**: Everything (`es.exe`) on Windows, the built-in Spotlight (`mdfind`) on macOS. File rows are appended after app results and score below every app entry; they never push apps out.
   - On macOS Desktop / Documents / Downloads are searched by default, with `node_modules`, `.git` and system caches skipped. Add more folders under Settings → General → File Search (Spotlight).
 - **Browser bookmarks**: Chrome / Edge bookmarks participate only when "Search bookmarks" is enabled, and also rank after apps.
-- **Open windows**: with 2+ characters, visible top-level windows are matched by title / process name and appended below app entries with a low score; `Enter` brings that window to the front (minimized windows and efto's own windows are excluded). No window rows are added when a command, web search, system command or `ms-settings:` prefix takes over. Use `efto-cli search <query> --kind window` to filter to window rows only.
+- **Open windows**: with 2+ characters, visible top-level windows are matched by title / process name and appended below app entries with a low score; `Enter` brings that window to the front (minimized windows and efto's own windows are excluded). No window rows are added when a command, web search, system command or `ms-settings:` prefix takes over. Use `efto-cli search <query> --kind window` to filter to window rows only. If only the app can be brought forward but the specific window cannot be raised (e.g. Accessibility is not granted), the UI reports "app activated but the window was not raised" instead of claiming a successful switch.
 - **Snippets**: appear only when the input exactly equals a snippet keyword; prefixes or extra text never trigger.
 - **Web search**: type `<keyword> <text>`, e.g. `g rust lifetimes` or `wiki Eiffel`. The keyword must be the first token and text must follow; once matched, local results are hidden.
   - Typing the keyword alone shows a usage hint row ("Search Bing…") without displacing local apps; pressing `Enter` on it only echoes the usage.
@@ -133,11 +133,12 @@ Settings has eight pages:
 
 - **General**
   - Appearance: theme (system / dark / light); accent color (`#rrggbb`, empty uses the built-in accent, "Default" clears it); panel opacity (60–100, default 90, main search panel only); UI scale (100 / 110 / 120%, overlay windows such as the screenshot, color picker and pinned image are not scaled). All three apply immediately and propagate to every built-in window.
-  - Launcher: global hotkey, Universal Actions hotkey and toggle, selection-translate hotkey, max results, hide on blur, always on top, launch at login (Windows only).
-    Launch at login writes an `efto` value under `HKCU\...\CurrentVersion\Run`; no admin rights and no scheduled task are involved.
-    The switch applies immediately, no "Save" needed. If the program moves (different folder, a rebuilt debug binary), the next start
-    rewrites the value to the current `efto.exe`; a disabled entry is never turned on by that. Disabling efto on Task Manager's Startup
-    tab is a separate mechanism, so Settings still shows it as enabled.
+  - Launcher: global hotkey, Universal Actions hotkey and toggle, selection-translate hotkey, max results, hide on blur, always on top, launch at login.
+    Launch at login writes only efto's own user-level config, no admin rights and no scheduled task: an `efto` value under
+    `HKCU\...\CurrentVersion\Run` on Windows, `~/Library/LaunchAgents/app.efto.launcher.plist` (`RunAtLoad`) on macOS;
+    both take effect at the next login. The switch applies immediately, no "Save" needed. If the program moves (different
+    folder, a rebuilt debug binary), the next start rewrites the config to the current executable; a disabled entry is never
+    turned on by that. Disabling efto on Task Manager's Startup tab is a separate mechanism, so Settings still shows it as enabled.
   - Favorite tools: toggle screenshot, clipboard, lock screen, tile windows, shortcut guide, snippets, file buffer, color picker, sticky note and system status; the "Panel order" list below reorders them by dragging the handle on the left (order = panel layout and `Alt+1..9` mapping).
   - Index: entry sources, auto refresh, registry index, install-folder scan, custom folders.
   - Browser bookmarks: whether to search them.

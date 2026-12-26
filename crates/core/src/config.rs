@@ -59,8 +59,7 @@ impl Default for ThemeMode {
 }
 
 /// 外观自定义：强调色、搜索框面板不透明度、界面缩放。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Appearance {
     /// 强调色 `#rrggbb`；空字符串表示使用内置强调色。
     pub accent_color: String,
@@ -107,6 +106,41 @@ impl Appearance {
         if !UI_SCALE_STEPS.contains(&self.ui_scale) {
             self.ui_scale = DEFAULT_UI_SCALE;
         }
+    }
+}
+
+/// 外观字段宽松反序列化：单字段类型不对只回退该字段默认值，不拖垮整份设置
+/// （serde 派生遇到 `"panel_opacity": "abc"` 会让整个 `Settings` 解析失败，
+/// `Settings::load` 随即把全部设置重置成默认值）。越界数值由 `normalize` 夹取。
+impl<'de> Deserialize<'de> for Appearance {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let obj = match value.as_object() {
+            Some(obj) => obj,
+            None => return Ok(Self::default()),
+        };
+        let mut a = Self {
+            accent_color: obj
+                .get("accent_color")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            panel_opacity: obj
+                .get("panel_opacity")
+                .and_then(|v| v.as_f64())
+                .map(|n| n.round().clamp(0.0, u8::MAX as f64) as u8)
+                .unwrap_or(DEFAULT_PANEL_OPACITY),
+            ui_scale: obj
+                .get("ui_scale")
+                .and_then(|v| v.as_f64())
+                .map(|n| n.round().clamp(0.0, u16::MAX as f64) as u16)
+                .unwrap_or(DEFAULT_UI_SCALE),
+        };
+        a.normalize();
+        Ok(a)
     }
 }
 
@@ -1532,6 +1566,18 @@ mod tests {
     fn appearance_missing_fields_use_defaults() {
         let s: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
         assert_eq!(s.appearance, Appearance::default());
+    }
+
+    /// appearance 单字段类型不对只回退该字段，不得把整份 settings.json 重置掉。
+    #[test]
+    fn appearance_bad_field_types_do_not_reset_all_settings() {
+        let s: Settings = serde_json::from_str(
+            r#"{"appearance":{"panel_opacity":"abc","ui_scale":1.5,"accent_color":5},"hotkey":"Alt+Space","theme":"dark"}"#,
+        )
+        .unwrap();
+        assert_eq!(s.appearance, Appearance::default());
+        assert_eq!(s.hotkey, "Alt+Space");
+        assert_eq!(s.theme, ThemeMode::Dark);
     }
 
     /// 数据目录固定在用户主目录下的 `.efto`，不再跟随 %APPDATA%。

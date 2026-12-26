@@ -395,7 +395,7 @@
       if (st && st.stale) {
         desc.textContent = T('settings.autostart.stale', '已开启但指向旧位置，下次启动会自动校正为当前程序');
       } else {
-        desc.textContent = T('settings.autostart.desc', '登录 Windows 后自动运行 efto，热键开机即可用；切换立即生效');
+        desc.textContent = T('settings.autostart.desc', '登录后自动运行 efto，热键开机即可用；下次登录生效');
       }
     }
   }

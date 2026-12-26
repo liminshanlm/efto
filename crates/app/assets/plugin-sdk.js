@@ -130,7 +130,12 @@
       return cb;
     },
     redirect: function (label, options) { return invoke('plugin_redirect', { label: String(label), options: options || {} }); },
-    platform: 'win32',
+    // 宿主平台由 Rust 侧在注入 SDK 之前写进 globalThis.__EFTO_PLATFORM__
+    // （win32 / darwin / linux），与插件清单 platform.os 同一套取值。
+    platform: (typeof globalThis.__EFTO_PLATFORM__ === 'string' && globalThis.__EFTO_PLATFORM__) || 'win32',
+    isWindows: function () { return efto.platform === 'win32'; },
+    isMacOS: function () { return efto.platform === 'darwin'; },
+    isLinux: function () { return efto.platform === 'linux'; },
     // 主题：必须是函数（插件页面写 `efto.isDarkMode()`）。
     // 判据是窗口的 prefers-color-scheme：宿主打开插件窗口时会按设置里的
     // 跟随系统/浅色/深色锁定窗口主题，和主窗口保持一致。

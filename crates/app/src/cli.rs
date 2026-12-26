@@ -605,50 +605,39 @@ fn cmd_search(settings: &Settings, f: &CliFlags) -> i32 {
     if f.exact {
         hits.retain(|h| h.reason == "exact");
     }
-    // 命令前缀命中时是短路结果：不再补文件行，否则 `> ipconfig` 后面会跟一串文件
-    let is_command = hits.first().map(|h| h.kind == ItemKind::Command).unwrap_or(false);
+    // 命令前缀命中时是短路结果：不再补文件行，否则 `> ipconfig` 后面会跟一串文件。
+    // 让路判定与 GUI 共用 winsource::supplement_blocked（命令前缀/网页搜索/系统命令/
+    // 设置页前缀），两通道行为一致（window-switcher spec 行为约定 6）。
+    let blocked = crate::winsource::supplement_blocked(&query, settings);
     // 文件检索不再是魔法前缀：Everything 结果补在应用条目之后。
     // 只填空位，绝不挤掉已有结果（`--kind file` 时应用条目已被过滤掉，文件自然填满 limit）。
-    #[cfg(windows)]
-    let win_settings_query = efto_core::search::win_settings::is_query(&query);
-    #[cfg(not(windows))]
-    let win_settings_query = false;
-    let wants_files = !is_command
+    let wants_files = !blocked
         && !f.exact
-        && !win_settings_query
         && f.kinds
             .as_ref()
             .map_or(true, |k| k.contains(&ItemKind::File));
     if wants_files {
-        let room = limit.saturating_sub(hits.len());
         // 文件检索源：Windows 走 Everything，macOS 走 Spotlight（分数均压应用下）
         #[cfg(windows)]
-        hits.extend(
-            efto_core::search::everything::hits(&query)
-                .into_iter()
-                .take(room),
+        crate::winsource::extend_within_limit(
+            &mut hits,
+            efto_core::search::everything::hits(&query),
+            limit,
         );
         #[cfg(target_os = "macos")]
-        hits.extend(
-            efto_core::search::spotlight::hits(&query)
-                .into_iter()
-                .take(room),
+        crate::winsource::extend_within_limit(
+            &mut hits,
+            efto_core::search::spotlight::hits(&query),
+            limit,
         );
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let _ = room;
     }
-    // 已开窗口：低分补充源，与 GUI 搜索同一套让路规则与开关。
-    let wants_windows = !is_command
-        && !f.exact
-        && !win_settings_query
-        && efto_core::websearch::parse(&query, &settings.web_searches).is_none()
-        && efto_core::system::parse(&query).is_none()
+    // 已开窗口：低分补充源，与 GUI 搜索同一套让路规则与截断（只填空位）。
+    if !f.exact
         && f.kinds
             .as_ref()
-            .map_or(true, |k| k.contains(&ItemKind::Window));
-    if wants_windows {
-        let room = limit.saturating_sub(hits.len());
-        hits.extend(crate::winsource::hits(&query).into_iter().take(room));
+            .map_or(true, |k| k.contains(&ItemKind::Window))
+    {
+        crate::winsource::supplement(&mut hits, &query, settings, limit);
     }
     if f.as_json {
         println!(
@@ -1291,9 +1280,13 @@ fn cmd_focus(f: &CliFlags) -> i32 {
             EXIT_NOT_FOUND,
         );
     };
+    // None = dry-run 没真执行；Some(false) = 只激活了应用、指定窗口没置顶（如实上报）。
+    let mut window_raised: Option<bool> = None;
     if !f.dry_run {
-        if let Err(e) = crate::winproc::activate(&w) {
-            return report_error(f.as_json, "focus_failed", e, 1);
+        match crate::winproc::activate(&w) {
+            Ok(crate::winproc::WindowRaise::Raised) => window_raised = Some(true),
+            Ok(crate::winproc::WindowRaise::AppActivatedOnly) => window_raised = Some(false),
+            Err(e) => return report_error(f.as_json, "focus_failed", e, 1),
         }
     }
     if f.as_json {
@@ -1306,15 +1299,18 @@ fn cmd_focus(f: &CliFlags) -> i32 {
                 "hwnd": w.hwnd,
                 "process": w.process,
                 "title": w.title,
+                "window_raised": window_raised,
             })
         );
     } else {
-        println!(
-            "{}{} (pid {})",
-            if f.dry_run { "将聚焦: " } else { "已聚焦: " },
-            w.title,
-            w.pid
-        );
+        let verb = if f.dry_run {
+            "将聚焦: "
+        } else if window_raised == Some(false) {
+            "已激活应用（未能置顶窗口）: "
+        } else {
+            "已聚焦: "
+        };
+        println!("{}{} (pid {})", verb, w.title, w.pid);
     }
     0
 }

@@ -236,7 +236,8 @@ interface EftoSearchItem {
 }
 
 interface Efto {
-  readonly platform: 'win32';
+  /** 宿主平台：`win32`（Windows）/ `darwin`（macOS）/ `linux`，与清单 `platform.os` 同一套取值 */
+  readonly platform: 'win32' | 'darwin' | 'linux';
   readonly version: string;
   readonly locale: string;
   readonly dbPath: string;
@@ -337,8 +338,11 @@ interface Efto {
 
   isDarkMode(): boolean;
   isLightMode(): boolean;
+  /** 宿主平台是否为 Windows（等价于 `platform === 'win32'`，main 与 UI 页面均可用） */
   isWindows(): boolean;
+  /** 宿主平台是否为 macOS（等价于 `platform === 'darwin'`） */
   isMacOS(): boolean;
+  /** 宿主平台是否为 Linux（等价于 `platform === 'linux'`） */
   isLinux(): boolean;
   isMainProcess?(): boolean;
 }

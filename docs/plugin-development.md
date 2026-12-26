@@ -159,7 +159,7 @@ efto.output([{ title: '42', copy: '42' }]);
 | **搜索项** | `efto.setSearchItems([{ title, cmd }])` | 把插件自己的数据挂到启动器搜索；回车后 `cmd` 作为 `info.code` 回传；宿主落盘，重启后仍可搜；传 `[]` 注销 |
 | 跳转 | `redirect(label, opts)` / `redirects` | 带 `url` 交给系统浏览器 |
 | 系统 | `copyText` `showNotification` `shellOpenPath` `shellShowItemInFolder` `openExternal` `getPathByName` `quit` | `pasteText` / `pasteImage` / `imagePreview` 可用（Windows 剪贴板与本地图片；`pasteImage` 返回临时 PNG 路径，`imagePreview` 返回 data URL） |
-| 环境 | `platform` `version` `locale` `dbPath` `isWindows/isMacOS/isLinux` `isDarkMode()/isLightMode()` `getPathForFile` | |
+| 环境 | `platform` `version` `locale` `dbPath` `isWindows/isMacOS/isLinux` `isDarkMode()/isLightMode()` `getPathForFile` | `platform` 取宿主真实平台（`win32` / `darwin` / `linux`，与清单 `platform.os` 同值），`isWindows/isMacOS/isLinux` 等价于 `platform === 'win32'/'darwin'/'linux'`；`platform` 与三个判定在 main 与插件 UI 页面均可用。main 侧 `version` 为宿主版本、`locale` 为当前界面语言 |
 | 通信 | `ipcMessage(name, data)`：UI→main 用 `efto.ipcMessage`，main→UI 用 `efto.ipcMessage`；`broadcast(channel, data)`（跨插件） `sendToDefaultOutput` | |
 | 定时器 | `setTimeout` `setInterval` `clearTimeout/Interval` | 由宿主调度，微任务在每轮事件后推进 |
 | 日志 | `console.log/warn/error/...` | 进宿主日志，`RUST_LOG=debug` 可见 |

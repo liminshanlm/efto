@@ -1494,6 +1494,7 @@ pub fn open_plugin_ui(
                         // 真正的补发由页面主动握手触发：插件 SDK 注册好监听后会调
                         // `plugin_ui_ready`，见 flush_pending。
                     })
+                    .initialization_script(plugin_platform_script())
                     .initialization_script(PLUGIN_SDK);
             if let Some(theme) = theme {
                 builder = builder.theme(Some(theme));
@@ -1594,6 +1595,15 @@ pub fn flush_pending(app: &AppHandle, plugin_id: &str) {
 /// 注入到每个插件 UI 页面的 SDK。
 pub const PLUGIN_SDK: &str = include_str!("../assets/plugin-sdk.js");
 
+/// 插件 UI 页面的平台常量脚本：先于 `PLUGIN_SDK` 注入，供 `window.efto.platform`
+/// 与 `isWindows/isMacOS/isLinux` 判读（与 `efto_jsrt::engine::platform_os()` 同口径）。
+pub fn plugin_platform_script() -> String {
+    format!(
+        "globalThis.__EFTO_PLATFORM__={};",
+        serde_json::Value::String(efto_jsrt::engine::platform_os().to_string())
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1645,5 +1655,15 @@ mod tests {
         assert!(PLUGIN_SDK.contains("plugin_file_save_as"));
         assert!(PLUGIN_SDK.contains("plugin_shell_show_in_folder"));
         assert!(PLUGIN_SDK.contains("tauri://drag-drop"));
+        // 平台 API：platform 读宿主注入的常量，三个判定方法与 d.ts 契约一致
+        assert!(PLUGIN_SDK.contains("__EFTO_PLATFORM__"));
+        assert!(PLUGIN_SDK.contains("isWindows: function"));
+        assert!(PLUGIN_SDK.contains("isMacOS: function"));
+        assert!(PLUGIN_SDK.contains("isLinux: function"));
+        let script = plugin_platform_script();
+        assert!(
+            script.contains(&format!("\"{}\"", efto_jsrt::engine::platform_os())),
+            "平台常量脚本应含当前平台值：{script}"
+        );
     }
 }

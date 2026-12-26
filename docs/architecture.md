@@ -99,19 +99,25 @@ macOS 支持的总设计见 `docs/macos-support-plan.md`，这里只记施工约
 
 ### 开机启动（`core/src/autostart.rs`）
 
-设置 → 常规 → 启动器的「开机启动」开关，落在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`
-下一个名为 `efto` 的值，内容是带引号的当前 `efto.exe` 完整路径（`command_line()`）。和「打开方式」同一套边界：
-只写 `HKCU`、免管理员、取消时只删自己写的值。
+设置 → 常规 → 启动器的「开机启动」开关，写用户自己的位置，免管理员、不需要计划任务：
+Windows 落在 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下一个名为 `efto` 的值，
+内容是带引号的当前 `efto.exe` 完整路径（`command_line()`）；macOS 落在
+`~/Library/LaunchAgents/app.efto.launcher.plist`（Label 与文件名同为 `app.efto.launcher`，
+`ProgramArguments[0]` 是不带引号的当前可执行文件绝对路径，`RunAtLoad = true`），两者都在下次
+登录时自动运行。取消时只删自己写的值 / 自己的 plist，不动 `Run` 键本身，也不动 `LaunchAgents` 目录。
 
-**只有一份事实**：状态直接读注册表，不存进 `settings.json`（`Settings` 里没有这个字段），所以不存在
-"配置说开着、注册表其实没有"的漂移。设置页 `autostart_status` 读、`set_autostart` 写，拨动即生效、
-不参与页面下方的「保存」；写入失败时前端把开关拨回原状态并 toast 报错，不静默成功。
+**只有一份事实**：状态直接读注册表 / plist，不存进 `settings.json`（`Settings` 里没有这个字段），所以
+不存在"配置说开着、系统其实没有"的漂移。设置页 `autostart_status` 读、`set_autostart` 写，拨动即生效、
+不参与页面下方的「保存」；写入失败时前端把开关拨回原状态并 toast 报错，不静默成功。macOS 的 plist
+写入走临时文件 + rename 原子替换；文件被用户改坏（非 XML、缺 `ProgramArguments`）时按未开启渲染，
+不报错，下次打开覆盖整文件。
 
-`lib.rs` 的 setup 阶段调一次 `autostart::sync(当前 exe)`：值已存在且指向别的路径时改写为当前路径（换目录、
-重建 debug 版之后不至于开机指向旧文件），值不存在时**不做任何事**——跑过 debug 版不应该替用户打开它。
+`lib.rs` 的 setup 阶段调一次 `autostart::sync(当前 exe)`：配置已存在且指向别的路径时改写为当前路径（换目录、
+重建 debug 版之后不至于开机指向旧文件），配置不存在时**不做任何事**——跑过 debug 版不应该替用户打开它。
 
-非 Windows 平台 `available()` 为假：`platform_info.features.autostart` 只有 Windows 是 `true`，
-设置页据此整行不渲染；命令层也会明确报错。macOS 需要 LaunchAgent plist，另见 `docs/macos-parity-todo.md`。
+其余平台 `available()` 为假：`platform_info.features.autostart` 只有 Windows 与 macOS 是 `true`，
+设置页据此整行不渲染；命令层也会明确报错。Windows 与 macOS 的实现细节与同步状态另见
+`docs/macos-parity-todo.md`。
 
 ### 两个可执行文件：`efto.exe` 与 `efto-cli.exe`
 

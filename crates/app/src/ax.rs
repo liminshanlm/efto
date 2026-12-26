@@ -259,6 +259,11 @@ mod ffi {
             attribute: *const c_void,
             value: *const c_void,
         ) -> i32;
+        /// 对元素执行动作（如 "AXRaise" 把窗口在应用内前置）。
+        pub(super) fn AXUIElementPerformAction(
+            element: *const c_void,
+            action: *const c_void,
+        ) -> i32;
         pub(super) fn AXValueCreate(kind: u32, value: *const c_void) -> *mut c_void;
         pub(super) fn AXValueGetValue(value: *const c_void, kind: u32, out: *mut c_void) -> u8;
         /// HIServices 未公开但长期稳定的导出：AX 窗口元素 → CGWindowID。
@@ -369,6 +374,27 @@ impl AxWindow {
             v
         };
         Ok(got != 0)
+    }
+
+    /// 把窗口提到该应用所有窗口的最前（`AXRaise`）；最小化时先还原。
+    ///
+    /// 只负责应用内前置；应用的前后台切换由 `NSRunningApplication` 激活负责，
+    /// 两者合起来才等价于 Windows 的 `SetForegroundWindow(hwnd)`。
+    pub(crate) fn raise(&self) -> Result<(), String> {
+        // 读不到最小化状态时不拦 raise：部分应用没有 AXMinimized 属性。
+        if let Ok(true) = self.is_minimized() {
+            self.set_minimized(false)?;
+        }
+        let action = objc2_core_foundation::CFString::from_str("AXRaise");
+        // SAFETY: self.ptr 是有效 AXUIElementRef，action 是有效 CFString；
+        // PerformAction 按值读取，不接管引用。
+        let err = unsafe {
+            ffi::AXUIElementPerformAction(self.ptr, &*action as *const _ as *const c_void)
+        };
+        if err != 0 {
+            return Err(ax_err_text(err, "前置窗口"));
+        }
+        Ok(())
     }
 
     fn copy_pair(&self, attr: &str, kind: u32, action: &str) -> Result<Pair, String> {

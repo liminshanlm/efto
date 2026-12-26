@@ -600,7 +600,7 @@ fn platform_window(x: i32, y: i32, self_pid: usize) -> Option<Rect> {
     let pt_x = x as f64 / scale;
     let pt_y = y as f64 / scale;
     let mut candidates: Vec<(usize, Rect)> = Vec::new();
-    for (pid, r) in crate::ax::window_stack() {
+    for (pid, r) in crate::tile::ax::window_stack() {
         let contains = pt_x >= r.x as f64
             && pt_x < (r.x + r.width) as f64
             && pt_y >= r.y as f64
@@ -631,7 +631,7 @@ fn platform_probe_element(_state: &mut PlatformProbe, x: i32, y: i32) -> Element
     let scale = crate::tile::ax::display_scale();
     let pt_x = x as f64 / scale;
     let pt_y = y as f64 / scale;
-    match crate::ax::element_bounds_at(pt_x, pt_y) {
+    match crate::tile::ax::element_bounds_at(pt_x, pt_y) {
         Some((pid, r)) => ElementProbeResult::Element(Some((
             pid.max(0) as usize,
             scale_tile_rect(r, scale),

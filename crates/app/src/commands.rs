@@ -21,20 +21,10 @@ use crate::windows;
 pub fn search(query: String, data: State<'_, Shared>) -> Vec<SearchHit> {
     let mut hits = data.search(&query, None);
     // 已开窗口作为低分补充源：命令/网页搜索/系统命令/设置页前缀命中时让路；
-    // 与文件源一样只追加在后面，不重新排序。
+    // 与文件源一样只追加在后面、只填空位，不重新排序。GUI 与 CLI 共用
+    // winsource::supplement 的让路判定与截断（window-switcher spec 行为约定 6）。
     let settings = data.settings.lock().clone();
-    #[allow(unused_mut)]
-    let mut blocked = efto_core::search::command::parse(&query, &settings).is_some()
-        || efto_core::websearch::parse(&query, &settings.web_searches).is_some()
-        || efto_core::system::parse(&query).is_some();
-    #[cfg(windows)]
-    {
-        blocked = blocked || efto_core::search::win_settings::is_query(&query);
-    }
-    if !blocked {
-        // 与文件源一致：追加在应用结果之后，不改动已有结果
-        hits.extend(crate::winsource::hits(&query));
-    }
+    crate::winsource::supplement(&mut hits, &query, &settings, settings.max_results);
     // 内置动作（截图/剪贴板/便签纸…）的标题在 core 里写死中文，按当前语言在出口翻。
     let lang = crate::i18n::resolve(&data.settings.lock());
     crate::i18n::localize_action_hits(&mut hits, lang);
@@ -53,16 +43,8 @@ pub async fn search_files(
     let hits = tauri::async_runtime::spawn_blocking(move || {
         // 命令前缀命中时文件源必须让路，否则 `> ipconfig` 后面会补一串文件；
         // 网页搜索触发词与系统命令同理，保持一屏只有用户要的那类结果。
-        // Windows 分支里要补 win_settings 条件；mac 上不会重新赋值
-        #[allow(unused_mut)]
-        let mut blocked = efto_core::search::command::parse(&query, &settings).is_some()
-            || efto_core::websearch::parse(&query, &settings.web_searches).is_some()
-            || efto_core::system::parse(&query).is_some();
-        #[cfg(windows)]
-        {
-            blocked = blocked || efto_core::search::win_settings::is_query(&query);
-        }
-        if blocked {
+        // 让路判定与窗口源共用 winsource::supplement_blocked。
+        if crate::winsource::supplement_blocked(&query, &settings) {
             return Vec::new();
         }
         // 文件检索源：Windows 走 Everything/es.exe，macOS 走 Spotlight/mdfind
@@ -167,9 +149,15 @@ pub fn invoke_hit(
             let w = crate::winproc::info(*hwnd)
                 .filter(|w| w.pid == *pid)
                 .ok_or_else(|| "该窗口已关闭或已不可见".to_string())?;
-            crate::winproc::activate(&w)?;
+            let raised = crate::winproc::activate(&w)?;
             windows::hide_main(&app);
-            Ok(InvokeOutcome::now(format!("已切换到 {}", w.title)))
+            Ok(InvokeOutcome::now(match raised {
+                crate::winproc::WindowRaise::Raised => format!("已切换到 {}", w.title),
+                crate::winproc::WindowRaise::AppActivatedOnly => format!(
+                    "已激活 {} 的应用，但未能置顶该窗口（可能未授权辅助功能）",
+                    w.title
+                ),
+            }))
         }
         HitPayload::RunCommand { command } => {
             let settings = data.settings.lock().clone();
@@ -1180,10 +1168,13 @@ pub fn screenshot_finish(
             let path = dir.join(format!("shot-ocr-{}.png", now.timestamp_millis()));
             std::fs::write(&path, crate::screenshot::png_bytes(&img)?)
                 .map_err(|e| format!("写入临时图片失败: {e}"))?;
-            windows::close_screenshot_overlays(&app);
             let path = path.to_string_lossy().to_string();
+            // 唤起插件成功后才关覆盖层：启动失败时截图区保留，用户可重试或改点复制/取消。
             match open_plugin(&app, &data, "ocr", "ocr", &path) {
-                Ok(out) => Ok(out.message),
+                Ok(_out) => {
+                    windows::close_screenshot_overlays(&app);
+                    Ok("已送入 OCR".into())
+                }
                 Err(e) => Err(e),
             }
         }
@@ -3679,10 +3670,10 @@ mod tests {
             v["features"]["file_assoc"].as_bool().unwrap(),
             cfg!(windows)
         );
-        // 开机启动同理：只有 Windows 有 HKCU Run 实现
+        // 开机启动：Windows 有 HKCU Run，macOS 有 LaunchAgent，其余平台不得放出入口
         assert_eq!(
             v["features"]["autostart"].as_bool().unwrap(),
-            cfg!(windows)
+            cfg!(any(windows, target_os = "macos"))
         );
     }
 

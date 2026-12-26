@@ -205,28 +205,31 @@ fn run_loop(
         v8::Global::new(scope, context)
     };
 
-    // 1. 运行时垫片
-    eval(&mut isolate, &context, PRELUDE, "efto-prelude.js").map_err(|e| JsError::Script {
-        message: format!("运行时垫片加载失败: {e}"),
-        stack: None,
-    })?;
-
-    // 2. 环境常量
+    // 1. 环境常量：必须先于垫片求值，垫片在定义 efto 全局时就会读取这些值
+    //    （version / locale / theme / platform）。
     let bootstrap = format!(
         concat!(
             "globalThis.__PLUGIN_ROOT__={root};",
             "globalThis.__PLUGIN_ID__={pid};",
             "globalThis.__HOST_VERSION__={ver};",
             "globalThis.__LOCALE__={loc};",
-            "globalThis.__THEME__={theme};"
+            "globalThis.__THEME__={theme};",
+            "globalThis.__PLATFORM__={platform};"
         ),
         root = json_lit(&ctx.root),
         pid = json_lit(&ctx.plugin_id),
         ver = json_lit(&ctx.host_version),
         loc = json_lit(&ctx.locale),
         theme = json_lit(&ctx.theme),
+        platform = json_lit(platform_os()),
     );
     eval(&mut isolate, &context, &bootstrap, "efto-env.js")?;
+
+    // 2. 运行时垫片
+    eval(&mut isolate, &context, PRELUDE, "efto-prelude.js").map_err(|e| JsError::Script {
+        message: format!("运行时垫片加载失败: {e}"),
+        stack: None,
+    })?;
 
     // 3. 入口脚本（CommonJS 作用域，执行完把 exports 登记成钩子）
     let entry = format!(
@@ -286,6 +289,17 @@ fn run_loop(
     drop(context);
     drop(isolate);
     Ok(())
+}
+
+/// 宿主平台字符串：与插件清单 `platform.os` 同一套取值（`win32` / `darwin` / `linux`）。
+pub fn platform_os() -> &'static str {
+    if cfg!(windows) {
+        "win32"
+    } else if cfg!(target_os = "macos") {
+        "darwin"
+    } else {
+        "linux"
+    }
 }
 
 fn json_lit(s: &str) -> String {
