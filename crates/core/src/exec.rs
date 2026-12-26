@@ -1,6 +1,6 @@
 //! 受限的外部程序执行。
 //!
-//! 两条使用路径，共用同一套约束：
+//! 白名单程序有两条使用路径，共用同一套约束：
 //! - 内联搜索源 Everything 文件检索（[`crate::search::everything`]）——一等公民；
 //! - 插件能力 `efto.exec`（`crates/app/src/host.rs`）——给插件用。
 //!
@@ -504,17 +504,138 @@ pub fn run(
     Ok(ok)
 }
 
+/// ai-chat 独立入口。宿主展示同一份不可变计划，确认后消费一次。
+pub struct AgentTerminal {
+    program: PathBuf,
+    cwd: PathBuf,
+    command: String,
+}
+
+impl AgentTerminal {
+    pub fn prepare(command: &str, cwd: PathBuf) -> Result<Self, String> {
+        if command.trim().is_empty() || command.len() > 24000 ||
+            command.chars().any(|c| (c.is_control() && !matches!(c, '\n' | '\t')) ||
+                matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200b}'..='\u{200f}')) {
+            return Err("命令为空、超过 24000 字节或含隐藏控制字符".into());
+        }
+        let shell = if cfg!(windows) {
+            CommandShell::Pwsh
+        } else {
+            CommandShell::Bash
+        };
+        let program =
+            resolve_shell_program(shell, None, shell.display()).map_err(|e| e.to_string())?;
+        if !program.is_absolute() {
+            return Err("终端路径必须为绝对路径".into());
+        }
+        Ok(Self {
+            program,
+            cwd,
+            command: command.into(),
+        })
+    }
+
+    pub fn preview(&self) -> serde_json::Value {
+        serde_json::json!({"program":self.program,"cwd":self.cwd,"command":self.command})
+    }
+
+    pub fn execute(self, cancel: &AtomicBool) -> Result<RunOk, ExecError> {
+        let mut cmd = Command::new(&self.program);
+        cmd.current_dir(self.cwd);
+        if cfg!(windows) {
+            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        } else {
+            cmd.env_remove("BASH_ENV")
+                .env_remove("ENV")
+                .args(["--noprofile", "--norc", "-c"]);
+        }
+        cmd.arg(self.command);
+        if cancel.load(Ordering::Acquire) {
+            return Err(ExecError::Cancelled);
+        }
+        collect_process(cmd, Duration::from_secs(60), Some(cancel), 0, true)
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    #[test]
+    fn agent_terminal_rejects_hidden_text() {
+        for s in [" ", "ls\0", "x\u{202e}y", &"x".repeat(24001)] {
+            assert!(AgentTerminal::prepare(s, std::env::temp_dir()).is_err());
+        }
+    }
+    #[cfg(unix)]
+    #[test]
+    fn agent_terminal_approval_boundary() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().to_owned();
+        let marker = "marker";
+        let script = format!("echo ok > {marker}; cat {marker}; echo problem >&2; exit 3");
+        let plan = || AgentTerminal::prepare(&script, dir.clone()).unwrap();
+        assert_eq!(plan().preview()["command"], script);
+        assert!(plan().execute(&AtomicBool::new(true)).is_err());
+        assert!(!dir.join(&marker).exists());
+        let r = plan().execute(&AtomicBool::new(false)).unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(marker)).unwrap(), "ok\n");
+        assert_eq!(
+            (r.code, r.stdout.trim(), r.stderr.trim()),
+            (3, "ok", "problem")
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn agent_terminal_timeout_cancel_and_truncation() {
+        let sleep = || {
+            let mut cmd = Command::new("/bin/bash");
+            cmd.args(["--noprofile", "--norc", "-c", "sleep 5"]);
+            cmd
+        };
+        let timeout = Duration::from_millis(50);
+        assert!(matches!(collect_process(sleep(), timeout, None, 0, true), Err(ExecError::Timeout(_))));
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(timeout);
+                cancel.store(true, Ordering::Release);
+            });
+            assert!(matches!(collect_process(sleep(), Duration::from_secs(2), Some(&cancel), 0, true), Err(ExecError::Cancelled)));
+        });
+        let r = AgentTerminal::prepare("head -c 1100000 /dev/zero", std::env::temp_dir())
+            .unwrap().execute(&AtomicBool::new(false)).unwrap();
+        assert!(r.truncated);
+        assert_eq!(r.stdout.len(), MAX_OUTPUT);
+    }
+
+}
+
 /// 启动子进程并收集输出：stdin 关闭、stdout/stderr 各截断到 [`MAX_OUTPUT`]、
 /// 超时先 kill 再收线程。es、脚本运行时与搜索框命令共用这一段，
 /// 避免多份超时/管道处理漂移。
 ///
 /// `cancel` 是搜索框命令的取消令牌（Esc）：置位后与超时走同一条清理路径。
 fn spawn_and_collect(
-    mut cmd: Command,
+    cmd: Command,
     timeout: Duration,
     cancel: Option<&AtomicBool>,
     max_lines: usize,
 ) -> Result<RunOk, ExecError> {
+    collect_process(cmd, timeout, cancel, max_lines, false)
+}
+
+fn collect_process(
+    mut cmd: Command,
+    timeout: Duration,
+    cancel: Option<&AtomicBool>,
+    max_lines: usize,
+    agent: bool,
+) -> Result<RunOk, ExecError> {
+    #[cfg(unix)]
+    if agent {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -526,6 +647,30 @@ fn spawn_and_collect(
     }
     let mut child = cmd.spawn().map_err(|e| ExecError::Spawn(e.to_string()))?;
 
+    let terminate = |child: &mut std::process::Child| {
+        if agent {
+            #[cfg(unix)]
+            {
+                unsafe extern "C" {
+                    fn kill(pid: i32, sig: i32) -> i32;
+                }
+                // Dedicated process group includes foreground scripts started by bash.
+                unsafe {
+                    kill(-(child.id() as i32), 9);
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = Command::new(system_root().join("System32/taskkill.exe"))
+                    .args(["/T", "/F", "/PID", &child.id().to_string()])
+                    .creation_flags(0x0800_0000)
+                    .status();
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    };
     let mut so = child.stdout.take().expect("stdout piped");
     let mut se = child.stderr.take().expect("stderr piped");
     let reached = std::sync::Arc::new(AtomicBool::new(false));
@@ -540,19 +685,23 @@ fn spawn_and_collect(
     while Instant::now() < deadline {
         if let Some(c) = cancel {
             if c.load(Ordering::Relaxed) {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = t1.join();
-                let _ = t2.join();
+                terminate(&mut child);
+                if !agent {
+                    let _ = t1.join();
+                    let _ = t2.join();
+                }
                 return Err(ExecError::Cancelled);
             }
         }
         // 行数收够：提前杀进程返回部分结果（见 Allowed::max_lines）
         if reached.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let (out_bytes, _) = t1.join().map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
-            let (err_bytes, _) = t2.join().map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
+            terminate(&mut child);
+            let (out_bytes, _) = t1
+                .join()
+                .map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
+            let (err_bytes, _) = t2
+                .join()
+                .map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
             return Ok(RunOk {
                 code: 0,
                 stdout: decode_os_bytes(&out_bytes),
@@ -575,16 +724,32 @@ fn spawn_and_collect(
         Some(c) => c,
         None => {
             // 超时：先杀再收，否则读线程会一直挂在管道上
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = t1.join();
-            let _ = t2.join();
+            terminate(&mut child);
+            if !agent {
+                let _ = t1.join();
+                let _ = t2.join();
+            }
             return Err(ExecError::Timeout(timeout));
         }
     };
 
-    let (out_bytes, out_cut) = t1.join().map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
-    let (err_bytes, err_cut) = t2.join().map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
+    if agent {
+        while !t1.is_finished() || !t2.is_finished() {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return Err(ExecError::Cancelled);
+            }
+            if Instant::now() >= deadline {
+                return Err(ExecError::Timeout(timeout));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    let (out_bytes, out_cut) = t1
+        .join()
+        .map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
+    let (err_bytes, err_cut) = t2
+        .join()
+        .map_err(|_| ExecError::Spawn("读取线程 panic".into()))?;
     Ok(RunOk {
         code,
         stdout: decode_os_bytes(&out_bytes),

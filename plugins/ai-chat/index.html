@@ -70,7 +70,7 @@
       <div id="empty" class="empty">
         <div class="empty-logo" aria-hidden="true">AI</div>
         <h2>问点什么？</h2>
-        <p>使用 <b>设置 → 模型</b> 里配置的模型。支持图片、文档 OCR、联网搜索与多会话。</p>
+        <p>使用 <b>设置 → 模型</b> 里配置的模型。支持图片、文档 OCR与多会话。</p>
         <div class="empty-tips">
           <span><kbd>Enter</kbd> 发送</span>
           <span><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
@@ -82,6 +82,7 @@
       <div class="composer">
         <div id="attachments" class="attachments" hidden></div>
         <div id="docs" class="docs" hidden></div>
+        <div id="questions" aria-live="polite"></div>
         <div id="hint" class="hint" role="status" hidden></div>
         <textarea id="input" rows="1" placeholder="输入问题，Enter 发送…" spellcheck="false"
           aria-label="输入问题"></textarea>
@@ -104,16 +105,8 @@
               </svg>
               文档
             </button>
-            <button id="web" class="ghost toggle" type="button"
-              title="联网搜索与网页读取（DeepSeek 服务端完成，需 deepseek-flash）" aria-pressed="false">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
-                stroke-linejoin="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="9" />
-                <path d="M3 12h18" />
-                <path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18" />
-              </svg>
-              联网
-            </button>
+            <button id="agent" class="ghost toggle" type="button" aria-pressed="false"
+              title="仅文本，每条终端命令都需要确认">Agent</button>
             <span id="model-state" class="muted small"></span>
           </div>
           <button id="send" class="primary" type="button">发送</button>
@@ -122,6 +115,15 @@
     </main>
   </div>
 
+  <dialog id="delete-dialog" aria-labelledby="delete-question">
+    <form method="dialog">
+      <p id="delete-question"></p>
+      <div>
+        <button class="ghost" value="cancel" autofocus>取消</button>
+        <button class="ghost" value="delete">删除</button>
+      </div>
+    </form>
+  </dialog>
   <script src="ui.js"></script>
 </body>
 

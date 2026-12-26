@@ -1434,6 +1434,49 @@ fn place_preview(app: &AppHandle, w: &tauri::WebviewWindow) {
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
+// 宿主自动打开与插件 showUI 可以同时到达。先占用标签，再查询 Tauri，
+// 保证从检查到 build 完成只有一个创建者。锁不跨线程调度或窗口 API。
+type PluginSize = (String, f64, f64);
+static OPENING: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<String, Option<PluginSize>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+struct Opening(Option<String>);
+
+impl Opening {
+    fn claim(label: &str, explicit: Option<PluginSize>) -> Option<Self> {
+        let mut map = OPENING.lock();
+        if let Some(options) = map.get_mut(label) {
+            if explicit.is_some() {
+                *options = explicit;
+            }
+            return None;
+        }
+        map.insert(label.to_owned(), explicit);
+        Some(Self(Some(label.to_owned())))
+    }
+
+    fn release(&mut self) -> Option<PluginSize> {
+        let label = self.0.take()?;
+        OPENING.lock().remove(&label).flatten()
+    }
+
+    fn finish(mut self, w: &tauri::WebviewWindow) {
+        if let Some((title, width, height)) = self.release() {
+            // 仅校正自动建窗的默认值，复用时保留用户手动调整的尺寸。
+            if w.title().ok().as_ref() != Some(&title) {
+                let _ = w.set_title(&title);
+                let _ = w.set_size(tauri::LogicalSize::new(width, height));
+            }
+        }
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        let _ = self.release();
+    }
+}
+
 /// 唤起/复用插件 UI 窗口。
 ///
 /// **必须不在主线程上建窗口。** 这是排查过的一个真 bug，两处都踩过：
@@ -1454,9 +1497,14 @@ pub fn open_plugin_ui(
     title: &str,
     width: f64,
     height: f64,
+    explicit: bool,
 ) -> Result<(), String> {
     let label = ui_label(plugin_id);
+    let Some(opening) = Opening::claim(&label, explicit.then(|| (title.to_owned(), width, height))) else {
+        return Ok(());
+    };
     if let Some(w) = app.get_webview_window(&label) {
+        opening.finish(&w);
         let _ = w.show();
         let _ = w.set_focus();
         force_foreground(&w);
@@ -1503,6 +1551,7 @@ pub fn open_plugin_ui(
             tracing::info!("正在创建插件 UI 窗口: {label}");
             match builder.build() {
                 Ok(w) => {
+                    opening.finish(&w);
                     // 系统「打开方式」转发进来的窗口默认不会激活，显式提到前台
                     let _ = w.set_focus();
                     force_foreground(&w);
@@ -1634,6 +1683,20 @@ mod tests {
             "open_plugin_ui 必须在独立线程里 build()，否则主线程被 WebView2 初始化卡死"
         );
         assert!(body.contains("build()"), "open_plugin_ui 里应当真的调用 build()");
+    }
+
+    #[test]
+    fn plugin_open_claim_merges_show_ui_and_releases_on_failure() {
+        let label = ui_label("ai-chat");
+        let auto = Opening::claim(&label, None).unwrap();
+        let options = ("AI 对话".to_owned(), 980., 680.);
+        assert!(Opening::claim(&label, Some(options.clone())).is_none());
+        assert!(Opening::claim(&label, None).is_none());
+        assert_eq!(OPENING.lock()[&label], Some(options));
+        let ocr = Opening::claim(&ui_label("ocr"), None).unwrap();
+        drop(auto);
+        assert!(Opening::claim(&label, None).is_some());
+        drop(ocr);
     }
 
     #[test]

@@ -420,6 +420,7 @@ pub(crate) fn open_plugin(
             &title,
             780.0,
             520.0,
+            false,
         )?;
     }
     // 无 UI：不在这里收起。前端会等插件输出；确认没有输出（或没等）时才 hide。

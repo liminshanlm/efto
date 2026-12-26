@@ -3178,3 +3178,13 @@ mac 真机 GUI 手测（2026-12-25/26）：外观设置（强调色输入+默认
 - Windows 侧未复跑（本机为 macOS）；Windows 分支仅静态审查。
 - OCR 完整链路（带标注选区落临时 PNG → 插件识别）在装好 OCR 插件的环境里未重跑；
   本机验证覆盖到「OCR 按钮 → 插件缺失明确报错、选区保留」这一失败态。
+
+### ai-chat 单终端 Agent（2026-12-26）
+
+- `node --test plugins/ai-chat/tests/agent.test.js` 覆盖普通聊天、工具循环、模型摘要、溢出、拒绝、停止与次数上限。
+- macOS 用 `bash scripts/cargo.sh "test --workspace"`。其中 `ai_chat_v8_terminal_loop` 需要 python3，使用模拟模型和限定测试命令的宿主，在真实 V8 中加载插件并用 bash 检索临时文件、调用 Python。宿主授权通道由 `agent_review_is_single_use_and_bound_to_window` 单测覆盖。Windows 用 `scripts/cargo.ps1 -Cmd "test --workspace"`，Unix 专用测试不运行。
+- 待真机手测：普通对话流式输出，开启 Agent 后附件和联网不可用。请模型在临时目录创建标记文件，分别拒绝、关确认窗、停止、等满 120 秒，检查均无文件。批准一次后检查文件，再让模型读取，须再次确认。核对完整脚本、输出截断、记录展开和停止。Windows 另测 pwsh 缺失时明确报错。未使用真实模型服务验证。
+
+### AI 搜索直发与移除联网（2026-12-26）
+
+`node --test plugins/ai-chat/tests/agent.test.js` 11 项通过。覆盖搜索词匹配、最近记录不重放、划词预填、历史和模型异步到达、当前会话直发、草稿附件保护、无模型、联网参数移除。CLI 搜索 `ai hello` 命中 ai-chat，参数为 hello。未用真实模型发送测试消息。

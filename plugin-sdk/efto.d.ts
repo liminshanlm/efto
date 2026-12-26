@@ -250,6 +250,15 @@ interface Efto {
 
   /** 受限外部程序执行（白名单，目前仅 es） */
   exec(opts: EftoExecOptions): Promise<EftoExecResult>;
+
+  /** 仅 GUI ai-chat 主线程可用。每次 run 都须在宿主窗口单独确认。 */
+  terminal: {
+    begin(): { id: string; platform: string; shell: 'pwsh' | 'bash'; node: string | null; python: string | null };
+    run(opts: { id: string; command: string; purpose: string }): Promise<{
+      code: number; stdout: string; stderr: string; truncated: boolean;
+    }>;
+    stop(id: string): void;
+  };
   /** 列表式输出，最多 50 行 */
   output(rows: EftoOutputRow[]): boolean;
   /** main → UI 页面 */

@@ -929,6 +929,18 @@
     syncPreview();
   }
 
+  function searchInvocation(hit, query) {
+    var p = hit.payload;
+    var match = /^ai\s+([\s\S]+)$/i.exec(query.trim());
+    if (!p || p.plugin_id !== 'ai-chat') return hit;
+    // Recent items retain the original payload. Never replay a previous auto-send.
+    if (p.cmd === 'ai-search') {
+      return Object.assign({}, hit, { payload: Object.assign({}, p, { cmd: 'ai', feature: '' }) });
+    }
+    if (!match || p.cmd !== 'ai' || p.feature !== match[1]) return hit;
+    return Object.assign({}, hit, { payload: Object.assign({}, p, { cmd: 'ai-search' }) });
+  }
+
   function run(i) {
     var hit = hits[i];
     if (!hit) return;
@@ -946,7 +958,7 @@
     }
     var seqBefore = outputSeq;
     status.textContent = T('main.status.running', '执行中…');
-    invoke('invoke_hit', { hit: hit })
+    invoke('invoke_hit', { hit: searchInvocation(hit, q.value) })
       .then(function (res) {
         var msg = res && typeof res === 'object' ? res.message : res;
         // 后端用这个固定字符串表示"命令已交给后台线程"，不是最终状态

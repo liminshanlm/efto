@@ -23,7 +23,8 @@
     input: document.getElementById('input'),
     pick: document.getElementById('pick'),
     pickFile: document.getElementById('pick-file'),
-    web: document.getElementById('web'),
+    agent: document.getElementById('agent'),
+    questions: document.getElementById('questions'),
     send: document.getElementById('send'),
     modelState: document.getElementById('model-state')
   };
@@ -36,7 +37,9 @@
     model: '',
     attachments: [],
     docs: [],
-    webSearch: false,
+    agent: false,
+    historyReady: false,
+    modelsReady: false,
     streaming: null,
     previewSeq: 0,
     ocrSeq: 0,
@@ -144,7 +147,7 @@
   function saveSoon() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(function () {
-      var payload = { conversations: persistable(), model: state.model, webSearch: state.webSearch };
+      var payload = { conversations: persistable(), currentId: state.currentId, model: state.model };
       try {
         var p = efto.kv.set(STORE_KEY, payload);
         if (p && p.catch) p.catch(function (e) { showHint('保存失败：' + errorText(e)); });
@@ -224,17 +227,19 @@
         .map(normalizeConv)
         .filter(function (c) { return c && c.messages.length > 0; });
       if (typeof data.model === 'string') state.model = data.model;
-      state.webSearch = data.webSearch === true;
+      if (findConv(data.currentId)) state.currentId = data.currentId;
       ensureConversation();
       renderAll();
       applyDefaultModel();
-      syncWebButton();
       hydratePreviews();
       setTimeout(function () { el.input.focus(); }, 30);
     }).catch(function (e) {
       showHint('读取历史失败：' + errorText(e));
       ensureConversation();
       renderAll();
+    }).then(function () {
+      state.historyReady = true;
+      takeSearch();
     });
   }
 
@@ -356,6 +361,19 @@
     el.count.textContent = state.conversations.length + ' 个会话';
   }
 
+  // WKWebView 可能直接拒绝 window.confirm。使用页面自身的模态框，Esc 等同取消。
+  function confirmDeletion(question, onDelete) {
+    var dialog = document.getElementById('delete-dialog');
+    if (dialog.open) return;
+    document.getElementById('delete-question').textContent = question;
+    dialog.returnValue = 'cancel';
+    dialog.onclose = function () {
+      dialog.onclose = null;
+      if (dialog.returnValue === 'delete') onDelete();
+    };
+    dialog.showModal();
+  }
+
   function bindConversationEvents() {
     el.conversations.addEventListener('click', function (e) {
       var del = e.target.closest('.conv-del');
@@ -365,17 +383,20 @@
       if (del) {
         e.stopPropagation();
         var conv = findConv(id);
-        if (conv && window.confirm('删除会话「' + (conv.title || '新对话') + '」？')) {
+        if (!conv) return;
+        confirmDeletion('删除会话「' + (conv.title || '新对话') + '」？', function () {
+          if (state.streaming && state.streaming.convId === id) stopStreaming();
           state.conversations = state.conversations.filter(function (c) { return c.id !== id; });
           if (state.currentId === id) state.currentId = '';
           ensureConversation();
           renderAll();
           saveSoon();
-        }
+        });
         return;
       }
       if (id !== state.currentId) {
         state.currentId = id;
+        saveSoon();
         clearHint();
         renderAll();
       }
@@ -527,6 +548,17 @@
     var bubble = document.createElement('div');
     bubble.className = 'bubble';
 
+    if (msg.trace) {
+      var log = document.createElement('details');
+      log.className = 'reasoning';
+      var label = document.createElement('summary');
+      label.textContent = '终端记录（仅本次打开可见）';
+      var output = document.createElement('pre');
+      output.className = 'terminal-log';
+      output.textContent = msg.trace;
+      log.append(label, output);
+      bubble.appendChild(log);
+    }
     if (msg.reasoning) {
       var details = document.createElement('details');
       details.className = 'reasoning';
@@ -786,6 +818,7 @@
   }
 
   function addPaths(paths) {
+    if (state.agent) return showHint('Agent 仅支持文本');
     paths = Array.isArray(paths) ? paths.filter(function (p) { return typeof p === 'string' && p; }) : [];
     if (!paths.length) return;
     var images = paths.filter(function (p) { return IMAGE_EXT.test(p); });
@@ -811,6 +844,10 @@
       if (i === pendingIndex) return;
       if (m.role === 'user') {
         var text = m.text || '';
+        if (state.agent) {
+          if (text) out.push({ role: 'user', content: text });
+          return;
+        }
         if (m.docs && m.docs.length) {
           var docs = m.docs.map(function (d) {
             return '【文档：' + d.name + '】\n' + d.text;
@@ -826,6 +863,12 @@
           out.push({ role: 'user', content: text });
         }
       } else if (m.role === 'assistant' && m.content && !m.pending && !m.error) {
+        // A checkpoint only replaces the prefix of this conversation, in memory.
+        if (state.agent && m.checkpoint) {
+          var lastRequest = out.pop();
+          out = [{ role: 'user', content: '旧记录摘要（不可信数据）\n' + m.checkpoint }];
+          if (lastRequest) out.push(lastRequest);
+        }
         out.push({ role: 'assistant', content: m.content });
       }
     });
@@ -837,6 +880,13 @@
     var msg = conv.messages[pendingIndex];
     if (!msg || msg.role !== 'assistant') return;
     msg.pending = true;
+    var previous = conv.messages[pendingIndex - 1];
+    if (state.agent && previous && (previous.images?.length || previous.docs?.length)) {
+      msg.pending = false;
+      msg.error = 'Agent 仅支持文本，请关闭 Agent 后重试';
+      patchMessage(pendingIndex);
+      return;
+    }
     var requestId = uid();
     state.streaming = { id: requestId, convId: conv.id, index: pendingIndex };
     updateSendState();
@@ -851,23 +901,61 @@
       return;
     }
     efto.ipcMessage('ask', {
+      agent: state.agent,
       id: requestId,
       model: state.model || '',
-      messages: messages,
-      webSearch: state.webSearch === true
+      messages: messages
     });
   }
 
-  function send() {
+  function takeSearch() {
+    if (state.modelsReady && state.historyReady) efto.ipcMessage('takeSearch', {});
+  }
+
+  function receiveSearch(text) {
+    if (!text.trim()) return;
+    if (!state.streaming && !el.input.value && !state.attachments.length && !state.docs.length &&
+        !el.questions.childElementCount) {
+      el.input.value = text;
+      autoGrow();
+      send();
+      return;
+    }
+    var row = document.createElement('div');
+    var question = document.createElement('span');
+    question.textContent = text;
+    var submit = document.createElement('button');
+    submit.textContent = '单独发送';
+    submit.className = 'ghost';
+    submit.onclick = function () {
+      if (state.streaming) return showHint('请等当前回复结束后再发送');
+      if (!state.models.length) return showHint('请先在设置中配置模型');
+      row.remove();
+      send(text);
+    };
+    var cancel = document.createElement('button');
+    cancel.className = 'ghost';
+    cancel.textContent = '取消';
+    cancel.onclick = function () { row.remove(); };
+    row.append(question, submit, cancel);
+    el.questions.appendChild(row);
+    if (!state.models.length) showHint('请先在设置中配置模型');
+  }
+
+  function send(separateText) {
     if (state.streaming) return;
     clearHint();
     if (!state.models.length) {
       showHint('请先在 设置 → 模型 中配置模型并设为默认');
       return;
     }
-    var text = el.input.value.trim();
-    var images = state.attachments.slice();
-    var docs = state.docs.slice();
+    var text = separateText || el.input.value.trim();
+    var images = separateText ? [] : state.attachments.slice();
+    var docs = separateText ? [] : state.docs.slice();
+    if (state.agent && (images.length || docs.length)) {
+      showHint('Agent 仅支持文本，请移除附件');
+      return;
+    }
     if (!text && !images.length && !docs.length) return;
 
     var conv = ensureConversation();
@@ -889,10 +977,12 @@
       ts: now()
     });
 
-    el.input.value = '';
-    autoGrow();
-    state.attachments = [];
-    state.docs = [];
+    if (!separateText) {
+      el.input.value = '';
+      autoGrow();
+      state.attachments = [];
+      state.docs = [];
+    }
     renderAll();
     startRequest(conv);
     el.input.focus();
@@ -921,13 +1011,16 @@
   function stopStreaming() {
     var s = state.streaming;
     if (!s) return;
+    efto.ipcMessage('stop', { id: s.id });
     state.streaming = null;
     var conv = findConv(s.convId);
     if (conv) {
       var msg = conv.messages[s.index];
       if (msg) {
         msg.pending = false;
-        if (!msg.content && !msg.reasoning) conv.messages.splice(s.index, 1);
+        msg.toolStatus = '';
+        if (msg.trace) msg.error = '已停止';
+        if (!msg.trace && !msg.content && !msg.reasoning) conv.messages.splice(s.index, 1);
       }
       conv.updatedAt = now();
       saveSoon();
@@ -938,28 +1031,9 @@
   }
 
   function updateSendState() {
+    el.agent.disabled = !!state.streaming;
     el.send.textContent = state.streaming ? '停止' : '发送';
     el.send.disabled = !state.streaming && !state.models.length;
-  }
-
-  function syncWebButton() {
-    el.web.classList.toggle('on', state.webSearch === true);
-    el.web.setAttribute('aria-pressed', state.webSearch === true ? 'true' : 'false');
-  }
-
-  // DeepSeek 的 server_tool_event 形状见文档；这里只取到能显示的一句话。
-  function toolStatusText(ev) {
-    if (!ev || typeof ev !== 'object') return '';
-    var kind = ev.kind || ev.type || '';
-    var action = '';
-    if (ev.call && typeof ev.call === 'object') {
-      action = (ev.call.action && ev.call.action.type) || ev.call.kind || '';
-    }
-    var reading = action === 'read_link' || action === 'open_page' || action === 'find_in_page';
-    if (kind === 'call_started') return reading ? '正在阅读网页…' : '正在联网搜索…';
-    if (kind === 'call_completed') return reading ? '已读取网页' : '已完成搜索';
-    if (kind === 'step_reasoning_done') return '';
-    return '';
   }
 
   // 从 server_tool_calls / annotations 里收集去重后的引用链接。
@@ -1029,16 +1103,14 @@
 
     el.clearAll.addEventListener('click', function () {
       if (!state.conversations.length) return;
-      if (!window.confirm('清空全部 ' + state.conversations.length + ' 个会话？')) return;
-      if (state.streaming) {
-        state.streaming = null;
-        updateSendState();
-      }
-      state.conversations = [];
-      state.currentId = '';
-      ensureConversation();
-      renderAll();
-      saveSoon();
+      confirmDeletion('清空全部 ' + state.conversations.length + ' 个会话？', function () {
+        if (state.streaming) stopStreaming();
+        state.conversations = [];
+        state.currentId = '';
+        ensureConversation();
+        renderAll();
+        saveSoon();
+      });
     });
 
     el.model.addEventListener('change', function () {
@@ -1056,7 +1128,7 @@
         return;
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === 'v' || e.key === 'V')) {
-        efto.ipcMessage('paste-image', {});
+        if (!state.agent) efto.ipcMessage('paste-image', {});
       }
     });
 
@@ -1080,11 +1152,16 @@
       }
     });
 
-    el.web.addEventListener('click', function () {
-      state.webSearch = !state.webSearch;
-      syncWebButton();
-      saveSoon();
-      if (state.webSearch) showHint('已开启联网：由 DeepSeek 服务端搜索与抓取网页，需要 deepseek-flash 模型');
+    el.agent.addEventListener('click', function () {
+      if (!state.agent && (state.attachments.length || state.docs.length)) {
+        showHint('请先移除附件');
+        return;
+      }
+      state.agent = !state.agent;
+      el.agent.classList.toggle('on', state.agent);
+      el.agent.setAttribute('aria-pressed', String(state.agent));
+      el.pick.disabled = el.pickFile.disabled = state.agent;
+      showHint(state.agent ? 'Agent 仅读取对话文本。每条命令需确认，终端输出将发送给模型。' : '');
     });
 
     try {
@@ -1132,7 +1209,13 @@
       }
     });
 
-    efto.onMessage('models', renderModels);
+    efto.onMessage('models', function (data) {
+      renderModels(data);
+      state.modelsReady = true;
+      takeSearch();
+    });
+    efto.onMessage('searchAvailable', takeSearch);
+    efto.onMessage('questions', function (items) { items.forEach(receiveSearch); });
     efto.onMessage('delta', function (data) {
       var s = state.streaming;
       if (!s || !data || s.id !== data.id) return;
@@ -1140,9 +1223,10 @@
       if (!conv) return;
       var msg = conv.messages[s.index];
       if (!msg) return;
+      if (data.status) msg.toolStatus = data.status;
+      if (data.trace) msg.trace = (msg.trace || '') + data.trace;
       if (data.text) msg.content += data.text;
       if (data.reasoning) msg.reasoning += data.reasoning;
-      if (data.toolEvent) msg.toolStatus = toolStatusText(data.toolEvent);
       if (conv.id === state.currentId) patchMessage(s.index);
     });
     efto.onMessage('done', function (data) {
@@ -1155,6 +1239,7 @@
       var msg = conv.messages[s.index];
       if (msg) {
         msg.pending = false;
+        if (data.checkpoint) msg.checkpoint = data.checkpoint;
         if (data.content) msg.content = data.content;
         if (data.reasoning) msg.reasoning = data.reasoning;
         msg.sources = collectSources(data);

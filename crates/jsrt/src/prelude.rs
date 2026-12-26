@@ -539,6 +539,11 @@ pub const PRELUDE: &str = r#"(function () {
     },
 
     // efto 扩展能力
+    terminal: {
+      begin: function () { return call('ai', 'beginTerminal', []); },
+      run: function (opts) { return callAsync('ai', 'terminal', [opts]); },
+      stop: function (id) { return call('ai', 'stopTerminal', [id]); }
+    },
     exec: ext.exec,
     output: ext.output,
     ipcMessage: ext.ipcMessage,

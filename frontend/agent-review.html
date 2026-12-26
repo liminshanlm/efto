@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>efto · 确认终端命令</title>
+<style>
+  :root { color-scheme:light dark; font:14px/1.5 system-ui,sans-serif }
+  body { margin:0; padding:20px 24px; height:100vh; box-sizing:border-box; display:flex; flex-direction:column; gap:12px }
+  h1 { font-size:18px; margin:0 }
+  section { overflow:auto; min-height:0; flex:1; overflow-wrap:anywhere }
+  pre { white-space:pre-wrap; padding:14px; background:#8882; border-radius:8px; user-select:text; direction:ltr; unicode-bidi:isolate }
+  small { opacity:.8 }
+  footer { display:flex; gap:12px; justify-content:flex-end }
+  button { border:1px solid #8888; border-radius:7px; padding:8px 18px; font:inherit }
+  #allow { background:#a53816; color:white }
+  button:disabled { opacity:.45 }
+</style>
+<h1>AI 对话请求运行终端命令</h1>
+<div>命令及其子进程将以你的权限运行，可读写文件和访问网络。输出会发给当前模型。请核对完整命令，尤其是脚本和目标路径。</div>
+<section>
+  <small>模型说明</small>
+  <div id="purpose"></div>
+  <p id="location"></p>
+  <small>完整命令</small>
+  <pre id="command">正在读取…</pre>
+</section>
+<footer><button autofocus id="deny">拒绝</button><button disabled id="allow">仅执行这一次</button></footer>
+<script>
+  const get = id => document.getElementById(id);
+  const review = decision => window.__TAURI_INTERNALS__.invoke('agent_review', {decision});
+  const fail = err => { get('command').textContent = String(err); };
+  function decide(value) {
+    get('allow').disabled = get('deny').disabled = true;
+    review(value).catch(fail);
+  }
+  get('deny').onclick = () => decide(false);
+  document.onkeydown = e => { if (e.key === 'Escape') decide(false); };
+  review(null).then(({purpose, plan}) => {
+    get('purpose').textContent = purpose;
+    get('location').textContent = plan.program + ' · 工作目录 ' + plan.cwd;
+    get('command').textContent = plan.command;
+    get('allow').disabled = false;
+    get('allow').onclick = () => decide(true);
+  }).catch(fail);
+</script>
+</html>

@@ -197,6 +197,16 @@ impl Host for TauriHost {
     fn call(&self, plugin: &str, module: &str, method: &str, args: &[Value]) -> Result<Value, String> {
         let data = self.data();
         match (module, method) {
+            ("ai", "beginTerminal") if plugin == "ai-chat" => {
+                let s = data.settings.lock();
+                Ok(json!({"id":crate::agent::begin(),"platform":std::env::consts::OS,
+                    "shell":if cfg!(windows) {"pwsh"} else {"bash"},
+                    "node":s.node_path,"python":s.python_path}))
+            }
+            ("ai", "stopTerminal") if plugin == "ai-chat" => {
+                crate::agent::stop(Some(&arg_str(args, 0)?));
+                Ok(Value::Null)
+            }
             // ---------------- db（键值存储） ----------------
             ("db", "get") => {
                 let key = arg_str(args, 0)?;
@@ -404,6 +414,9 @@ impl Host for TauriHost {
         id: u64,
     ) {
         let outcome: Result<Value, String> = match (module, method) {
+            ("ai", "terminal") if plugin == "ai-chat" => {
+                crate::agent::run(&self.app, args.first().unwrap_or(&Value::Null))
+            }
             ("ui", "showUI") => {
                 let options = args.first().cloned().unwrap_or(Value::Object(Default::default()));
                 self.show_plugin_ui(plugin, &options).map(|_| json!({ "ok": true }))
@@ -515,7 +528,7 @@ impl TauriHost {
             .unwrap_or_else(|| data.plugin_name(plugin));
         let width = options.get("width").and_then(|v| v.as_f64()).unwrap_or(760.0);
         let height = options.get("height").and_then(|v| v.as_f64()).unwrap_or(480.0);
-        windows::open_plugin_ui(&self.app, plugin, &rel, &title, width, height)
+        windows::open_plugin_ui(&self.app, plugin, &rel, &title, width, height, true)
     }
 }
 

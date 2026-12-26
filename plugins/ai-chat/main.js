@@ -10,18 +10,66 @@ function errorText(e) {
   return e.message || String(e);
 }
 
+var activeTurn = null;
+
+function stopAgent() {
+  if (!activeTurn) return;
+  activeTurn.stopped = true;
+  efto.terminal.stop(activeTurn.session.id);
+  activeTurn = null;
+}
+
+efto.onUiClosed(stopAgent);
+
+async function askAgent(data) {
+  var turn = { stopped: false };
+  try {
+    if (activeTurn) throw Error('已有 Agent 正在运行');
+    turn.session = efto.terminal.begin();
+    turn.id = data.id;
+    activeTurn = turn;
+    var content = await require('./agent').run(efto, data, turn);
+    if (!turn.stopped) efto.ipcMessage('done', { id: data.id, content: content, checkpoint: turn.checkpoint });
+  } catch (e) {
+    if (!turn.stopped) efto.ipcMessage('error', { id: data.id, message: errorText(e) });
+  } finally {
+    if (activeTurn === turn) {
+      activeTurn = null;
+      efto.terminal.stop(turn.session.id);
+    }
+  }
+}
+
+// 页面在监听器与历史就绪后拉取，冷启动时即使通知先到也不会漏发。
+var searches = [];
 efto.onPluginEnter(function (action) {
   efto.showUI({ title: 'AI 对话', width: 980, height: 680 });
   var payload = action && typeof action.payload === 'string' ? action.payload.trim() : '';
-  if (payload) efto.ipcMessage('prefill', { text: payload });
+  if (payload && action.code === 'ai-search') {
+    searches.push(payload);
+    efto.ipcMessage('searchAvailable', {});
+  } else if (payload) {
+    efto.ipcMessage('prefill', { text: payload });
+  }
 });
 
 efto.onMainMessage(function (msg) {
   var name = msg && msg.name;
   var data = (msg && msg.data) || {};
 
+  if (name === 'takeSearch') {
+    if (searches.length) efto.ipcMessage('questions', searches.splice(0));
+    return;
+  }
+
   if (name === 'init') {
+    stopAgent();
     efto.ipcMessage('models', efto.ai.models());
+    return;
+  }
+
+  if (name === 'stop' && activeTurn && data.id === activeTurn.id) {
+    stopAgent();
     return;
   }
 
@@ -32,6 +80,10 @@ efto.onMainMessage(function (msg) {
       efto.ipcMessage('error', { id: id || '', message: '请求缺少 messages' });
       return;
     }
+    if (data.agent === true) {
+      askAgent(data);
+      return;
+    }
     var options = {
       messages: [{ role: 'system', content: SYSTEM_PROMPT }].concat(messages),
       temperature: 0.7,
@@ -40,17 +92,11 @@ efto.onMainMessage(function (msg) {
         efto.ipcMessage('delta', {
           id: id,
           text: delta.text || '',
-          reasoning: delta.reasoning || '',
-          toolEvent: delta.toolEvent || null
+          reasoning: delta.reasoning || ''
         });
       }
     };
     if (data.model) options.model = data.model;
-    if (data.webSearch === true) {
-      options.webSearch = true;
-      options.readUrl = true;
-    }
-
     try {
       efto.ai.chat(options).then(function (res) {
         efto.ipcMessage('done', {

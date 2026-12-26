@@ -20,6 +20,7 @@ mod fileapi;
 pub mod hosts;
 mod hotkey;
 mod guide;
+mod agent;
 mod host;
 mod http;
 mod i18n;
@@ -247,6 +248,7 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agent::agent_review,
             commands::search,
             commands::platform_info,
             commands::permission_status,
@@ -376,6 +378,9 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
         ])
         .on_menu_event(|app, event| tray::handle(app, &event))
         .on_window_event(|window, event| {
+            if window.label() == "plugin-ui-ai-chat" && matches!(event, WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed) {
+                agent::stop(None);
+            }
             if window.label() == windows::SETTINGS_LABEL {
                 // 设置窗口常驻：关闭只隐藏，下次从设置入口复用
                 if let WindowEvent::CloseRequested { api, .. } = event {
