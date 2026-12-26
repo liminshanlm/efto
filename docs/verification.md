@@ -3967,3 +3967,91 @@ CLI 实跑（macOS）：
 
 - GUI 里设置 → 插件 的「默认开放」提示与撤销按钮未目视（需要重启 efto 才加载新构建）。
 - macOS 侧未复跑（清单里登记为「待同步」）。
+## 审查修复批次（2026-12-27）：权限闭环、结果偏好、工作流取消、内置行动作
+
+代码审查列出的缺口已逐条落地，全部可通过上面的单测与 `scripts/verify.ps1` 复跑。
+
+### 权限边界
+
+- **能力表补齐**：`permission_for` 新增 `("system","imagePreview")`→file、`("redirect","to")`→file、
+  `("hosts","path")|("hosts","read")`→exec。`crates/app/src/ui.rs::plugin_redirect` 现在先按窗口
+  label 反查来源插件，再过能力表（之前既没反查也没查权限）。
+- **判定只有一处实现**：新增 `AppData::check_permission(plugin, perm)`，
+  `host`（JS 与 UI 通道）、`actions::recheck`、`workflow::check_step_permission` 三处原本各自
+  拼一遍 declared + digest + verdict，现在统一调它。插件未知 / 已停用 / 平台不匹配时
+  **fail-closed**（原来 `host.rs` 查不到插件根目录就 `Ok(())`，等于「不认识就放行」）。
+- **摘要缓存作废**：`reload_plugins` 换完注册表调 `invalidate_grant_digest(None)`，
+  同 id 换内容后不会拿旧摘要放行或误报「内容已变化」。
+- **授权命令来源校验**：`approve_plugin_grants` / `revoke_plugin_grants` /
+  `plugin_sources_save` / `plugin_sources_check` / `plugin_sources_apply` 增加
+  `require_host_window`：插件 UI 窗口（label 前缀 `plugin-ui-`）与共享视图窗口调用一律拒绝。
+- **Agent 终端附加闸门**：`ai.beginTerminal` / `ai.terminal` / `ai.stopTerminal` 原本只判
+  `plugin == "ai-chat"`，用户撤销授权后仍能跑任意命令；新增 `terminal_guard()`：
+  已撤销或摘要过期即拒绝（不改清单，避免摘要变化让全部用户重新授权）。
+- **落盘失败上报**：`save_result_prefs` 改为返回 `Result`，六个偏好命令失败时把原因回前端
+  （不再记日志后让界面提示「已保存」），且改成「克隆 → 落盘 → 提交」避免写失败时内存已变。
+
+### 结果偏好与搜索
+
+- `find_hit_for_pref` 补齐四类可绑定目标的解析：`plugin://<id>#<slug>`（`PluginRegistry::hit_by_id`，
+  兼容旧 `plugin:<id>[:<cmd>]`）、`action:<name>`（内置指令表）、`snippet:<id>`（片段库）、
+  以及原有的应用索引 `get(id)`；未知 ID 明确报错。
+- 搜索链改为 `隐藏 → 别名 → 学习 → 别名（压过学习）→ 固定`（`result_prefs::apply_user_preferences`），
+  修掉「别名的目标被查询习惯学习换走」的问题；CLI 的 `search` 与 `launch` 同样应用这套偏好
+  （之前只有 GUI 用，两边结果不一致）。
+- `PluginRegistry::hit_by_id` 对停用插件返回 `None`：偏好不能借停用插件生效。
+
+### 工作流与 CLI
+
+- `workflow_run` 改为 `async` + `spawn_blocking`：同步命令占着主线程时 `workflow_cancel`
+  根本没机会被调用，「取消即停」是空话。
+- CLI `("workflow","run")` 的每步复核闭包由 `|_| Ok(())` 改为真实权限判定；
+  CLI `("workflow","cancel")` 由 `Ok(true)`（虚假成功）改为明确报错。
+
+### 插件更新
+
+- `apply_update` 现在先走 `evaluate_update`（降级 / 同版本 / 来路不明 / 新增权限未批准四类拒绝），
+  再下载；暂存目录、目标目录、备份目录名都用 `sanitize_key` 兜过来源索引里带进来的 id/version。
+
+### 结果行内置动作
+
+- `result_action_run` 对内置动作不再一律报「这是内置动作，请走原有通道」：
+  `app.reveal` / `app.copy_path` / `window.minimize` 落地到 `run_builtin_row_action`
+  （前端 `Tab` 菜单里原本挂着这三项、点了只弹「该动作暂不可用」）。新增
+  `winproc::minimize`（Windows `ShowWindow(SW_MINIMIZE)` + `IsIconic` 校验，macOS 复用
+  `tile::ax` 的 AXMinimized）；前端 `payloadOf` 补应用行的 `payload.target.path`。
+- 上下文推荐动作给文本类（URL / JSON / Text）补 `paste`，与通用动作菜单同口径。
+
+### 性能与精简
+
+- 启动路径 `Settings::load()` 由两次改为一次：新增 `AppData::with_settings(host, settings)`，
+  `lib.rs` 把补好运行时路径的设置直接传入。
+- 插件发现逻辑（discover + 别名 + 停用名单 + 动态项）从两处收敛为 `discover_registry`。
+- `set_plugin_search_items` 三次取锁（read/write/read）改为一次写锁。
+- 持锁磁盘 I/O 移到锁外：`record_usage` / `record_recent` / `record_query_success` /
+  `clear_query_learning` / `clear_recent` 都改成「锁内改状态、克隆、锁外落盘」。
+- `merge_with_untouched_sources` 的 `out.iter().any(...)` O(n²) 判重改 HashSet
+  （这条路径跑在索引监听的 index 读锁里）。
+- `perf::record` 增加样本上限（512），超出丢弃最旧一半，避免长时间运行无限增长。
+
+### 测试（本轮新增）
+
+- `crates/core/src/result_prefs.rs::tests::alias_still_wins_over_learning_and_pin_wins_over_alias`
+- `crates/core/src/plugins/registry.rs::tests::hit_by_id_resolves_manifest_cmd_and_rejects_unknown_slugs`
+- `crates/core/src/context.rs::tests::recommended_actions_per_kind_keep_copy_fallback`（补 paste 断言）
+- `crates/app/src/ui.rs::tests::preview_hosts_and_redirect_are_guarded_by_the_capability_table`
+- `crates/app/src/commands.rs::tests::grant_commands_are_refused_for_plugin_windows`
+- `crates/app/src/commands.rs::tests::find_hit_for_pref_resolves_all_four_bindable_kinds`
+
+### 实跑结果
+
+- `powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test --workspace"`：
+  app 215 passed / 1 ignored、core 403 passed、jsrt 60 passed，**0 failed**，exit=0。
+- `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`（exit=0）。
+- `node scripts/check-frontend.js`、`node scripts/check-i18n.js`（728 keys，2 languages）、
+  `node scripts/check-query-consistency.js`（16 项）全部通过。
+
+未验证：
+
+- 真实 GUI 里按 `Tab` 点「最小化」「在文件夹中定位」「复制路径」的目视手测（需要重启 efto）。
+- macOS 编译与实跑（清单登记为「待同步」）。

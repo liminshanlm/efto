@@ -981,13 +981,32 @@ pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
     out
 }
 
+/// 敏感设置类命令的调用方校验：只允许宿主自己的窗口（设置页 / 主窗口）。
+///
+/// 插件 UI 页面可以 invoke 任意自定义命令（capabilities 只约束插件自带 API 的白名单），
+/// 所以「授权 / 撤销授权 / 改插件源」这类命令必须自己确认调用方不是插件窗口 ——
+/// 否则一个被授权了 `file` 的插件就能给自己加 `exec`。
+fn require_host_window(window: &tauri::WebviewWindow) -> Result<(), String> {
+    require_host_label(window.label())
+}
+
+/// 纯函数部分（可单测）：插件窗口 label 一律拒绝。
+fn require_host_label(label: &str) -> Result<(), String> {
+    if label.starts_with(crate::windows::UI_PREFIX) || label == crate::plugin_view::VIEW_LABEL {
+        return Err(format!("插件窗口 {label} 不能调用宿主设置命令"));
+    }
+    Ok(())
+}
+
 /// 批准某插件的能力范围（整份替换）。
 #[tauri::command]
 pub fn approve_plugin_grants(
     plugin: String,
     granted: Vec<String>,
+    window: tauri::WebviewWindow,
     data: State<'_, Shared>,
 ) -> Result<(), String> {
+    require_host_window(&window)?;
     let plugin = plugin.trim().to_string();
     let (root, declared) = {
         let reg = data.registry.read();
@@ -1017,8 +1036,13 @@ pub fn approve_plugin_grants(
 
 /// 撤销某插件的全部授权。
 #[tauri::command]
-pub fn revoke_plugin_grants(plugin: String, data: State<'_, Shared>) -> bool {
-    data.revoke_plugin_grants(plugin.trim())
+pub fn revoke_plugin_grants(
+    plugin: String,
+    window: tauri::WebviewWindow,
+    data: State<'_, Shared>,
+) -> Result<bool, String> {
+    require_host_window(&window)?;
+    Ok(data.revoke_plugin_grants(plugin.trim()))
 }
 
 /// 设置某个插件命令的自定义触发词（空字符串 = 删除，恢复清单原词）。
@@ -2948,7 +2972,10 @@ pub async fn result_action_run(
     let found = crate::actions::find_action(&data, &action)
         .ok_or_else(|| format!("动作已不存在: {action}"))?;
     let Some(plugin) = found.source.plugin().map(|p| p.to_string()) else {
-        return Err("这是内置动作，请走原有通道执行".into());
+        // 结果行的内置动作：`window.focus` / `app.launch` 由前端走 `invoke_hit`，
+        // 其余三项（定位 / 复制路径 / 最小化）在这里落地 —— 之前它们一律落到
+        // 「该动作暂不可用」，菜单里挂出来却点不动。
+        return run_builtin_row_action(&app, &action, target_kind, &payload);
     };
     let check = crate::actions::recheck(&data, &action, target_ok);
     if !check.is_ok() {
@@ -2962,6 +2989,62 @@ pub async fn result_action_run(
         &payload,
     )?;
     Ok(out.message)
+}
+
+/// 结果行内置动作的落地（前端 `Tab` 菜单里除「打开 / 切换」之外的三项）。
+fn run_builtin_row_action(
+    app: &AppHandle,
+    action: &str,
+    target_kind: efto_core::actions::TargetKind,
+    payload: &str,
+) -> Result<String, String> {
+    match action {
+        "app.copy_path" => {
+            let p = app_target_path(payload)?;
+            crate::host::copy_text(&p).map_err(|e| e.to_string())?;
+            Ok("已复制路径".into())
+        }
+        "app.reveal" => {
+            let p = app_target_path(payload)?;
+            efto_core::apps::launch::reveal_in_folder(&p).map_err(|e| e.to_string())?;
+            windows::hide_main(app);
+            Ok("已打开所在位置".into())
+        }
+        "window.minimize" => {
+            if target_kind != efto_core::actions::TargetKind::Window {
+                return Err("window.minimize 只能作用于窗口行".into());
+            }
+            // 前端 `payloadOf` 传的是窗口行的 pid（插件动作共用同一载荷，不改它的格式）；
+            // 也接受 `"<pid>:<hwnd>"`。拿不到句柄就按 pid 取该进程第一个可见窗口。
+            let p = payload.trim();
+            let (pid, hwnd) = match p.split_once(':') {
+                Some((a, b)) => (
+                    a.parse::<u32>().map_err(|_| "窗口动作缺少有效的 pid".to_string())?,
+                    b.parse::<isize>().map_err(|_| "窗口动作缺少有效的窗口标识".to_string())?,
+                ),
+                None => {
+                    let pid = p
+                        .parse::<u32>()
+                        .map_err(|_| "窗口动作缺少有效的 pid".to_string())?;
+                    let w = crate::winproc::info_by_pid(pid)
+                        .ok_or_else(|| "该窗口已关闭或已不可见".to_string())?;
+                    (pid, w.hwnd)
+                }
+            };
+            crate::winproc::minimize(hwnd, pid)?;
+            Ok("已最小化".into())
+        }
+        other => Err(format!("该动作暂不可用：{other}")),
+    }
+}
+
+/// 应用行的目标路径：前端传的是启动目标的 path（`hit.payload.target.path`）。
+fn app_target_path(payload: &str) -> Result<String, String> {
+    let p = payload.trim();
+    if p.is_empty() {
+        return Err("缺少目标路径".into());
+    }
+    Ok(p.to_string())
 }
 
 // ---------- 跨插件显式内容传递（spec 2026-12-26-plugin-pipeline） ----------
@@ -3008,9 +3091,11 @@ pub fn result_pref_add_alias(
 ) -> Result<efto_core::result_prefs::ResultPrefs, String> {
     let hit = find_hit_for_pref(&data, &word, &hit_id)?;
     let mut p = data.result_prefs.lock();
-    p.add_alias(&word, &hit).map_err(|e| e.message())?;
-    save_result_prefs(&p);
-    Ok(p.clone())
+    let mut next = p.clone();
+    next.add_alias(&word, &hit).map_err(|e| e.message())?;
+    save_result_prefs(&next)?;
+    *p = next.clone();
+    Ok(next)
 }
 
 /// 把当前查询的首选固定到某个结果（优先于习惯学习）。
@@ -3022,9 +3107,11 @@ pub fn result_pref_add_pin(
 ) -> Result<efto_core::result_prefs::ResultPrefs, String> {
     let hit = find_hit_for_pref(&data, &query, &hit_id)?;
     let mut p = data.result_prefs.lock();
-    p.add_pin(&query, &hit).map_err(|e| e.message())?;
-    save_result_prefs(&p);
-    Ok(p.clone())
+    let mut next = p.clone();
+    next.add_pin(&query, &hit).map_err(|e| e.message())?;
+    save_result_prefs(&next)?;
+    *p = next.clone();
+    Ok(next)
 }
 
 /// 隐藏一个结果（按稳定 ID）。隐藏与绑定互斥（指向它的绑定会一并解除）。
@@ -3037,9 +3124,11 @@ pub fn result_pref_hide(
         return Err("目标不能为空".into());
     }
     let mut p = data.result_prefs.lock();
-    p.hide(&hit_id);
-    save_result_prefs(&p);
-    Ok(p.clone())
+    let mut next = p.clone();
+    next.hide(&hit_id);
+    save_result_prefs(&next)?;
+    *p = next.clone();
+    Ok(next)
 }
 
 /// 取消隐藏（设置页恢复）。
@@ -3049,9 +3138,11 @@ pub fn result_pref_unhide(
     data: State<'_, Shared>,
 ) -> Result<efto_core::result_prefs::ResultPrefs, String> {
     let mut p = data.result_prefs.lock();
-    p.unhide(&hit_id);
-    save_result_prefs(&p);
-    Ok(p.clone())
+    let mut next = p.clone();
+    next.unhide(&hit_id);
+    save_result_prefs(&next)?;
+    *p = next.clone();
+    Ok(next)
 }
 
 /// 解除别名绑定。
@@ -3061,9 +3152,11 @@ pub fn result_pref_remove_alias(
     data: State<'_, Shared>,
 ) -> Result<efto_core::result_prefs::ResultPrefs, String> {
     let mut p = data.result_prefs.lock();
-    p.remove_alias(&word);
-    save_result_prefs(&p);
-    Ok(p.clone())
+    let mut next = p.clone();
+    next.remove_alias(&word);
+    save_result_prefs(&next)?;
+    *p = next.clone();
+    Ok(next)
 }
 
 /// 解除固定首选。
@@ -3073,12 +3166,20 @@ pub fn result_pref_remove_pin(
     data: State<'_, Shared>,
 ) -> Result<efto_core::result_prefs::ResultPrefs, String> {
     let mut p = data.result_prefs.lock();
-    p.remove_pin(&query);
-    save_result_prefs(&p);
-    Ok(p.clone())
+    let mut next = p.clone();
+    next.remove_pin(&query);
+    save_result_prefs(&next)?;
+    *p = next.clone();
+    Ok(next)
 }
 
-/// 在某个查询的结果里找到 `hit_id` 那一行（用于把偏好按稳定 ID 存下来）。
+/// 按稳定 ID 还原结果行（用于把偏好按稳定 ID 存下来）。
+///
+/// 四类可绑定目标各走自己那一份真实来源，**不按同名猜**：
+/// - 应用：`app:<hash>` → 索引；
+/// - 插件：`plugin://<id>#<slug>`（见 `PluginRegistry::hit_by_id`）→ 注册表；
+/// - 动作：`action:<name>` → 内置指令表；
+/// - 片段：`snippet:<id>` → 片段库。
 fn find_hit_for_pref(
     data: &Shared,
     _word: &str,
@@ -3088,8 +3189,32 @@ fn find_hit_for_pref(
     if id.is_empty() {
         return Err("目标不能为空".into());
     }
-    // 用当前索引/注册表按 id 定位：应用看 index，插件命令看 registry；
-    // 偏好只存稳定 ID，这里必须拿到真实那一行（不按同名猜）。
+    // 锁顺序 settings → registry → index：先 registry 再 index（AGENTS.md 硬性约定 8）
+    if id.starts_with("plugin://") {
+        if let Some(h) = data.registry.read().hit_by_id(id) {
+            return Ok(h);
+        }
+    }
+    if let Some(name) = id.strip_prefix("action:") {
+        if let Some(action) = efto_core::search::BuiltinAction::from_name(name) {
+            return Ok(action.hit(1.0, efto_core::search::MatchReason::Exact));
+        }
+    }
+    if let Some(sid) = id.strip_prefix("snippet:") {
+        let snippets = data.snippets.lock();
+        if let Some(s) = snippets.items().iter().find(|s| s.id == sid) {
+            return Ok(efto_core::search::SearchHit::new(
+                efto_core::ItemKind::Snippet,
+                id,
+                s.display_title(),
+                1.0,
+                efto_core::search::HitPayload::Snippet {
+                    id: s.id.clone(),
+                    text: String::new(),
+                },
+            ));
+        }
+    }
     if let Some(app) = data.index.read().get(id) {
         return Ok(efto_core::search::SearchHit::new(
             efto_core::ItemKind::App,
@@ -3101,44 +3226,14 @@ fn find_hit_for_pref(
             },
         ));
     }
-    // 插件命令：id 形如 plugin:<plugin>:<cmd>（或 plugin:<id>）
-    if let Some(rest) = id.strip_prefix("plugin:") {
-        let (plugin, cmd) = match rest.split_once(':') {
-            Some((p, c)) => (p, c),
-            None => (rest, rest),
-        };
-        let reg = data.registry.read();
-        if let Some(d) = reg.get(plugin) {
-            let title = d
-                .manifest
-                .cmds
-                .iter()
-                .find(|c| c.cmd == cmd)
-                .map(|c| c.label.clone())
-                .unwrap_or_else(|| d.manifest.name.clone());
-            let mut h = efto_core::search::SearchHit::new(
-                efto_core::ItemKind::Plugin,
-                id,
-                title,
-                1.0,
-                efto_core::search::HitPayload::Plugin {
-                    plugin_id: plugin.to_string(),
-                    cmd: cmd.to_string(),
-                    feature: String::new(),
-                },
-            );
-            h.reason = "exact".into();
-            return Ok(h);
-        }
-    }
     Err(format!("目标不存在于当前索引 / 插件注册表: {id}"))
 }
 
-fn save_result_prefs(p: &efto_core::result_prefs::ResultPrefs) {
+/// 把结果偏好落盘；失败要把原因回给前端（不能只记日志再让界面提示「已保存」）。
+fn save_result_prefs(p: &efto_core::result_prefs::ResultPrefs) -> Result<(), String> {
     let path = efto_core::fsutil::data_root().join("result-prefs.json");
-    if let Err(e) = p.save_to(&path) {
-        tracing::warn!("结果偏好落盘失败: {e}");
-    }
+    p.save_to(&path)
+        .map_err(|e| format!("结果偏好保存失败：{e}"))
 }
 
 // ---------- 轻量串行工作流（spec 2026-12-26-light-workflows） ----------
@@ -3176,13 +3271,19 @@ pub fn workflow_remove(name: String, data: State<'_, Shared>) -> bool {
 }
 
 /// 运行一个工作流：逐步复核权限、串行执行、失败或取消即停。
+///
+/// 必须是 `async` + `spawn_blocking`：同步命令占着主线程时，`workflow_cancel`
+/// 根本没有机会被调用，「取消即停」会变成空话（spec 边界与失败态）。
 #[tauri::command]
-pub fn workflow_run(
+pub async fn workflow_run(
     name: String,
     data: State<'_, Shared>,
 ) -> Result<serde_json::Value, String> {
-    let out = crate::workflow::run_workflow(&data, &name)?;
-    Ok(serde_json::to_value(out).unwrap_or(serde_json::Value::Null))
+    let data = data.inner().clone();
+    let out = tauri::async_runtime::spawn_blocking(move || crate::workflow::run_workflow(&data, &name))
+        .await
+        .map_err(|e| format!("工作流执行线程失败: {e}"))??;
+    serde_json::to_value(out).map_err(|e| format!("工作流结果序列化失败: {e}"))
 }
 
 /// 取消当前运行（Esc / 关闭运行面板）。
@@ -3340,7 +3441,9 @@ pub fn plugin_sources(data: State<'_, Shared>) -> serde_json::Value {
 #[tauri::command]
 pub fn plugin_sources_save(
     config: serde_json::Value,
+    window: tauri::WebviewWindow,
 ) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
     let cfg: efto_core::plugins::SourceConfig = serde_json::from_value(config)
         .map_err(|e| format!("源配置格式错误: {e}"))?;
     crate::source::save_sources(&cfg)?;
@@ -3349,7 +3452,11 @@ pub fn plugin_sources_save(
 
 /// 检查更新（**只有用户点它**才发请求）：返回待确认项与错误。
 #[tauri::command]
-pub fn plugin_sources_check(data: State<'_, Shared>) -> Result<serde_json::Value, String> {
+pub fn plugin_sources_check(
+    window: tauri::WebviewWindow,
+    data: State<'_, Shared>,
+) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
     crate::source::check_updates(&data)
 }
 
@@ -3357,8 +3464,10 @@ pub fn plugin_sources_check(data: State<'_, Shared>) -> Result<serde_json::Value
 #[tauri::command]
 pub fn plugin_sources_apply(
     plugin: String,
+    window: tauri::WebviewWindow,
     data: State<'_, Shared>,
 ) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
     crate::source::apply_update(&data, &plugin)
 }
 
@@ -3479,21 +3588,9 @@ pub async fn actions_run(
     {
         let refs = data.context_refs.lock();
         if refs.current().is_some() {
-            // 文件类上下文只允许它自己的动作集（copy_path / reveal / open / preview）
-            let kind = refs.current().map(|r| r.kind);
-            let is_file_kind = matches!(
-                kind,
-                Some(efto_core::context::ContextKind::Image)
-                    | Some(efto_core::context::ContextKind::File)
-            );
-            if is_file_kind {
-                refs.authorize(context_id, &action)?;
-            } else if let Err(e) = refs.authorize(context_id, &action) {
-                // 文本类保留 copy/paste/web（paste 不在推荐集里但仍是既有兜底）
-                if action != "paste" {
-                    return Err(e);
-                }
-            }
+            // 全部类型统一按推荐集判定（`paste` 已在 `recommended_actions` 的文本类里，
+            // 原先那条「文本类特判 paste」的兜底已经没有意义）
+            refs.authorize(context_id, &action)?;
         }
     }
     let text = data.selection.lock().clone().unwrap_or_default();
@@ -4608,6 +4705,74 @@ mod tests {
         assert_eq!(strip("plugin-ui-demo").unwrap(), "demo");
         assert_eq!(strip("main").unwrap_err(), "该窗口不是插件 UI 窗口");
         assert!(strip("plugin-ui-").is_err() || strip("plugin-ui-").unwrap().is_empty());
+    }
+
+    /// 授权类命令只接受宿主自己的窗口：插件 UI 页面（label 前缀 `plugin-ui-`）
+    /// 与共享视图窗口都能 invoke 任意自定义命令，必须被挡在门外。
+    #[test]
+    fn grant_commands_are_refused_for_plugin_windows() {
+        assert!(require_host_label("settings").is_ok());
+        assert!(require_host_label("main").is_ok());
+        assert!(require_host_label("plugin-ui-ai-chat").is_err());
+        assert!(require_host_label("plugin-ui-markdown").is_err());
+        assert!(require_host_label(crate::plugin_view::VIEW_LABEL).is_err());
+        let e = require_host_label("plugin-ui-demo").unwrap_err();
+        assert!(e.contains("不能调用宿主设置命令"), "{e}");
+    }
+
+    /// 结果偏好按稳定 ID 还原目标：四类可绑定目标（应用 / 插件 / 动作 / 片段）都要认，
+    /// 未知 ID 一律明确报错。之前只认应用与 `plugin:<id>:<cmd>`，动作与片段直接失败。
+    #[test]
+    fn find_hit_for_pref_resolves_all_four_bindable_kinds() {
+        struct NullHost;
+        impl efto_jsrt::Host for NullHost {
+            fn call(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[serde_json::Value],
+            ) -> Result<serde_json::Value, String> {
+                Ok(serde_json::Value::Null)
+            }
+            fn send_to_ui(&self, _: &str, _: &str, _: &serde_json::Value) {}
+        }
+        let data: Shared = std::sync::Arc::new(crate::state::AppData::new(std::sync::Arc::new(NullHost)));
+
+        // 动作：`action:<name>` 来自内置指令表
+        let hit = find_hit_for_pref(&data, "x", "action:settings").expect("动作 ID 应能还原");
+        assert_eq!(hit.kind, efto_core::ItemKind::Action);
+        assert_eq!(hit.id, "action:settings");
+
+        // 片段：`snippet:<id>` 来自片段库（先放一条，测完放回去）
+        let before = data.snippets.lock().items().to_vec();
+        {
+            let mut s = data.snippets.lock();
+            let mut next = before.clone();
+            next.push(efto_core::snippets::Snippet {
+                id: "pref-test".into(),
+                keyword: "preftest".into(),
+                title: "偏好测试".into(),
+                body: "body".into(),
+            });
+            s.replace_all(next).unwrap();
+        }
+        let hit = find_hit_for_pref(&data, "x", "snippet:pref-test").expect("片段 ID 应能还原");
+        assert_eq!(hit.kind, efto_core::ItemKind::Snippet);
+        data.snippets.lock().replace_all(before).ok();
+
+        // 应用：任意索引里真实存在的 ID（本机没有索引条目时跳过这一段）
+        let app_id = data.index.read().entries().first().map(|e| e.id.clone());
+        if let Some(id) = app_id {
+            let hit = find_hit_for_pref(&data, "x", &id).expect("应用 ID 应能还原");
+            assert_eq!(hit.id, id);
+        }
+
+        // 未知 ID：明确报错而不是静默接受
+        let e = find_hit_for_pref(&data, "x", "action:nope").unwrap_err();
+        assert!(e.contains("目标不存在"), "{e}");
+        let e = find_hit_for_pref(&data, "x", "   ").unwrap_err();
+        assert!(e.contains("不能为空"), "{e}");
     }
 
     fn fixed_shot_time() -> chrono::DateTime<chrono::Local> {

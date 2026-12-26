@@ -151,6 +151,12 @@ fn autofill_with(
 impl AppData {
     pub fn new(host: Arc<dyn Host>) -> Self {
         let settings = Settings::load();
+        Self::with_settings(host, settings)
+    }
+
+    /// 用调用方已经读好的设置构造（启动路径用它：`setup` 里为了自动检测运行时
+    /// 已经 `Settings::load()` 过一次，再读一次等于把 settings.json 解析两遍）。
+    pub fn with_settings(host: Arc<dyn Host>, settings: Settings) -> Self {
         let usage = UsageStore::load();
         let (index, report) = match Indexer::load_cache() {
             Some((index, report)) => {
@@ -167,10 +173,7 @@ impl AppData {
                 (index, report)
             }
         };
-        let mut registry = PluginRegistry::discover(&settings.effective_plugin_dirs());
-        registry.set_cmd_aliases(settings.cmd_aliases.clone());
-        registry.set_disabled(&settings.disabled_plugins);
-        load_dynamic_items(&mut registry);
+        let registry = discover_registry(&settings);
         let perf = crate::perf::PerfProbe::new(settings.perf_probe_enabled);
         let learning = if settings.query_learning_enabled {
             efto_core::query_learning::QueryLearning::load()
@@ -286,10 +289,7 @@ impl AppData {
     /// 启用后不预启动，等用户下次唤起时按需加载。
     pub fn reload_plugins(&self) {
         let settings = self.settings.lock().clone();
-        let mut registry = PluginRegistry::discover(&settings.effective_plugin_dirs());
-        registry.set_cmd_aliases(settings.cmd_aliases.clone());
-        registry.set_disabled(&settings.disabled_plugins);
-        load_dynamic_items(&mut registry);
+        let registry = discover_registry(&settings);
 
         let old_active: Vec<String> = self
             .registry
@@ -309,6 +309,9 @@ impl AppData {
             self.runtime.lock().stop(id);
         }
         *self.registry.write() = registry;
+        // 插件目录内容可能刚被替换（导入 / 更新 / 启停）：摘要缓存必须作废，
+        // 否则同 id 换内容后的权限判定会拿旧摘要放行或误报「内容已变化」。
+        self.invalidate_grant_digest(None);
     }
 
     /// 插件运行时登记自己的动态搜索项（`efto.setSearchItems`），并落盘。
@@ -318,29 +321,30 @@ impl AppData {
         plugin_id: &str,
         items: Vec<DynamicItem>,
     ) -> Result<(), String> {
-        if self.registry.read().get(plugin_id).is_none() {
-            return Err(format!("插件未安装或清单无效: {plugin_id}"));
-        }
-        self.registry.write().set_dynamic_items(plugin_id, items);
-        let snapshot = self
-            .registry
-            .read()
-            .dynamic_items(plugin_id)
-            .map(|s| s.to_vec())
-            .unwrap_or_default();
+        // 一次写锁拿够：校验存在、登记、取回快照（之前 read/write/read 取了三次）
+        let snapshot = {
+            let mut reg = self.registry.write();
+            if reg.get(plugin_id).is_none() {
+                return Err(format!("插件未安装或清单无效: {plugin_id}"));
+            }
+            reg.set_dynamic_items(plugin_id, items);
+            reg.dynamic_items(plugin_id).map(|s| s.to_vec()).unwrap_or_default()
+        };
         save_plugin_search_items_file(plugin_id, &snapshot)
     }
 
     pub fn record_usage(&self, hit_id: &str) {
         let now = efto_core::apps::indexer::unix_now();
-        let count = {
+        // 落盘在锁外：save() 是同步磁盘写（杀软/机械盘时可达几十毫秒），持锁写会卡住
+        // 其它线程的搜索与启动记录（审查发现的「持锁做 I/O」）。
+        let (count, snapshot) = {
             let mut u = self.usage.lock();
-            let rec = u.record(hit_id, now).clone();
-            if let Err(e) = u.save() {
-                tracing::warn!("使用记录保存失败: {e}");
-            }
-            rec.count
+            let count = u.record(hit_id, now).count;
+            (count, u.clone())
         };
+        if let Err(e) = snapshot.save() {
+            tracing::warn!("使用记录保存失败: {e}");
+        }
         self.index.write().apply_usage(hit_id, count, now);
     }
 
@@ -364,9 +368,12 @@ impl AppData {
 
     /// 记录一次"执行 / 打开 / 使用"，供默认面板第一行展示。
     pub fn record_recent(&self, hit: &SearchHit) {
-        let mut recent = self.recent.lock();
-        recent.record(hit);
-        if let Err(e) = recent.save() {
+        let snapshot = {
+            let mut recent = self.recent.lock();
+            recent.record(hit);
+            recent.clone()
+        };
+        if let Err(e) = snapshot.save() {
             tracing::warn!("最近使用保存失败: {e}");
         }
     }
@@ -381,20 +388,26 @@ impl AppData {
             return;
         }
         let now = efto_core::apps::indexer::unix_now();
-        let mut l = self.query_learning.lock();
-        if !l.record_success(query, target_id, now) {
-            return;
-        }
-        if let Err(e) = l.save() {
+        let snapshot = {
+            let mut l = self.query_learning.lock();
+            if !l.record_success(query, target_id, now) {
+                return;
+            }
+            l.clone()
+        };
+        if let Err(e) = snapshot.save() {
             tracing::warn!("查询习惯保存失败（本次仅内存生效）: {e}");
         }
     }
 
     /// 清空本地查询习惯（设置页「清空」）。只清内存与文件，不影响其它使用记录。
     pub fn clear_query_learning(&self) {
-        let mut l = self.query_learning.lock();
-        l.clear();
-        if let Err(e) = l.save() {
+        let snapshot = {
+            let mut l = self.query_learning.lock();
+            l.clear();
+            l.clone()
+        };
+        if let Err(e) = snapshot.save() {
             tracing::warn!("查询习惯清空失败: {e}");
         }
     }
@@ -441,6 +454,40 @@ impl AppData {
         self.bundled_ids().iter().any(|b| *b == id)
     }
 
+    /// 判定某个插件的**一个**能力是否可用：声明 + 授权 + 内容摘要 + 随附默认开放。
+    ///
+    /// 这是宿主侧唯一实现：`host`（JS / UI 通道）、`actions`（动作复查）、
+    /// `workflow`（每步复核）都调它，不再各自拼一遍 declared + digest + verdict。
+    /// 插件未知 / 已停用 / 平台不匹配时**一律拒绝**（fail-closed）——
+    /// 之前 `host.rs` 查不到根目录就 `Ok(())`，等于「不认识就放行」。
+    pub fn check_permission(
+        &self,
+        plugin: &str,
+        perm: efto_core::plugins::Permission,
+    ) -> Result<(), String> {
+        let (declared, root) = {
+            let reg = self.registry.read();
+            match reg.get(plugin) {
+                Some(d) => (d.manifest.permissions.clone(), d.root.clone()),
+                None => {
+                    return Err(format!(
+                        "插件 {plugin} 未安装或已停用，权限 {} 请求已拒绝",
+                        perm.as_str()
+                    ))
+                }
+            }
+        };
+        let digest = self.grant_digest(plugin, &root);
+        let default_open = self.is_bundled_plugin(plugin);
+        let grants = self.plugin_grants.lock();
+        let v = grants.verdict_with_default(plugin, &digest, &declared, perm, default_open);
+        if v.is_allowed() {
+            Ok(())
+        } else {
+            Err(v.message(perm))
+        }
+    }
+
     /// 测试用：直接指定随附插件集合（单测进程没有 exe 同级的 `plugins/`，
     /// 也避免依赖用户的授权表内容）。
     #[cfg(test)]
@@ -466,29 +513,35 @@ impl AppData {
         root: &std::path::Path,
         granted: &[efto_core::plugins::Permission],
     ) -> Result<(), String> {
-        let digest = efto_core::plugins::grants::content_digest(root);
-        self.grant_digests
-            .lock()
-            .insert(plugin.to_string(), (root.to_string_lossy().to_string(), digest.clone()));
+        // 复用摘要缓存（`grant_digest` 自己会按根目录命中 / 重算），不再重复哈希一遍
+        let digest = self.grant_digest(plugin, root);
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut grants = self.plugin_grants.lock();
-        grants.approve(plugin, &digest, granted, now)?;
-        grants.save(&Self::grants_path())
+        // 落盘在锁外做：写盘慢（磁盘抖动 / 杀软）时不能卡住别的线程查权限
+        let snapshot = {
+            let mut grants = self.plugin_grants.lock();
+            grants.approve(plugin, &digest, granted, now)?;
+            grants.clone()
+        };
+        snapshot.save(&Self::grants_path())
     }
 
     /// 撤销某插件的授权（整条删除并落盘）。
     pub fn revoke_plugin_grants(&self, plugin: &str) -> bool {
-        let mut grants = self.plugin_grants.lock();
-        let changed = grants.revoke(plugin);
-        if changed {
-            if let Err(e) = grants.save(&Self::grants_path()) {
-                tracing::warn!("权限授权表落盘失败: {e}");
+        let changed = {
+            let mut grants = self.plugin_grants.lock();
+            let changed = grants.revoke(plugin);
+            if !changed {
+                return false;
             }
+            grants.clone()
+        };
+        if let Err(e) = changed.save(&Self::grants_path()) {
+            tracing::warn!("权限授权表落盘失败: {e}");
         }
-        changed
+        true
     }
 
     /// 开关切换后重载/清空内存里的学习记录。
@@ -503,9 +556,12 @@ impl AppData {
 
     /// 清空"最近使用"（默认面板上的清除按钮）。
     pub fn clear_recent(&self) {
-        let mut recent = self.recent.lock();
-        recent.clear();
-        if let Err(e) = recent.save() {
+        let snapshot = {
+            let mut recent = self.recent.lock();
+            recent.clear();
+            recent.clone()
+        };
+        if let Err(e) = snapshot.save() {
             tracing::warn!("最近使用清空失败: {e}");
         }
     }
@@ -580,8 +636,10 @@ impl AppData {
         } else {
             None
         };
-        let index = self.index.read();
+        // 锁顺序固定为 settings → registry → index（AGENTS.md 硬性约定 8）：
+        // 之前先取 index 再取 registry，与其它路径（rebuild / index_status）相反，会互相死锁。
         let registry = self.registry.read();
+        let index = self.index.read();
         let snippets = self.snippets.lock().clone();
         let snippet_ref = if snippets.is_empty() {
             None
@@ -589,6 +647,7 @@ impl AppData {
             Some(&snippets)
         };
         let hits = if bookmarks_enabled && !query.trim().is_empty() {
+            // refresh 只按 mtime 比较，没变化时不读盘（快路径）
             let mut store = self.bookmarks.lock();
             store.refresh();
             efto_core::search::SearchService::query_with_sources(
@@ -613,26 +672,20 @@ impl AppData {
                 snippet_ref,
             )
         };
-        // 用户偏好（spec 2026-12-26-result-preferences）：隐藏 → 精确别名 → 显式固定。
+        // 用户偏好与习惯学习：隐藏 → 别名 → 学习 → 别名（压过学习）→ 固定。
+        // 整条链在 `result_prefs::apply_user_preferences` 里，CLI 也调同一份，避免两通道分叉。
         // 特殊入口判定已在 `query_with_sources` 内部先跑（命令 / 网页搜索 / 系统设置前缀），
         // 所以这里只影响普通查询的结果顺序与存在性。
         let prefs = self.result_prefs.lock().clone();
-        let hits = efto_core::result_prefs::apply_prefs(hits, query, &prefs);
-        // 本地查询习惯重排：只在同词同匹配等级的应用槽位内交换，非应用行位置不动。
-        let hits = if settings.query_learning_enabled && !query.trim().is_empty() {
-            let learning = self.query_learning.lock();
-            efto_core::search::service::apply_query_learning(
-                hits,
-                query,
-                Some(&learning),
-                efto_core::apps::indexer::unix_now(),
-            )
-        } else {
-            hits
-        };
-        // 显式固定首选：**在学习之后**再抬一次，保证「固定 > 学习」是绝对的
-        // （学习会把固定到组首的行换走，见 result_prefs 测试）。
-        efto_core::result_prefs::apply_pin(hits, query, &prefs)
+        let learning_guard = (settings.query_learning_enabled && !query.trim().is_empty())
+            .then(|| self.query_learning.lock());
+        efto_core::result_prefs::apply_user_preferences(
+            hits,
+            query,
+            &prefs,
+            learning_guard.as_deref(),
+            efto_core::apps::indexer::unix_now(),
+        )
     }
 
     /// 剪贴板图片缩略图（96px PNG data URL）。按路径缓存，失败不缓存。
@@ -757,6 +810,17 @@ pub(crate) fn load_dynamic_items(registry: &mut PluginRegistry) {
             .unwrap_or_default();
         registry.set_dynamic_items(plugin, items);
     }
+}
+
+/// 按当前设置发现插件并灌入别名 / 停用名单 / 动态搜索项。
+///
+/// 启动（`AppData::with_settings`）与 `reload_plugins` 共用这一份，避免两处各写一遍。
+pub(crate) fn discover_registry(settings: &Settings) -> PluginRegistry {
+    let mut registry = PluginRegistry::discover(&settings.effective_plugin_dirs());
+    registry.set_cmd_aliases(settings.cmd_aliases.clone());
+    registry.set_disabled(&settings.disabled_plugins);
+    load_dynamic_items(&mut registry);
+    registry
 }
 
 /// 前端 `list_plugins` 的精简视图。

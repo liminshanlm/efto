@@ -106,8 +106,8 @@ const got = await efto.pipeline.take(offer.id);   // → { type: 'text', text: '
 | 权限 | 受控入口 |
 | --- | --- |
 | `network` | `efto.ai.chat` / `efto.ai.ocr` / `efto.ai.models` |
-| `exec` | `efto.exec` / `efto.node.run` / `efto.python.run` / `efto.hosts.save`（含提权写 hosts） |
-| `file` | `efto.file.read/write/saveAs`（UI 侧）、`efto.shellOpenPath` / `shellShowItemInFolder` / `openExternal` |
+| `exec` | `efto.exec` / `efto.node.run` / `efto.python.run` / `efto.hosts.save`（含提权写 hosts）/ `efto.hosts.path` / `efto.hosts.read` |
+| `file` | `efto.file.read/write/saveAs`（UI 侧）、`efto.shellOpenPath` / `shellShowItemInFolder` / `openExternal` / `efto.redirect`（url 模式） / `efto.imagePreview`（按路径读盘，含本地图片预览） |
 | `clipboard` | `efto.copyText` / `pasteText` / `pasteImage` / `sendToFocusWindow` |
 | `context` | 从宿主接收上下文（选区 / 默认输出） |
 | `ui` | `efto.ui.showList` / `showForm`（弹宿主共享视图窗口） |

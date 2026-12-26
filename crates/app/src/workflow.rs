@@ -197,26 +197,8 @@ pub fn run_workflow(data: &Shared, name: &str) -> Result<efto_core::workflow::Ru
 fn check_step_permission(data: &Shared, t: &Transform) -> Result<(), String> {
     let _ = t;
     let perm = efto_core::plugins::Permission::Context;
-    let plugin = "workflows";
-    let Some(root) = data.plugin_root(plugin) else {
-        // 插件未安装：不是权限问题，但也执行不了 —— 明确报错
-        return Err("工作流插件 workflows 未安装或已停用".into());
-    };
-    let declared: Vec<efto_core::plugins::Permission> = {
-        let reg = data.registry.read();
-        reg.get(plugin)
-            .map(|d| d.manifest.permissions.clone())
-            .unwrap_or_default()
-    };
-    let digest = data.grant_digest(plugin, &root);
-    let grants = data.plugin_grants.lock();
-    let default_open = data.is_bundled_plugin(plugin);
-    let v = grants.verdict_with_default(plugin, &digest, &declared, perm, default_open);
-    if v.is_allowed() {
-        Ok(())
-    } else {
-        Err(v.message(perm))
-    }
+    // 与 host / actions 共用同一条权限判定（未安装 / 已停用 → 明确报错）
+    data.check_permission("workflows", perm)
 }
 
 /// 取消当前运行（Esc / 关闭运行面板）。

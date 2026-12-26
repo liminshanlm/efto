@@ -169,6 +169,47 @@ pub fn info(hwnd: isize) -> Option<WindowInfo> {
     visible_windows().into_iter().find(|w| w.hwnd == hwnd)
 }
 
+/// 最小化指定窗口（结果行 `window.minimize` 动作）。
+///
+/// 结果行是枚举时的快照，窗口可能已经关了：先按句柄重新取一次并校验 pid，
+/// 失败（已关闭 / 已最小化 / 系统拒绝）都明确报错，不假装成功。
+pub fn minimize(hwnd: isize, pid: u32) -> Result<(), String> {
+    let w = info(hwnd)
+        .filter(|w| w.pid == pid)
+        .ok_or_else(|| "该窗口已关闭或已不可见".to_string())?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{IsIconic, ShowWindow, SW_MINIMIZE};
+        let raw = w.hwnd as *mut core::ffi::c_void;
+        unsafe {
+            if IsIconic(raw) != 0 {
+                return Ok(()); // 已经最小化：幂等，不重复发送系统命令
+            }
+            ShowWindow(raw, SW_MINIMIZE);
+            if IsIconic(raw) == 0 {
+                return Err(format!("系统未能最小化 {}（{}）", w.title, w.process));
+            }
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let ax = crate::tile::ax::ax_window(w.pid, w.hwnd)
+            .ok_or_else(|| "目标窗口不支持 AX 操作（找不到 AX 窗口句柄）".to_string())?;
+        ax.set_minimized(true)?;
+        if ax.is_minimized()? {
+            Ok(())
+        } else {
+            Err("系统错误：最小化后窗口仍不在最小化状态".into())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = w;
+        Err("当前平台不支持：最小化窗口".into())
+    }
+}
+
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn info(_hwnd: isize) -> Option<WindowInfo> {
     None

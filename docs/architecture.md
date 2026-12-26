@@ -878,8 +878,16 @@ spawn(plugin)
   `TauriHost::call_async`、`CliHost::call`、`CliHost::call_async` 与 `fileapi` 的
   `plugin_file_{read,write,save_as}` 全部查它 —— 不存在「JS 拦了 UI 没拦」。
   受控映射：`ai.{chat,ocr,models}`→network；`efto.exec` / `runtime.run` / `hosts.save`→exec；
-  `file.{read,write,saveAs}` / `shell.{openPath,showItemInFolder,openExternal}`→file；
+  `hosts.{path,read}`→exec（读系统 hosts 与写同属系统文件能力）；
+  `file.{read,write,saveAs}` / `shell.{openPath,showItemInFolder,openExternal}` /
+  `redirect.to` / `system.imagePreview`→file（后者按调用方给的路径读任意文件）；
   `system.{copyText,pasteText,pasteImage,sendToFocusWindow}`→clipboard；`ui.{showList,showForm}`→ui。
+  **判定只有一处实现**：宿主侧 `AppData::check_permission(plugin, perm)` ——
+  `host`（JS 与 UI 通道）、`actions::recheck`（动作复查）、`workflow`（每步复核）都调它。
+  插件未知 / 已停用 / 平台不匹配时 **fail-closed**（拒绝，不出现「查不到根目录就放行」）。
+  UI 侧的 `plugin_redirect` 也先反查窗口来源插件再过能力表（之前两者都没做）。
+  授权类命令（`approve_plugin_grants` / `revoke_plugin_grants` / `plugin_sources_*`）只接受
+  宿主自己的窗口：插件 UI 页面能 invoke 任意自定义命令，必须被 `require_host_window` 挡住。
   `db.*` / `notify.*` / `module.resolve` / `output.set` / `search.setItems` / `broadcast` /
   `ui.showUI` 等**不受控**（默认放行），但其中的原生能力已按上表受控。
 - **清单声明**：`efto-plugin.json` 的 `permissions`。未知取值在清单解析阶段**明确报错**

@@ -395,14 +395,17 @@ pub fn merge_with_untouched_sources(
             );
         }
     }
+    // 集合判重：`out` 可能有上千条，逐个 `any` 扫描是 O(n²)（这条路径在索引监视的
+    // index 读锁里跑，会卡住所有搜索请求）。
+    let mut seen: std::collections::HashSet<String> =
+        out.iter().map(|e| e.id.clone()).collect();
     for e in current {
         if watched.contains(&e.source) || e.source == AppSource::Registry {
             continue;
         }
-        if out.iter().any(|x| x.id == e.id) {
-            continue;
+        if seen.insert(e.id.clone()) {
+            out.push(e.clone());
         }
-        out.push(e.clone());
     }
     out
 }

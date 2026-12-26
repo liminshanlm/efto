@@ -208,6 +208,41 @@ pub fn apply_update(data: &Shared, plugin_id: &str) -> Result<Value, String> {
     let Some((_source_url, entry)) = picked else {
         return Err(format!("源里没有插件 {id}"));
     };
+    // 与「检查更新」同一条评估：降级、同版本被替换、来路不明、新增权限未批准都在这里拒绝。
+    // 之前 `apply_update` 直接下载切换，绕过了 `evaluate_update` 的四类拒绝（审查缺口）。
+    let (installed_version, installed_digest, current_perms) = {
+        let reg = data.registry.read();
+        match reg
+            .plugins()
+            .iter()
+            .find(|d| d.id().eq_ignore_ascii_case(&entry.id))
+        {
+            Some(d) => (
+                Some(d.manifest.version.clone()),
+                Some(efto_core::plugins::grants::content_digest(&d.root)),
+                d.manifest
+                    .permissions
+                    .iter()
+                    .map(|p| p.as_str().to_string())
+                    .collect::<Vec<String>>(),
+            ),
+            None => (None, None, Vec::new()),
+        }
+    };
+    let known_origin = load_ledger().find(&entry.id).is_some();
+    match evaluate_update(
+        &entry,
+        installed_version.as_deref(),
+        installed_digest.as_deref(),
+        &current_perms,
+        known_origin,
+    ) {
+        Ok(Some(_)) => {}
+        Ok(None) => {
+            return Err(format!("插件 {id} 已是最新版本 {}（未替换）", entry.version));
+        }
+        Err(e) => return Err(e.message()),
+    }
     // 下载包 + 校验摘要
     let bytes = download_bytes(&entry.url)?;
     let got = sha256_hex(&bytes);
@@ -219,9 +254,12 @@ pub fn apply_update(data: &Shared, plugin_id: &str) -> Result<Value, String> {
         .message());
     }
     // 暂存目录：解压 + 清单检查（复用 import 的安全解包 —— 路径越界会被拒绝）
+    // 目录名用 sanitize_key 兜过：来源索引里的 id / version 不能带路径分隔符拼进路径。
+    let safe_id = efto_core::fsutil::sanitize_key(id);
+    let safe_ver = efto_core::fsutil::sanitize_key(&entry.version);
     let staging = efto_core::fsutil::data_root()
         .join("plugin-staging")
-        .join(format!("{id}-{}", entry.version));
+        .join(format!("{safe_id}-{safe_ver}"));
     if staging.exists() {
         let _ = std::fs::remove_dir_all(&staging);
     }
@@ -251,10 +289,10 @@ pub fn apply_update(data: &Shared, plugin_id: &str) -> Result<Value, String> {
     // 目标目录与备份
     let target = efto_core::fsutil::data_root()
         .join("plugins")
-        .join(efto_core::fsutil::sanitize_key(id));
+        .join(&safe_id);
     let backup = efto_core::fsutil::data_root()
         .join("plugin-backup")
-        .join(format!("{id}-previous"));
+        .join(format!("{safe_id}-previous"));
     if backup.exists() {
         let _ = std::fs::remove_dir_all(&backup);
     }

@@ -103,27 +103,9 @@ pub fn recheck(data: &Shared, action_id: &str, target_ok: bool) -> ExecCheck {
             let Some(plugin) = action.source.plugin() else {
                 return Ok(());
             };
-            let Some(root) = data.plugin_root(plugin) else {
-                return Err(format!("插件 {plugin} 未加载"));
-            };
-            let declared: Vec<efto_core::plugins::Permission> = {
-                let reg = data.registry.read();
-                reg.plugins()
-                    .iter()
-                    .find(|d| d.id() == plugin)
-                    .map(|d| d.manifest.permissions.clone())
-                    .unwrap_or_default()
-            };
-            let digest = data.grant_digest(plugin, &root);
-            let grants = data.plugin_grants.lock();
-            // 动作声明的权限必须真的在清单 permissions 里，且已批准 —— 复用同一条判定
-            let default_open = data.is_bundled_plugin(plugin);
-            let v = grants.verdict_with_default(plugin, &digest, &declared, perm, default_open);
-            if v.is_allowed() {
-                Ok(())
-            } else {
-                Err(v.message(perm))
-            }
+            // 动作声明的权限必须真的在清单 permissions 里，且已批准 —— 与 host / workflow
+            // 共用同一个 `AppData::check_permission`，不再各自拼 declared + digest + verdict。
+            data.check_permission(plugin, perm)
         },
     )
 }

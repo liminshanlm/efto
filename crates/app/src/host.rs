@@ -227,12 +227,14 @@ impl Host for TauriHost {
         let data = self.data();
         match (module, method) {
             ("ai", "beginTerminal") if plugin == "ai-chat" => {
+                self.terminal_guard()?;
                 let s = data.settings.lock();
                 Ok(json!({"localAttachments":true,"id":crate::agent::begin(),"platform":std::env::consts::OS,
                     "shell":if cfg!(windows) {"pwsh"} else {"bash"},
                     "node":s.node_path,"python":s.python_path}))
             }
             ("ai", "stopTerminal") if plugin == "ai-chat" => {
+                self.terminal_guard()?;
                 crate::agent::stop(Some(&arg_str(args, 0)?));
                 Ok(Value::Null)
             }
@@ -481,6 +483,10 @@ impl Host for TauriHost {
         }
         let outcome: Result<Value, String> = match (module, method) {
             ("ai", "terminal") if plugin == "ai-chat" => {
+                if let Err(e) = self.terminal_guard() {
+                    let _ = reply.send(reply_event(id, Err(e)));
+                    return;
+                }
                 crate::agent::run(&self.app, args.first().unwrap_or(&Value::Null))
             }
             // 插件声明式视图（spec 2026-12-26-plugin-standard-ui）：
@@ -611,6 +617,32 @@ impl Host for TauriHost {
 }
 
 impl TauriHost {
+    /// Agent 终端（`ai.beginTerminal` / `ai.terminal` / `ai.stopTerminal`）的附加闸门。
+    ///
+    /// 这三项只在 `plugin == "ai-chat"` 时可用，且走的是宿主确认窗口（每次命令逐条批准），
+    /// 所以不新增 `exec` 权限要求（那会迫使清单改动 → 摘要变化 → 全部用户重新授权）。
+    /// 但用户一旦**撤销** ai-chat 的授权，或插件内容被替换（摘要过期），这三项必须一起停：
+    /// 否则「撤销权限」还留着一条能跑任意命令的通道。
+    pub(crate) fn terminal_guard(&self) -> Result<(), String> {
+        let data = self.data();
+        let root = data
+            .plugin_root("ai-chat")
+            .ok_or_else(|| "AI 对话插件未安装或已停用，Agent 终端不可用".to_string())?;
+        let digest = data.grant_digest("ai-chat", &root);
+        let g = data.plugin_grants.lock();
+        if g.is_revoked("ai-chat") {
+            return Err(
+                "AI 对话的授权已被撤销，Agent 终端不可用：请在 设置 → 插件 → 权限 重新确认".into(),
+            );
+        }
+        if g.has_stale("ai-chat", &digest) {
+            return Err(
+                "AI 对话插件内容已变化，Agent 终端需重新确认授权：设置 → 插件 → 权限".into(),
+            );
+        }
+        Ok(())
+    }
+
     /// 能力 → 权限边界检查（spec 2026-12-26-plugin-grants）。
     ///
     /// 返回 `Ok(())` 的情形：该能力不需要授权；或插件声明了该权限、且当前内容摘要下
@@ -623,29 +655,13 @@ impl TauriHost {
         module: &str,
         method: &str,
     ) -> Result<(), String> {
-        let data = self.data();
-        let Some(root) = data.plugin_root(plugin) else {
-            // 未知插件：交给后续分支按原来的方式报错（不在这里改变语义）
+        // 不受控能力直接放行（连注册表锁都不取，保持热路径零开销）。
+        let Some(perm) = efto_core::plugins::grants::permission_for(module, method) else {
             return Ok(());
         };
-        let declared: Vec<efto_core::plugins::grants::Permission> = {
-            let reg = data.registry.read();
-            reg.get(plugin)
-                .map(|d| d.manifest.permissions.clone())
-                .unwrap_or_default()
-        };
-        let digest = data.grant_digest(plugin, &root);
-        let default_open = data.is_bundled_plugin(plugin);
-        let grants = data.plugin_grants.lock();
-        permission_verdict(
-            plugin,
-            &digest,
-            &declared,
-            &grants,
-            module,
-            method,
-            default_open,
-        )
+        // 受控能力统一走 `AppData::check_permission`（fail-closed：插件未知/停用也拒绝，
+        // 不再出现「查不到根目录就放行」的 fail-open）。
+        self.data().check_permission(plugin, perm)
     }
 
     fn show_plugin_ui(&self, plugin: &str, options: &Value) -> Result<(), String> {

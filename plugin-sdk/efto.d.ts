@@ -432,7 +432,7 @@ interface Efto {
   python: { run(opts: EftoScriptOptions): Promise<EftoScriptResult> };
   /** 系统 hosts 文件（Windows %SystemRoot%\...\hosts / macOS /etc/hosts）。
    * 保存时提权（Windows UAC / macOS 管理员授权）；其它平台调用明确报
-   * "当前平台不支持：hosts" */
+   * "当前平台不支持：hosts"。三个方法**都需 `exec` 权限**（读写系统文件）。 */
   hosts: {
     path(): string;
     read(): EftoHostsRead;
@@ -488,6 +488,7 @@ interface Efto {
   /** UI 页面专用：隐藏当前插件窗口 */
   hideWindow(): Promise<unknown>;
 
+  /** 跳转（打开外部 URL 或内置页面）。**需 `file` 权限**（与 `openExternal` 同一类外部打开）。 */
   redirect(label: string, options?: Record<string, unknown>): Promise<unknown>;
   broadcast(channel: string, data?: unknown): boolean;
   sendToDefaultOutput(payload: unknown): boolean;
@@ -497,7 +498,8 @@ interface Efto {
   pasteText(): string;
   /** 读剪贴板里的位图（main 进程可用），落成临时 PNG 并返回绝对路径。ai-chat 每次生成独立文件，没有图片时返回空字符串。 */
   pasteImage(): string;
-  /** 本地图片预览（main 进程可用）：返回 data URL（大图会缩到 640px 内），空路径返回空字符串。 */
+  /** 本地图片预览（main 进程可用）：返回 data URL（大图会缩到 640px 内），空路径返回空字符串。
+   * **需 `file` 权限**（宿主按调用方给的路径读盘，任意路径）。 */
   imagePreview(path: string): string;
   showNotification(text: string, sub?: string): boolean;
   hideNotification(): boolean;

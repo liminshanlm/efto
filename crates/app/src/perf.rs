@@ -13,6 +13,10 @@ use parking_lot::Mutex;
 
 use efto_core::bench::{samples_to_jsonl, Sample};
 
+/// 内存里保留的最近样本数上限：探针长跑开启时只 push 不淘汰会无上限增长。
+/// 落盘仍是每次 `record` 追加（报告数据不丢），这里只约束进程内存。
+const MAX_BUFFERED_SAMPLES: usize = 512;
+
 /// 进程启动时刻：用于「进程入口 → 缓存可搜索」分段。越早打点越准。
 pub fn mark_process_start() {
     let _ = PROCESS_START.get_or_init(Instant::now);
@@ -103,7 +107,15 @@ impl PerfProbe {
             ms: if ok { ms.max(0.0) } else { 0.0 },
             ok,
         };
-        self.samples.lock().push(sample.clone());
+        {
+            let mut buf = self.samples.lock();
+            if buf.len() >= MAX_BUFFERED_SAMPLES {
+                // 淘汰最旧的一半：摊还 O(1)，不每次搬整个数组
+                let drop_n = buf.len() - MAX_BUFFERED_SAMPLES / 2;
+                buf.drain(..drop_n);
+            }
+            buf.push(sample.clone());
+        }
         let line = samples_to_jsonl(&[sample]);
         let path = self.file_path();
         if let Some(dir) = path.parent() {

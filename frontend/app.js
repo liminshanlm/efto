@@ -812,6 +812,17 @@
               invoke('invoke_hit', { hit: hit })
                 .then(function (res) { if (res && res.message) toast(res.message); })
                 .catch(function (err) { toast(String(err), true); });
+            } else if (a.id === 'app.reveal' || a.id === 'app.copy_path' ||
+                       a.id === 'window.minimize') {
+              // 其余内置行动作走宿主：`result_action_run` 对内置动作落到
+              // `run_builtin_row_action`（之前这三项一律提示「该动作暂不可用」）
+              invoke('result_action_run', {
+                action: a.id,
+                target: targetKind,
+                payload: payloadOf(hit)
+              })
+                .then(function (msg) { if (msg) toast(msg); closeRowMenu(true); })
+                .catch(function (err) { toast(String(err), true); });
             } else {
               closeRowMenu(true);
               toast(T('actions.notImplemented', '该动作暂不可用') + '：' + a.id, true);
@@ -857,6 +868,8 @@
   function payloadOf(hit) {
     if (!hit || !hit.payload) return '';
     if (hit.payload.path) return String(hit.payload.path);
+    // 应用行是 `{type:'launch', target:{path}}`：定位 / 复制路径要用它
+    if (hit.payload.target && hit.payload.target.path) return String(hit.payload.target.path);
     if (hit.payload.pid !== undefined) return String(hit.payload.pid);
     return '';
   }

@@ -105,11 +105,17 @@ pub fn permission_for(module: &str, method: &str) -> Option<Permission> {
         | ("system", "pasteText")
         | ("system", "pasteImage")
         | ("system", "sendToFocusWindow") => Some(Permission::Clipboard),
+        // 本地图片预览会按调用方给的路径读盘（任意路径）→ 文件读取能力
+        ("system", "imagePreview") => Some(Permission::File),
         // 文件读写走 UI IPC 命令（plugin_file_*）
         ("file", "read") | ("file", "write") | ("file", "saveAs") => Some(Permission::File),
         ("shell", "openPath")
         | ("shell", "showItemInFolder")
-        | ("shell", "openExternal") => Some(Permission::File),
+        | ("shell", "openExternal")
+        // 跳转：打开外部 url 或内置页面（与 openExternal 同一类外部打开）
+        | ("redirect", "to") => Some(Permission::File),
+        // 原生 hosts 读取：与 hosts.save 同属系统文件能力（save 另需提权，归 exec）
+        ("hosts", "path") | ("hosts", "read") => Some(Permission::Exec),
         ("ui", "showList") | ("ui", "showForm") => Some(Permission::Ui),
         // 跨插件显式传递：提交与领取都算「上下文接收/提供」
         ("pipeline", "offer") | ("pipeline", "take") => Some(Permission::Context),

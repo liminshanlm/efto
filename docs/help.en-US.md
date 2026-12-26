@@ -122,9 +122,10 @@ The default panel (empty input) contains "Recent" and "Favorite tools":
 - Reordering: **drag the tiles directly on the default panel** (saved on drop), or use Settings → General → Quick Tools → Panel order. The order drives the panel layout and the `Alt+1..9` mapping.
 - **File actions**: press `Tab` on a file result (or click the `⋯` at the row end) to open the action menu: open, open with, reveal in Explorer, copy path, copy file, add to buffer, copy to…, move to…, delete to Recycle Bin.
 - **Window actions**: press `Tab` on a window-title result to expand its action menu (switch to this
-  window, plus actions declared by plugins); `Esc` goes one level up and restores the selected row
+  window, minimize, plus actions declared by plugins); `Esc` goes one level up and restores the selected row
   from before the menu. Running an action for a window that has since closed reports a clear
-  "stale" error. Menu actions list built-ins first, then by stable id; plugin actions come only from
+  "stale" error. On an app result, `Tab` also offers the built-in "open", "reveal in folder"
+  and "copy path" entries. Menu actions list built-ins first, then by stable id; plugin actions come only from
   the manifest's `actions` (the host never runs a plugin just to build a menu), and execution
   re-checks the target, plugin enabled state and permissions - a disabled or revoked plugin can no
   longer run from an old menu.

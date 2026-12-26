@@ -347,13 +347,20 @@ impl Host for CliHost {
                     .find(name.trim())
                     .cloned()
                     .ok_or_else(|| format!("未知工作流: {name}"))?;
-                // 权限已在入口按 `workflow.run` 过过一次（未授权就报错，不弹窗）；
-                // 逐步复核在 GUI 宿主里做（那里有 Shared 状态），CLI 这里以入口判定代替，
-                // 并把它原样带进每步的复核闭包 —— 语义仍是"没权限就一步都不执行"。
-                let out = efto_core::workflow::run(&wf, |_| Ok(()), || false);
+                // 逐步复核权限（与 GUI 同口径）：入口的 `workflow.run` 判定只保证「本次调用
+                // 有这个能力」，每步再查一次才是 spec 的「撤权后后续步骤不执行」。
+                // CLI 没有交互授权入口，所以每步判定与入口一样是"当前授权表说了算"。
+                let out = efto_core::workflow::run(
+                    &wf,
+                    |_| self.check_permission("workflows", "workflow", "run"),
+                    || false,
+                );
                 serde_json::to_value(out).map_err(|e| e.to_string())
             }
-            ("workflow", "cancel") => Ok(Value::Bool(true)),
+            // 没有运行中的工作流可以取消：明确报错，不做静默成功（硬性约定 3）
+            ("workflow", "cancel") => {
+                Err("cli 模式下没有正在运行的工作流可以取消（每次 plugin-run 都是独立进程）".into())
+            }
             (m, meth) => Err(format!("cli 宿主未实现的能力: {m}.{meth}")),
         }
     }
@@ -757,6 +764,27 @@ fn build_index(settings: &Settings) -> efto_core::apps::indexer::AppIndex {
     index
 }
 
+/// 结果偏好 + 查询习惯的 CLI 侧入口（与 GUI `AppData::search` 同一条链）。
+fn apply_user_preferences(
+    settings: &Settings,
+    hits: Vec<efto_core::search::SearchHit>,
+    query: &str,
+) -> Vec<efto_core::search::SearchHit> {
+    let prefs = efto_core::result_prefs::ResultPrefs::load(
+        &efto_core::fsutil::data_root().join("result-prefs.json"),
+    );
+    let learning = settings
+        .query_learning_enabled
+        .then(efto_core::query_learning::QueryLearning::load);
+    efto_core::result_prefs::apply_user_preferences(
+        hits,
+        query,
+        &prefs,
+        learning.as_ref(),
+        efto_core::apps::indexer::unix_now(),
+    )
+}
+
 fn cmd_search(settings: &Settings, f: &CliFlags) -> i32 {
     let query = f.positional.join(" ");
     if query.trim().is_empty() {
@@ -781,16 +809,9 @@ fn cmd_search(settings: &Settings, f: &CliFlags) -> i32 {
         Some(settings),
         if snippets.is_empty() { None } else { Some(&snippets) },
     );
-    // 本地查询习惯重排：与 GUI 的 AppData::search 同一套规则（同词同匹配等级内只交换应用槽位）。
-    if settings.query_learning_enabled {
-        let learning = efto_core::query_learning::QueryLearning::load();
-        hits = efto_core::search::service::apply_query_learning(
-            hits,
-            &query,
-            Some(&learning),
-            efto_core::apps::indexer::unix_now(),
-        );
-    }
+    // 结果偏好 + 查询习惯：与 GUI 的 `AppData::search` 调用同一个 `apply_user_preferences`，
+    // 保证 CLI 与界面的排序 / 存在性判定不分叉（隐藏、别名、固定、学习同一条链）。
+    let mut hits = apply_user_preferences(settings, hits, &query);
     if let Some(kinds) = &f.kinds {
         hits.retain(|h| kinds.contains(&h.kind));
     }
@@ -888,6 +909,8 @@ fn cmd_launch(settings: &Settings, f: &CliFlags) -> i32 {
     let registry = discover_plugins(settings);
     let query = f.positional.join(" ");
     let hits = efto_core::search::SearchService::query(&query, &index, &registry, 3);
+    // 与 GUI 同一套偏好 / 习惯链，否则被隐藏的目标在 CLI 里仍会成为「第一项」。
+    let hits = apply_user_preferences(settings, hits, &query);
     let Some(hit) = hits.first() else {
         return report_error(f.as_json, "not_found", "没有可启动的结果", EXIT_NOT_FOUND);
     };

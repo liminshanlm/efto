@@ -140,7 +140,8 @@ pub fn classify_file(path: &str) -> ContextKind {
 
 /// 推荐动作：由类型、来源与"翻译/AI 是否可用"决定。
 ///
-/// 始终保留 `copy` 兜底；URL 额外给 `open` 与 `web`；JSON 给 `copy`（复制整段）+ 文本类动作；
+/// 始终保留 `copy` 兜底；文本类（URL / JSON / Text）另给 `paste`（贴回前台窗口，与
+/// `universal::action_ids` 的既有菜单同口径）；URL 额外给 `open` 与 `web`；
 /// 图片/文件给 `preview` / `open` / `reveal`；`translate` / `ai` 只在有文本且插件可用时出现。
 pub fn recommended_actions(
     kind: ContextKind,
@@ -149,7 +150,7 @@ pub fn recommended_actions(
 ) -> Vec<&'static str> {
     match kind {
         ContextKind::Url => {
-            let mut v = vec!["open", "copy", "web"];
+            let mut v = vec!["open", "copy", "paste", "web"];
             if translate {
                 v.push("translate");
             }
@@ -159,7 +160,7 @@ pub fn recommended_actions(
             v
         }
         ContextKind::Json => {
-            let mut v = vec!["copy", "web"];
+            let mut v = vec!["copy", "paste", "web"];
             if translate {
                 v.push("translate");
             }
@@ -169,7 +170,7 @@ pub fn recommended_actions(
             v
         }
         ContextKind::Text => {
-            let mut v = vec!["copy", "web"];
+            let mut v = vec!["copy", "paste", "web"];
             if translate {
                 v.push("translate");
             }
@@ -362,6 +363,14 @@ mod tests {
         let file = recommended_actions(ContextKind::File, false, false);
         assert!(!file.contains(&"preview"), "普通文件不推荐预览: {file:?}");
         assert!(file.contains(&"open") && file.contains(&"copy_path"));
+        // 文本类必须给 `paste`（与 universal 菜单同口径），图片/文件不适用粘贴文本
+        for k in [ContextKind::Url, ContextKind::Json, ContextKind::Text] {
+            assert!(
+                recommended_actions(k, false, false).contains(&"paste"),
+                "{k:?} 缺 paste 动作"
+            );
+        }
+        assert!(!img.contains(&"paste") && !file.contains(&"paste"));
         // 翻译/AI 只在有文本且可用时出现（文件类型不带）
         assert!(!recommended_actions(ContextKind::Text, false, false).contains(&"translate"));
         assert!(recommended_actions(ContextKind::Text, true, true).contains(&"translate"));

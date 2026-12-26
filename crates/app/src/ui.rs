@@ -189,8 +189,14 @@ pub fn plugin_set_subtitle(text: String, app: AppHandle, window: WebviewWindow) 
 
 #[tauri::command]
 pub fn plugin_redirect(label: String, options: Value, app: AppHandle, window: WebviewWindow) -> Result<Value, String> {
-    let _ = window;
-    crate::host::redirect_to(&app, &label, &options)
+    // 与其它 UI 命令同一条纪律：插件 id 从窗口 label 反查（不信任前端传值），
+    // 并且要过权限边界（`redirect.to` 归 file 权限）。之前这里两件都没做：
+    // 任何插件页面都能凭它打开任意 URL / 协议。
+    let plugin = plugin_of(&app, &window)?;
+    TauriHost::new(app.clone()).check_permission(&plugin, "redirect", "to")?;
+    let value = crate::host::redirect_to(&app, &label, &options)?;
+    tracing::info!("[ui→main] {plugin} redirect.to({label}) ok");
+    Ok(value)
 }
 
 #[tauri::command]
@@ -242,6 +248,29 @@ mod tests {
         assert_eq!(
             efto_core::plugins::grants::permission_for("ui", "showForm"),
             Some(efto_core::plugins::Permission::Ui)
+        );
+    }
+
+    /// UI 侧的 `plugin_redirect` 必须过同一张能力表（审查缺口：以前直接调 redirect_to）。
+    /// `system.imagePreview` 与 `hosts.read` 同理 —— 它们读的是任意 / 系统文件。
+    #[test]
+    fn preview_hosts_and_redirect_are_guarded_by_the_capability_table() {
+        use efto_core::plugins::grants::permission_for;
+        assert_eq!(
+            permission_for("redirect", "to"),
+            Some(efto_core::plugins::Permission::File)
+        );
+        assert_eq!(
+            permission_for("system", "imagePreview"),
+            Some(efto_core::plugins::Permission::File)
+        );
+        assert_eq!(
+            permission_for("hosts", "read"),
+            Some(efto_core::plugins::Permission::Exec)
+        );
+        assert_eq!(
+            permission_for("hosts", "path"),
+            Some(efto_core::plugins::Permission::Exec)
         );
     }
 }

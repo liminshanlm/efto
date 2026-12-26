@@ -310,6 +310,52 @@ pub fn apply_prefs(
     out
 }
 
+/// 只做**精确别名**的抬升（隐藏已在 [`apply_prefs`] 里做过）。
+///
+/// 单独暴露的原因是判定顺序：`隐藏 → 精确别名 → 显式固定 → 习惯学习 → 基础排序` 里
+/// 别名在习惯学习**之前**，但学习会把别名抬到组首的行换走（与固定同一个坑）。
+/// 所以宿主在习惯学习**之后**再调一次 [`apply_alias`]，把别名目标抬回组首，
+/// 再由 [`apply_pin`] 抬固定目标 —— 最终优先级仍是 `固定 > 别名 > 学习`。
+pub fn apply_alias(
+    hits: Vec<SearchHit>,
+    query: &str,
+    prefs: &ResultPrefs,
+) -> Vec<SearchHit> {
+    let Some(q) = normalize_word(query) else {
+        return hits;
+    };
+    let Some(target_id) = prefs.alias_target(&q) else {
+        return hits;
+    };
+    let mut out = hits;
+    raise_to_group_head(&mut out, target_id);
+    out
+}
+
+/// 结果顺序的**完整应用链**（GUI 与 CLI 共用一份，保证两通道同口径）：
+/// `隐藏 → 别名 → 习惯学习 → 别名（压过学习）→ 固定`。
+///
+/// 别名在学习之前抬过一次（判定顺序要求），学习会把它换走（与固定同一个坑），
+/// 所以学习之后再抬一次别名，最后由 [`apply_pin`] 抬固定 ——
+/// 最终优先级仍是 `固定 > 别名 > 学习 > 基础排序`。
+pub fn apply_user_preferences(
+    hits: Vec<SearchHit>,
+    query: &str,
+    prefs: &ResultPrefs,
+    learning: Option<&crate::query_learning::QueryLearning>,
+    now_ts: i64,
+) -> Vec<SearchHit> {
+    let hits = apply_prefs(hits, query, prefs);
+    let hits = match learning {
+        Some(l) if !query.trim().is_empty() => {
+            crate::search::service::apply_query_learning(hits, query, Some(l), now_ts)
+        }
+        _ => hits,
+    };
+    let hits = apply_alias(hits, query, prefs);
+    apply_pin(hits, query, prefs)
+}
+
 /// 显式固定首选：**在习惯学习之后**跑，把固定目标抬回它所在 `reason` 组的最前槽位。
 ///
 /// 这样「固定 > 学习」是绝对的：学习怎么排都会被固定再抬一次。
@@ -626,5 +672,35 @@ mod tests {
         let mut keys: BTreeMap<String, String> = BTreeMap::new();
         keys.insert(p.aliases[0].word.clone(), p.aliases[0].target.clone());
         assert_eq!(keys.get("wx"), Some(&"app:aaa".to_string()));
+    }
+
+    /// 别名要在**习惯学习之后**再抬一次：学习会把别名目标换走（与固定同一个坑）。
+    /// 完整链的结果必须是 `固定 > 别名 > 学习`。
+    #[test]
+    fn alias_still_wins_over_learning_and_pin_wins_over_alias() {
+        use crate::query_learning::QueryLearning;
+
+        let a = app_hit("app:aaa", "微信", 10.0, "subsequence");
+        let b = app_hit("app:bbb", "文档", 10.0, "subsequence");
+        let hits = vec![a.clone(), b.clone()];
+
+        let mut prefs = ResultPrefs::default();
+        prefs.add_alias("wx", &b).unwrap();
+        // 学习把 a 计了 5 次（会把 a 排到 b 前面）
+        let mut learning = QueryLearning::default();
+        for i in 0..5 {
+            learning.record_success("wx", &a.id, 1_700_000_000 + i);
+        }
+        let out = apply_user_preferences(hits.clone(), "wx", &prefs, Some(&learning), 1_700_000_100);
+        assert_eq!(out[0].id, "app:bbb", "别名必须压过习惯学习: {:?}", out.iter().map(|h| &h.id).collect::<Vec<_>>());
+
+        // 再固定 a：固定 > 别名
+        prefs.add_pin("wx", &a).unwrap();
+        let out2 = apply_user_preferences(hits.clone(), "wx", &prefs, Some(&learning), 1_700_000_100);
+        assert_eq!(out2[0].id, "app:aaa", "固定必须压过别名");
+
+        // 学习关掉时别名照常生效（不需要学习参与）
+        let out3 = apply_user_preferences(vec![a.clone(), b.clone()], "wx", &prefs, None, 0);
+        assert_eq!(out3[0].id, "app:aaa");
     }
 }

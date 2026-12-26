@@ -186,7 +186,8 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             }
             let host = Arc::new(TauriHost::new(handle.clone()));
             let boot_started = crate::perf::process_start();
-            let data: Shared = Arc::new(AppData::new(host));
+            // 把已经补好运行时路径的设置直接交给 AppData，避免再读一遍 settings.json
+            let data: Shared = Arc::new(AppData::with_settings(host, settings));
             // 进程入口 → 缓存/索引可搜索（仅探针开启时落样本）
             {
                 let boot_ms = boot_started.elapsed().as_secs_f64() * 1000.0;

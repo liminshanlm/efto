@@ -210,6 +210,52 @@ impl PluginRegistry {
         Some(open_plugin_hit(plugin, score))
     }
 
+    /// 按稳定 ID 还原一条命中行（`plugin://<id>#<slug>`，见 [`base_hit`] / [`cmd_hit`] /
+    /// [`dynamic_hit`]）。目标插件被停用 / 卸载 / 平台不匹配时返回 `None`。
+    ///
+    /// 用途：结果偏好（别名 / 固定）要按稳定 ID 存「那一行到底是哪个插件」，不能被前端
+    /// 传来的字符串带着走，也不能按同名猜。
+    pub fn hit_by_id(&self, id: &str) -> Option<SearchHit> {
+        let id = id.trim();
+        if let Some(rest) = id.strip_prefix("plugin://") {
+            let (plugin_id, slug_part) = rest.split_once('#')?;
+            let plugin = self.get(plugin_id)?;
+            // 依次找：打开插件项、清单里的 cmd、运行时登记的动态项
+            if slug(&plugin.manifest.name) == slug_part {
+                return Some(open_plugin_hit(plugin, 1.0));
+            }
+            if let Some(cmd) = plugin
+                .manifest
+                .cmds
+                .iter()
+                .find(|c| slug(&c.label) == slug_part)
+            {
+                return Some(cmd_hit(plugin, cmd, String::new(), 1.0));
+            }
+            let pid = plugin.id();
+            if let Some(item) = self
+                .dynamic
+                .get(&pid)
+                .and_then(|items| items.iter().find(|i| slug(&i.title) == slug_part))
+            {
+                return Some(dynamic_hit(plugin, item, 1.0));
+            }
+            return None;
+        }
+        // 兼容旧格式 `plugin:<id>` / `plugin:<id>:<cmd>`（只认插件与 cmd 真的存在）
+        let rest = id.strip_prefix("plugin:")?;
+        let (plugin_id, cmd) = match rest.split_once(':') {
+            Some((p, c)) => (p, c),
+            None => (rest, ""),
+        };
+        let plugin = self.get(plugin_id)?;
+        if cmd.is_empty() {
+            return cmd_like_open(plugin).then(|| open_plugin_hit(plugin, 1.0));
+        }
+        let c = plugin.manifest.cmds.iter().find(|c| c.cmd == cmd)?;
+        Some(cmd_hit(plugin, c, String::new(), 1.0))
+    }
+
     pub fn len(&self) -> usize {
         self.plugins.len()
     }
@@ -898,5 +944,40 @@ mod tests {
         assert_eq!(trigger_prefix_score("百度搜索 java", &cmd, Some("bd")), Some(900.0));
         // 空的自定义词视同没设置
         assert_eq!(trigger_prefix_score("bd java", &cmd, Some("")), None);
+    }
+
+    /// 按稳定 ID 还原结果行：`plugin://<id>#<slug>` 指的必须是真在清单里的那一条，
+    /// 未知 slug / 未知插件 / 停用插件一律 None（不给结果偏好猜的空间）。
+    #[test]
+    fn hit_by_id_resolves_manifest_cmd_and_rejects_unknown_slugs() {
+        let dir = tempfile::tempdir().unwrap();
+        mk_plugin(
+            dir.path(),
+            "md",
+            r#"{"name":"markdown","main":"main.js","cmds":[{"type":"input","label":"Markdown 编辑器","cmd":"md"}]}"#,
+            &[("main.js", "")],
+        );
+        let mut reg = PluginRegistry::discover(&[dir.path().to_path_buf()]);
+        let cmd_id = cmd_hit(&reg.plugins()[0], &reg.plugins()[0].manifest.cmds[0], String::new(), 1.0).id;
+        assert_eq!(cmd_id, "plugin://markdown#markdown_编辑器");
+
+        // 命令行：按 ID 还原出同一条
+        let hit = reg.hit_by_id(&cmd_id).expect("命令行应能按 ID 还原");
+        assert_eq!(hit.id, cmd_id);
+        assert_eq!(hit.title, "Markdown 编辑器");
+        assert!(matches!(hit.payload, HitPayload::Plugin { .. }));
+        // 打开插件那一行：按插件名的 slug 也能还原
+        let open = reg
+            .hit_by_id("plugin://markdown#markdown")
+            .expect("打开插件行应能按 ID 还原");
+        assert_eq!(open.title, "markdown");
+        // 未知 slug / 未知插件 / 非插件 ID 一律 None
+        assert!(reg.hit_by_id("plugin://markdown#nope").is_none());
+        assert!(reg.hit_by_id("plugin://ghost#ghost").is_none());
+        assert!(reg.hit_by_id("app:abcd").is_none());
+
+        // 停用后不再能还原（偏好不能借停用插件生效）
+        reg.set_disabled(&["markdown".to_string()]);
+        assert!(reg.hit_by_id(&cmd_id).is_none(), "停用插件不应按 ID 还原");
     }
 }
