@@ -3835,3 +3835,16 @@ scripts/verify.ps1                              -> ALL CHECKS PASSED
 - 真实 GUI 里「导出… / 导入…」的保存与打开对话框、预览行显隐与「应用导入」按钮。
 - 真机上跨 Windows ↔ macOS 的实际文件互导（以双份隔离 `Settings` 夹具代替）。
 - macOS 未复跑。
+
+## AI 对话模型下拉空白（2026-12-26）
+
+- 根因：`ai.models` 归在 `network` 权限下，插件未授权时 `efto.ai.models()` 抛错；
+  `plugins/ai-chat/main.js` 的 `init` 分支没接住，UI 一直收不到 `models` 事件，下拉只剩空框。
+- 改动：`main.js` 捕获并带 `error` 发 `models`；`ui.js` 的 `renderModels` 展示「模型不可用」与完整原因；
+  `tests/agent.test.js` 新增「models permission failure reaches the UI」。
+- 实跑：`node --test plugins/ai-chat/tests/agent.test.js` 22 通过；`node --check` 三个文件通过。
+- 临时探针插件（`permissions:["network"]` 调 `efto.ai.models()`）：未授权报
+  「权限 network（访问网络（AI 对话 / OCR 上传））尚未授权」，`plugin-grant` 后输出
+  `MODELS ["mimo"] default=model-mwk33prq-1`（已删探针目录与授权记录）。
+- 数据侧按用户确认用 `efto-cli plugin-grant` 批准 11 个待确认插件；`ai-chat` 改完插件后按新摘要重新批准。
+- 未验证：真实 GUI 重启后的下拉恢复与「模型不可用」提示呈现；授权表只在宿主启动时载入，需重启 efto。

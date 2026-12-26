@@ -301,16 +301,18 @@
     data = data && typeof data === 'object' ? data : {};
     state.models = Array.isArray(data.models) ? data.models : [];
     state.defaultModel = typeof data.default === 'string' ? data.default : '';
+    var error = typeof data.error === 'string' ? data.error : '';
 
     el.model.innerHTML = '';
     if (!state.models.length) {
       el.model.disabled = true;
       var opt = document.createElement('option');
       opt.value = '';
-      opt.textContent = '未配置模型';
+      opt.textContent = error ? '模型不可用' : '未配置模型';
       el.model.appendChild(opt);
-      el.modelState.textContent = '请先在 设置 → 模型 中配置并设为默认';
-      el.modelState.title = '';
+      el.modelState.textContent = error ? '模型不可用' : '请先在 设置 → 模型 中配置并设为默认';
+      el.modelState.title = error;
+      if (error) showHint('无法读取模型列表：' + error);
       updateSendState();
       renderHeader();
       return;

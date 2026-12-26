@@ -163,7 +163,7 @@ function chatFixture() {
   const source = read('../ui.js');
   vm.runInNewContext(source.slice(0,source.lastIndexOf('  bind();'))+`
     renderMessages = renderAll = autoGrow = updateSendState = function(){};
-    globalThis.chat = {state,el,takeSearch,receiveSearch,addPaths,addDocPaths,send,regenerate,buildApiMessages,persistable,normalizeConv};
+    globalThis.chat = {state,el,takeSearch,receiveSearch,addPaths,addDocPaths,send,regenerate,buildApiMessages,persistable,normalizeConv,renderModels};
   })();`,ui);
   const {state,el} = ui.chat;
   state.currentId='active';
@@ -386,4 +386,25 @@ test('review page displays ordered local bindings as text before explicit consen
   assert.equal(nodes.command.textContent,plan.command);
   nodes.allow.onclick();
   assert.deepEqual(decisions,[null,true]);
+});
+
+test('models permission failure reaches the UI instead of an empty model list',()=>{
+  let receive;
+  const events = [];
+  vm.runInNewContext(read('../main.js'),{efto:{
+    onUiClosed(){},onPluginEnter(){},onMainMessage(fn){receive=fn;},
+    ipcMessage:(name,data)=>events.push({name,data}),
+    ai:{models(){throw new Error('权限 network（访问网络（AI 对话 / OCR 上传））尚未授权：请在 设置 → 插件 里确认该插件的请求范围');}}
+  }});
+  receive({name:'init'});
+  assert.equal(events.length,1);
+  assert.equal(events[0].name,'models');
+  assert.match(events[0].data.error,/尚未授权/);
+  assert.equal(events[0].data.models.length,0);
+  const f = chatFixture();
+  f.renderModels(events[0].data);
+  assert.equal(f.el.model.disabled,true);
+  assert.equal(f.el.modelState.textContent,'模型不可用');
+  assert.match(f.el.modelState.title,/尚未授权/);
+  assert.match(f.el.hint.textContent,/尚未授权/);
 });

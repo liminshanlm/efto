@@ -64,7 +64,13 @@ efto.onMainMessage(function (msg) {
 
   if (name === 'init') {
     stopAgent();
-    efto.ipcMessage('models', efto.ai.models());
+    // 授权未通过时 efto.ai.models() 会抛出明确原因（例如权限 network 尚未授权），
+    // 这里必须把原因带给 UI，不能让空下拉代替失败原因。
+    try {
+      efto.ipcMessage('models', efto.ai.models());
+    } catch (e) {
+      efto.ipcMessage('models', { models: [], default: '', error: errorText(e) });
+    }
     return;
   }
 
