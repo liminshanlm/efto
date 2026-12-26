@@ -13,8 +13,6 @@
 //! **隐藏 → 精确别名 → 显式固定 → 习惯学习 → 基础排序**。
 //! **绑定不自动执行**（只影响排序与存在性，不触发任何动作）。
 
-use std::collections::BTreeMap;
-
 use serde::{Deserialize, Serialize};
 
 use crate::search::{SearchHit};
@@ -108,9 +106,13 @@ pub fn is_reserved_word(word: &str) -> bool {
     if w.starts_with('>') {
         return true;
     }
-    if w.starts_with(crate::search::win_settings::PREFIX)
-        || w.starts_with(crate::search::sys_settings::PREFIX)
-    {
+    // `ms-settings:` 只在 Windows 编译（`win_settings` 模块级 cfg），其他平台它
+    // 不是入口，也就不该算保留词；macOS 的 `x-apple.systempreferences:` 模块跨平台编译。
+    #[cfg(windows)]
+    if w.starts_with(crate::search::win_settings::PREFIX) {
+        return true;
+    }
+    if w.starts_with(crate::search::sys_settings::PREFIX) {
         return true;
     }
     if crate::search::calc::calc_hit(w).is_some() {
@@ -361,6 +363,8 @@ fn raise_to_group_head(out: &mut Vec<SearchHit>, target_id: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeMap;
+
     use crate::search::HitPayload;
 
     fn app_hit(id: &str, title: &str, score: f32, reason: &str) -> SearchHit {
@@ -421,13 +425,20 @@ mod tests {
             "date",
             "now",
             "2026-11-16",
-            "ms-settings:display",
+            "x-apple.systempreferences:com.apple.preference.general",
         ] {
             let e = match p.add_alias(bad, &target) {
                 Ok(()) => panic!("保留词 {bad:?} 竟然允许绑定"),
                 Err(e) => e,
             };
             assert!(matches!(e, PrefError::ReservedWord(_)), "{bad}: {e:?}");
+        }
+        // `ms-settings:` 是 Windows 专有入口：只有 Windows 才算保留词（没有入口的平台不该
+        // 被当成入口挡掉合法绑定词）。
+        #[cfg(windows)]
+        {
+            let e = p.add_alias("ms-settings:display", &target).unwrap_err();
+            assert!(matches!(e, PrefError::ReservedWord(_)), "{e:?}");
         }
         // 隐藏目标不能绑定
         p.hide("app:aaa");

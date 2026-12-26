@@ -1072,22 +1072,40 @@ mod tests {
     #[test]
     fn pin_outranks_query_learning_in_search() {
         let d = data();
-        // 找两条 App 结果做夹具（依赖本机索引；没有就跳过）
+        // 找两条 App 结果做夹具（依赖本机索引；没有就跳过）。
+        // 固定只在**同匹配等级**组内抬升（`raise_to_group_head`），所以两条夹具必须
+        // 来自同一个 reason 组；不同平台/机器上同名应用可能落在不同等级
+        // （macOS 上 `aDrive` 是 prefix、`Photo Booth` 是 word_start）。
         let hits = d.search("a", Some(50));
         let apps: Vec<_> = hits
             .iter()
             .filter(|h| h.kind == efto_core::ItemKind::App)
             .cloned()
             .collect();
-        if apps.len() < 2 {
-            println!("本机没有两条可匹配 'a' 的应用，跳过");
+        let group: Vec<_> = apps
+            .iter()
+            .find_map(|h| {
+                let same: Vec<_> = apps
+                    .iter()
+                    .filter(|o| o.reason == h.reason && o.id != h.id)
+                    .cloned()
+                    .collect();
+                (!same.is_empty()).then(|| {
+                    let mut v = vec![h.clone()];
+                    v.extend(same);
+                    v
+                })
+            })
+            .unwrap_or_default();
+        if group.len() < 2 {
+            println!("本机没有同匹配等级的两条 'a' 应用，跳过");
             return;
         }
-        let target = apps.last().unwrap().clone();
+        let target = group.last().unwrap().clone();
         // 让另一个目标被"学习"很多次
         d.settings.lock().query_learning_enabled = true;
         for _ in 0..5 {
-            d.record_query_success("a", &apps[0].id);
+            d.record_query_success("a", &group[0].id);
         }
         // 固定 target 为 "a" 的首选
         {
@@ -1095,15 +1113,16 @@ mod tests {
             p.add_pin("a", &target).unwrap();
         }
         let hits2 = d.search("a", Some(50));
-        let first_app = hits2
+        // 只比该 reason 组内的最前一行（其它等级的 App 行在固定范围之外）
+        let first_in_result = hits2
             .iter()
-            .find(|h| h.kind == efto_core::ItemKind::App)
-            .cloned();
-        let first_app = first_app.expect("应有 App 结果");
+            .find(|h| h.kind == efto_core::ItemKind::App && h.reason == target.reason)
+            .cloned()
+            .expect("应有同等级 App 结果");
         assert_eq!(
-            first_app.id, target.id,
+            first_in_result.id, target.id,
             "显式固定必须优先于习惯学习（学习把 {} 计了 5 次）",
-            apps[0].id
+            group[0].id
         );
     }
 

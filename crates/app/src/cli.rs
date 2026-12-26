@@ -977,7 +977,12 @@ fn cmd_index(settings: &Settings, f: &CliFlags) -> i32 {
     let (index, report) = Indexer::build(settings, &usage);
     let _ = Indexer::save_cache(&index, &report);
     let registry = discover_plugins(settings);
-    let raw = report.start_menu + report.desktop + report.registry + report.dir_scan + report.system;
+    let raw = report.start_menu
+        + report.desktop
+        + report.registry
+        + report.app_bundle
+        + report.dir_scan
+        + report.system;
     if f.as_json {
         let dirs: Vec<String> = effective_dirs(settings)
             .iter()
@@ -994,6 +999,7 @@ fn cmd_index(settings: &Settings, f: &CliFlags) -> i32 {
                     "start_menu": report.start_menu,
                     "desktop": report.desktop,
                     "registry": report.registry,
+                    "app_bundle": report.app_bundle,
                     "dir_scan": report.dir_scan,
                     "system": report.system,
                 },

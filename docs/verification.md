@@ -3848,3 +3848,65 @@ scripts/verify.ps1                              -> ALL CHECKS PASSED
   `MODELS ["mimo"] default=model-mwk33prq-1`（已删探针目录与授权记录）。
 - 数据侧按用户确认用 `efto-cli plugin-grant` 批准 11 个待确认插件；`ai-chat` 改完插件后按新摘要重新批准。
 - 未验证：真实 GUI 重启后的下拉恢复与「模型不可用」提示呈现；授权表只在宿主启动时载入，需重启 efto。
+## 2026-12-26 批次 macOS 复跑（Apple Silicon / macOS 14.6.1）
+
+拉取 `2b623af`、`e5a53bc` 后在 macOS 上实跑；先修三处 mac 侧编译/测试失败（见
+`.agents/notes/implemented/bug-fix/2026-12-26-macos-build-and-tests.md`）。
+
+```text
+bash scripts/cargo.sh "build -p efto-app"              -> 通过
+bash scripts/cargo.sh "test --workspace"               -> efto-app 243 passed / 2 ignored、efto-core 391 passed、efto-jsrt 60 passed，0 failed
+bash scripts/verify.sh                                 -> ALL CHECKS PASSED（含 check-query-consistency 16 项、check-i18n 726 keys）
+node scripts/check-query-consistency.js                -> ALL 16 CHECKS PASSED
+node scripts/check-frontend.js / check-i18n.js         -> 通过
+node --test plugins/ai-chat/tests/agent.test.js        -> 22 通过（Homebrew node v26.8.1；TIMO 自带 bun 不支持）
+node plugins/markdown/tests/run-all.js                 -> 4/4 文件、69 项通过
+bash scripts/cargo.sh "test -p efto-core bench"        -> 9 passed；"test -p efto-app --lib perf" -> 3 passed
+bash scripts/cargo.sh "test -p efto-core learning"     -> 12 passed；"test -p efto-app --lib query_learning" -> 3 passed
+bash scripts/cargo.sh "test -p efto-core apps::watch"  -> 11 passed；"test -p efto-app --lib incremental" -> 1 passed
+bash scripts/cargo.sh "test -p efto-core placement"    -> 8 passed；"test -p efto-app --lib mainplacement" -> 2 passed
+bash scripts/cargo.sh "test -p efto-core context"      -> 8 passed；"test -p efto-app --lib universal" -> 6 passed、"--lib context" -> 2 passed
+bash scripts/cargo.sh "test -p efto-core plugin_view"  -> 5 passed；"test -p efto-app --lib plugin_view" -> 4 passed
+bash scripts/cargo.sh "test -p efto-core grant"        -> 7 passed；"test -p efto-core plugins::distribution" -> 9 passed
+bash scripts/cargo.sh "test -p efto-core actions"      -> 9 passed；"test -p efto-app --lib actions" -> 5 passed
+bash scripts/cargo.sh "test -p efto-core plugins::pipeline" -> 9 passed；"test -p efto-app --lib pipeline" -> 6 passed
+bash scripts/cargo.sh "test -p efto-core workflow"     -> 7 passed；"test -p efto-app --lib workflow" -> 4 passed
+bash scripts/cargo.sh "test -p efto-core portable"     -> 7 passed；"test -p efto-app --lib portable" -> 4 passed
+bash scripts/cargo.sh "test -p efto-core result_prefs" -> 10 passed；"test -p efto-app --lib state::" -> 14 passed
+bash scripts/cargo.sh "test -p efto-app --lib source"  -> 12 passed；"--lib host" -> 21 passed；"--lib windows" -> 9 passed
+bash scripts/cargo.sh "test -p efto-app --lib universal" -> 6 passed；"--lib fileapi" -> 4 passed
+bash scripts/cargo.sh "test -p efto-core search::service" -> 27 passed
+EFTO_PLUGIN_DIRS=plugins efto-cli index --json          -> {"apps":109,"raw":109,"sources":{"app_bundle":109,...}}（修掉 raw/sources 漏计 bundle）
+```
+
+CLI 实跑（macOS）：
+
+- 看门狗：探针插件 `exports.onPluginEnter = function () { while (true) {} }`，
+  `efto-cli plugin-run verify-loop go x --wait-ms 4500 --json` → 退出码 4、`"exec_timeout":true`、
+  错误「执行超时（看门狗：连续执行超过 3000ms），本次执行已终止」。
+- 权限：探针插件（`permissions:["clipboard"]`）未授权 → `GRANT denied: …权限 clipboard…尚未授权`；
+  `plugin-grant verify-grant2 --permissions clipboard` 后 → `GRANT copied`；改 main.js 内容后
+  → `GRANT denied`（旧授权不继承）；`--revoke` → `"revoked":true`；`plugin-grant --json` 列出
+  `pending_review`。
+- 脚手架：`plugin-init` 空目录成功（efto-plugin.json / main.ts / README.md / efto.d.ts / logo.png），
+  非空目录 `target_not_empty`；`plugin-check` 生成插件 `ok:true`，追加 `const enum Bad` 后
+  `main.ts: 不支持的语法…enum`；`plugin-dev --wait-ms 600` → `"reloaded":1,"instances":1`。
+- 工作流：`plugin-grant workflows --permissions context` 后 `plugin-run workflows wf --json`
+  退出 0，输出「在设置 → 工作流 里新建（1–10 步，每步一个 wf.* 动作）」；未授权时报
+  「权限 context（接收宿主传入的选中内容 / 默认输出上下文）尚未授权」。
+- 官方三件套 `plugin-check`（timestamp-ts / text-beautify / markdown）全部 `ok:true`；打包脚本
+  `scripts/package-plugins.ps1` 是 PowerShell，本机无 pwsh 未跑。
+- 性能基线：`EFTO_PERF_PROBE=1 efto-cli bench --json --samples 20 --warmup 3 --cold 5 --plugin reuse`
+  → cache_to_searchable p50 8.4ms / p95 10.0ms（预算 500）、input_to_frame p50 1.3ms / p95 1.4ms
+  （预算 50）、plugin_first p95 0.52ms、plugin_reuse p95 0.0024ms，over_budget_groups=0，
+  `probe_enabled:true`、`samples_written:60`、`untested:["wake_to_focus"]`；
+  `bench --probe off` → `probe_enabled:false`、`samples_written:0`。
+
+### 未验证 / 未适配
+
+- `spawn_index_watch` 在 mac 上没有监听 `.app` bundle 目录（`/Applications`、`/System/Applications`、
+  `~/Applications`）：`/Applications` 里新增/删除 `.app` 不会触发增量重建，仍靠定时全量；
+  该条在 `docs/macos-parity-todo.md` 保持「待适配」。
+- 打包脚本 `scripts/package-plugins.ps1` 需 pwsh，本机未跑（官方插件集合一条保持「待适配」）。
+- 各设置页/菜单/窗口的 GUI 目视（Tab 菜单、结果偏好、工作流、插件视图、插件来源、配置迁移、
+  AI 对话「模型不可用」提示）均未在本轮做。

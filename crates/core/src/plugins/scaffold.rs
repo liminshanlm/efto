@@ -13,10 +13,14 @@ use crate::error::CoreError;
 /// 规则：取最后一段路径、小写化、非字母数字（含中文）保留、其余折成 `-`，首尾 `-` 去掉；
 /// 空结果回落 `my-plugin`。与注册表的 id 归一化（`sanitize_key` 风格）保持一致。
 pub fn plugin_name_from_dir(dir: &str) -> String {
-    let base = Path::new(dir)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| dir.to_string());
+    // 同时按 `/` 与 `\` 切：插件名派生不该随宿主平台变（macOS 上把 Windows
+    // 路径 `C:\Users\a\My First Plugin` 当整段，会导出 `c-users-a-my-first-plugin`）。
+    let base = dir
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_string();
     let mut out = String::new();
     let mut last_dash = true;
     for ch in base.trim().chars().flat_map(|c| c.to_lowercase()) {
