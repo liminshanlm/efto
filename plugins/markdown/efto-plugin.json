@@ -1,7 +1,7 @@
 {
   "name": "markdown",
   "version": "0.3.0",
-  "permissions": ["clipboard"],
+  "permissions": ["clipboard", "file"],
   "engines": { "efto": ">=0.1.0" },
   "description": "Markdown 文档阅读与编辑：文档/编辑/源码三模式、目录与 scrollspy、代码高亮与复制、文内查找、阅读设置、自动保存与外部自动重载、导出 HTML 与打印",
   "main": "main.js",

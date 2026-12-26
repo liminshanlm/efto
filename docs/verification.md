@@ -3910,3 +3910,60 @@ CLI 实跑（macOS）：
 - 打包脚本 `scripts/package-plugins.ps1` 需 pwsh，本机未跑（官方插件集合一条保持「待适配」）。
 - 各设置页/菜单/窗口的 GUI 目视（Tab 菜单、结果偏好、工作流、插件视图、插件来源、配置迁移、
   AI 对话「模型不可用」提示）均未在本轮做。
+
+## markdown 插件读取失败：清单漏声明 file 权限（2026-12-26）
+
+- 根因：`plugins/markdown/efto-plugin.json` 的 `permissions` 只有 `["clipboard"]`；UI 的
+  `host.file.read/write/saveAs` 与 `host.openExternal` 都归 `file` 权限，权限边界落地后，
+  打开 / 拖入文件、自动重载与导出都会收到「插件未在清单 permissions 里声明权限 file
+  （读写插件目录之外的文件（仅用户挑选或拖入的路径）），请求已拒绝」。
+- 改动：清单 `permissions` 改为 `["clipboard", "file"]`；`docs/official-plugins.md` 同步最小权限与
+  `plugin-grant` 示例。
+- 实跑：`efto-cli plugin-check plugins/markdown --json` → `ok:true`；
+  `efto-cli plugin-run markdown md hello --json` → `ok:true`（seed 事件）；
+  `node plugins/markdown/tests/run-all.js` → 4/4 文件通过（169 项）；
+  `node --check plugins/markdown/ui.js` 通过。
+- 数据侧：按新内容摘要用 `efto-cli plugin-grant markdown --permissions clipboard,file` 重新批准，
+  `markdown` 状态由待确认变为已确认。
+- 未验证：运行中的 efto 是 release 构建，授权表只在宿主启动时载入，需重启 efto 后再在 GUI 里
+  打开 / 拖入 md 文件确认。
+
+## 随附插件默认开放权限（2026-12-26）
+
+需求：随 efto 一起附带的插件默认开放它声明的权限，不需要用户手动确认（spec
+`docs/specs/2026-12-26-bundled-plugin-default-grants.md`）。
+
+- 判定：`PluginRegistry::bundled_plugin_ids()` 扫安装包内置目录（`Settings::bundled_plugin_dir()`）
+  得到随附插件 id 集合；命中的插件在没有用户记录时由 `GrantsFile::verdict_with_default(...)
+  default_open=true)` 直接放行清单声明的范围，未声明的能力仍是 `Undeclared`。
+- 撤销：`GrantsFile.revoked` 记一份撤销标记（跨内容摘要保持），`approve` 时清掉；
+  所以撤销过的随附插件重启后仍保持撤销，直到重新确认。
+- 展示：`list_plugin_grants` / `efto-cli plugin-grant` 输出 `default_granted` 与 `revoked`；
+  设置页对随附插件显示「默认开放」提示与标签，仍保留「撤销授权」按钮。
+- 清单补齐：`plugins/dev-tools/efto-plugin.json` 的 `permissions` 由 `[]` 改为
+  `["clipboard", "file"]`（它调用了 `copyText` / `pasteText` / `openExternal`）。
+
+验证证据：
+
+- 单测：`crates/core/src/plugins/grants.rs` 新增
+  `bundled_default_open_yields_to_revoke_and_stays_off_after_content_change`；
+  `crates/app/src/host.rs` 新增 `bundled_plugin_is_open_by_default_and_stays_revoked`；
+  `cargo test --workspace` 通过（app 212 / core 401 / jsrt 60，0 failed）。
+- 端到端：`scripts/verify.ps1` 新增「bundled plugin default grants」6 条检查全部 OK ——
+  列表标 `default_granted`、无记录时直接可用、撤销成功、撤销后新进程拒绝、
+  重新批准成功、重新批准后恢复。用户授权表在检查前后原样恢复（11 条记录不变）。
+- CLI 实测：清空 `markdown` / `translate` 记录后 `efto-cli plugin-run` 均 `ok:true`；
+  `efto-cli plugin-grant markdown --revoke --json` 写撤销标记后新进程调用
+  `copyText` 收到「权限 clipboard 尚未授权」；`--permissions clipboard` 重新批准后恢复。
+- 静态检查：`node scripts/check-i18n.js`（728 keys，两语言一致）、
+  `node scripts/check-frontend.js` 通过。
+- 顺带修掉既有失败：`scripts/verify.ps1` 的 `ReadOut` 与另外两处输出读取原先
+  `Get-Content -Raw` 未指定 `-Encoding UTF8`，在 Windows PowerShell 5.1（GBK 代码页）下
+  UTF-8 中文输出会把后面的 ASCII `enum` 吞掉，导致「enum was not rejected with a file
+  location」误报。三处补上 `-Encoding UTF8` 后 `scripts/verify.ps1` 整份
+  `ALL CHECKS PASSED`（脚本仍是纯 ASCII，0 个非 ASCII 字节）。
+
+未验证：
+
+- GUI 里设置 → 插件 的「默认开放」提示与撤销按钮未目视（需要重启 efto 才加载新构建）。
+- macOS 侧未复跑（清单里登记为「待同步」）。

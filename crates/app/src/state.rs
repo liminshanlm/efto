@@ -81,6 +81,9 @@ pub struct AppData {
     pub plugin_grants: Mutex<efto_core::plugins::GrantsFile>,
     /// 内容摘要缓存：插件 id → (根目录, 摘要)。根目录变了要重算。
     grant_digests: Mutex<std::collections::HashMap<String, (String, String)>>,
+    /// 随 efto 附带的插件 id 集合（默认开放其声明范围，见 spec 2026-12-26-bundled-plugin-default-grants）。
+    /// 进程内缓存：内置目录随安装包走，不随运行变化（`None` 表示还没扫过）。
+    bundled_ids: Mutex<Option<Vec<String>>>,
     /// 跨插件显式传递的待领取引用（一次性，60 秒有效）。
     pub pipeline: Mutex<efto_core::plugins::pipeline::OfferBoard>,
     /// 挂起的 `efto.pipeline.take`（等用户选定接收方）。
@@ -206,6 +209,7 @@ impl AppData {
             index_watch: Mutex::new(IndexWatchState::default()),
             plugin_grants: Mutex::new(grants),
             grant_digests: Mutex::new(std::collections::HashMap::new()),
+            bundled_ids: Mutex::new(None),
             pipeline: Mutex::new(efto_core::plugins::pipeline::OfferBoard::new()),
             pipeline_take: Mutex::new(None),
             result_prefs: Mutex::new(efto_core::result_prefs::ResultPrefs::load(
@@ -421,6 +425,27 @@ impl AppData {
             .lock()
             .insert(plugin.to_string(), (key, digest.clone()));
         digest
+    }
+
+    /// 随 efto 附带的插件 id 集合（进程内缓存；内置目录不存在时为空）。
+    fn bundled_ids(&self) -> Vec<String> {
+        let mut guard = self.bundled_ids.lock();
+        guard
+            .get_or_insert_with(efto_core::plugins::PluginRegistry::bundled_plugin_ids)
+            .clone()
+    }
+
+    /// 该插件是否随 efto 附带（按 id 命中随附插件集合，默认开放其声明范围）。
+    pub fn is_bundled_plugin(&self, plugin: &str) -> bool {
+        let id = plugin.to_ascii_lowercase();
+        self.bundled_ids().iter().any(|b| *b == id)
+    }
+
+    /// 测试用：直接指定随附插件集合（单测进程没有 exe 同级的 `plugins/`，
+    /// 也避免依赖用户的授权表内容）。
+    #[cfg(test)]
+    pub fn set_bundled_ids_for_test(&self, ids: &[&str]) {
+        *self.bundled_ids.lock() = Some(ids.iter().map(|s| s.to_ascii_lowercase()).collect());
     }
 
     /// 根目录内容变化后清掉摘要缓存（插件重载 / 目录变更时调用）。

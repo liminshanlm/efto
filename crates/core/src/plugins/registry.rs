@@ -62,6 +62,26 @@ impl PluginRegistry {
         Self::default()
     }
 
+    /// 随 efto 附带的插件 id 集合（安装包内置目录里能发现的插件，规范化成小写）。
+    ///
+    /// 只用来判定「这个插件是不是随附的」（spec 2026-12-26-bundled-plugin-default-grants）：
+    /// 只读清单 `name`，不算内容摘要、不看根目录 —— 开发机用户目录是指向仓库的联接、
+    /// 用户覆盖副本、从官方 zip 导入的同 id 插件都应命中。
+    /// 内置目录不存在（单测、`cargo run` 且 exe 同级无 `plugins/`）时返回空集合。
+    pub fn bundled_plugin_ids() -> Vec<String> {
+        let Some(dir) = crate::config::Settings::bundled_plugin_dir() else {
+            return Vec::new();
+        };
+        let mut ids: Vec<String> = PluginRegistry::discover(&[dir])
+            .plugins()
+            .iter()
+            .map(|d| d.id().to_ascii_lowercase())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// 在给定目录里找插件：目录本身是插件，或其一层子目录是插件。
     pub fn discover(dirs: &[PathBuf]) -> Self {
         let mut plugins = Vec::new();

@@ -1180,6 +1180,7 @@
   }
 
   // 权限区块：展示声明范围、待确认提示，并给出"授权 / 撤销"按钮。
+  // 随附插件（default_granted）没有用户记录时默认开放声明范围，不算待审，但仍可撤销。
   function grantsBlock(p) {
     var g = grantRows[p.id];
     if (!g) return '';
@@ -1195,7 +1196,11 @@
     }).join('');
     var review = g.pending_review
       ? '<div class="hint warn grant-review">' + esc(g.reason || '') + '</div>'
-      : '';
+      : (g.default_granted
+        ? '<div class="hint grant-review">' +
+          esc(T('settings.plugins.grantDefaultOpen', '随附插件：默认开放它声明的全部能力，无需手动确认；仍可撤销。')) +
+          '</div>'
+        : '');
     var actions = '';
     if (g.pending_review) {
       actions = '<button class="btn ghost plugin-grant-approve" data-plugin-grant="' + esc(p.id) + '">' +
@@ -1207,7 +1212,9 @@
     var declaredEmpty = !(g.declared || []).length;
     return '<details class="plugin-grants"><summary>' +
       esc(T('settings.plugins.grants', '权限')) +
-      (g.pending_review ? ' · ' + esc(T('settings.plugins.grantPending', '待确认')) : '') +
+      (g.pending_review
+        ? ' · ' + esc(T('settings.plugins.grantPending', '待确认'))
+        : (g.default_granted ? ' · ' + esc(T('settings.plugins.grantDefaultOpenTag', '默认开放')) : '')) +
       '</summary>' +
       review +
       (declaredEmpty

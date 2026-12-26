@@ -117,7 +117,8 @@ pub fn recheck(data: &Shared, action_id: &str, target_ok: bool) -> ExecCheck {
             let digest = data.grant_digest(plugin, &root);
             let grants = data.plugin_grants.lock();
             // 动作声明的权限必须真的在清单 permissions 里，且已批准 —— 复用同一条判定
-            let v = grants.verdict(plugin, &digest, &declared, perm);
+            let default_open = data.is_bundled_plugin(plugin);
+            let v = grants.verdict_with_default(plugin, &digest, &declared, perm, default_open);
             if v.is_allowed() {
                 Ok(())
             } else {

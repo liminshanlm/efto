@@ -35,6 +35,8 @@ pub struct CliHost {
     lines: std::sync::Mutex<Vec<String>>,
     /// 权限授权表（与 GUI 共用 `~/.efto/plugin-grants.json`）
     grants: efto_core::plugins::GrantsFile,
+    /// 随 efto 附带的插件 id 集合（默认开放其声明范围，见 spec 2026-12-26-bundled-plugin-default-grants）
+    bundled: std::sync::Mutex<Option<Vec<String>>>,
 }
 
 impl CliHost {
@@ -47,7 +49,16 @@ impl CliHost {
             grants: efto_core::plugins::GrantsFile::load(
                 &efto_core::fsutil::data_root().join("plugin-grants.json"),
             ),
+            bundled: std::sync::Mutex::new(None),
         }
+    }
+
+    /// 该插件是否随 efto 附带（按 id 命中随附插件集合）。
+    fn is_bundled(&self, plugin: &str) -> bool {
+        let mut guard = self.bundled.lock().unwrap_or_else(|p| p.into_inner());
+        let ids = guard.get_or_insert_with(efto_core::plugins::PluginRegistry::bundled_plugin_ids);
+        let id = plugin.to_ascii_lowercase();
+        ids.iter().any(|b| *b == id)
     }
 
     fn add_root(&self, plugin: &str, root: PathBuf) {
@@ -111,7 +122,10 @@ impl CliHost {
         .map(|m| m.permissions)
         .unwrap_or_default();
         let digest = efto_core::plugins::grants::content_digest(&root);
-        let v = self.grants.verdict(plugin, &digest, &declared, perm);
+        let default_open = self.is_bundled(plugin);
+        let v = self
+            .grants
+            .verdict_with_default(plugin, &digest, &declared, perm, default_open);
         if v.is_allowed() {
             Ok(())
         } else {
@@ -1422,21 +1436,34 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
         let mut registry = PluginRegistry::discover(&settings.effective_plugin_dirs());
         registry.set_disabled(&settings.disabled_plugins);
         let grants = efto_core::plugins::GrantsFile::load(&path);
+        let bundled = efto_core::plugins::PluginRegistry::bundled_plugin_ids();
         let rows: Vec<Value> = registry
             .plugins()
             .iter()
             .map(|d| {
                 let pid = d.id();
                 let digest = efto_core::plugins::grants::content_digest(&d.root);
-                let granted = grants.granted_of(&pid, &digest);
+                let default_granted = bundled.iter().any(|b| *b == pid.to_ascii_lowercase());
+                let granted = grants.effective_granted(
+                    &pid,
+                    &digest,
+                    &d.manifest.permissions,
+                    default_granted,
+                );
+                let pending_review = !d.manifest.permissions_declared
+                    || grants.is_revoked(&pid)
+                    || (!default_granted
+                        && (grants.has_stale(&pid, &digest)
+                            || (!d.manifest.permissions.is_empty()
+                                && grants.find(&pid, &digest).is_none())));
                 json!({
                     "plugin": pid,
                     "declared": d.manifest.permissions.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
                     "declared_present": d.manifest.permissions_declared,
                     "granted": granted.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
-                    "pending_review": !d.manifest.permissions_declared
-                        || grants.has_stale(&pid, &digest)
-                        || (!d.manifest.permissions.is_empty() && grants.find(&pid, &digest).is_none()),
+                    "default_granted": default_granted,
+                    "revoked": grants.is_revoked(&pid),
+                    "pending_review": pending_review,
                 })
             })
             .collect();
@@ -1449,7 +1476,15 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
                     r["plugin"].as_str().unwrap_or("?"),
                     r["declared"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
                     r["granted"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
-                    if r["pending_review"].as_bool().unwrap_or(false) { "待确认" } else { "已确认" },
+                    if r["revoked"].as_bool().unwrap_or(false) {
+                        "已撤销"
+                    } else if r["pending_review"].as_bool().unwrap_or(false) {
+                        "待确认"
+                    } else if r["default_granted"].as_bool().unwrap_or(false) {
+                        "随附默认开放"
+                    } else {
+                        "已确认"
+                    },
                 );
             }
         }

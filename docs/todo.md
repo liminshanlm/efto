@@ -24,6 +24,8 @@
 | 16 | 3 | P2 | [插件来源、分发与更新](specs/2026-12-26-plugin-distribution.md)（已完成，status: done） | 14 |
 | 17 | 3 | P2 | [配置迁移与跨平台兼容](specs/2026-12-26-settings-portability.md)（已完成，status: done） | 9 |
 
+后续增补（不在上述分派里）：[随附插件默认开放权限](specs/2026-12-26-bundled-plugin-default-grants.md)（已完成，status: done，2026-12-26）。
+
 ## 早期候选池
 
 - **Date**: 2026-11-19

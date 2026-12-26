@@ -22,7 +22,9 @@ use crate::windows;
 
 /// 权限放行判定（纯函数，供 `TauriHost::check_permission` 与单测共用）。
 ///
-/// `declared` 是清单声明的权限，`grants` 是当前授权表，`digest` 是插件当前内容摘要。
+/// `declared` 是清单声明的权限，`grants` 是当前授权表，`digest` 是插件当前内容摘要，
+/// `default_open` = 该插件随 efto 附带、无用户记录时默认开放声明范围
+/// （spec 2026-12-26-bundled-plugin-default-grants）。
 /// 返回 `Ok(())` 或带可操作提示的拒绝原因。
 pub fn permission_verdict(
     plugin: &str,
@@ -31,11 +33,12 @@ pub fn permission_verdict(
     grants: &efto_core::plugins::GrantsFile,
     module: &str,
     method: &str,
+    default_open: bool,
 ) -> Result<(), String> {
     let Some(perm) = efto_core::plugins::grants::permission_for(module, method) else {
         return Ok(());
     };
-    let v = grants.verdict(plugin, digest, declared, perm);
+    let v = grants.verdict_with_default(plugin, digest, declared, perm, default_open);
     if v.is_allowed() {
         Ok(())
     } else {
@@ -632,8 +635,17 @@ impl TauriHost {
                 .unwrap_or_default()
         };
         let digest = data.grant_digest(plugin, &root);
+        let default_open = data.is_bundled_plugin(plugin);
         let grants = data.plugin_grants.lock();
-        permission_verdict(plugin, &digest, &declared, &grants, module, method)
+        permission_verdict(
+            plugin,
+            &digest,
+            &declared,
+            &grants,
+            module,
+            method,
+            default_open,
+        )
     }
 
     fn show_plugin_ui(&self, plugin: &str, options: &Value) -> Result<(), String> {
@@ -956,7 +968,7 @@ mod tests {
                 "{module}.{method} 的权限归属丢了"
             );
             // 1) 缺声明 → 拒绝（提示未声明）
-            let e = permission_verdict("p", digest, &[], &GrantsFile::default(), module, method)
+            let e = permission_verdict("p", digest, &[], &GrantsFile::default(), module, method, false)
                 .unwrap_err();
             assert!(e.contains("未在清单"), "{module}.{method}: {e}");
             // 2) 声明了但没批准 → 拒绝（提示尚未授权）
@@ -968,21 +980,27 @@ mod tests {
                 &GrantsFile::default(),
                 module,
                 method,
+                false,
             )
             .unwrap_err();
             assert!(e.contains("尚未授权"), "{module}.{method}: {e}");
             // 3) 批准后 → 允许
             let mut g = GrantsFile::default();
             g.approve("p", digest, &declared, 1).unwrap();
-            assert!(permission_verdict("p", digest, &declared, &g, module, method).is_ok());
+            assert!(permission_verdict("p", digest, &declared, &g, module, method, false).is_ok());
             // 4) 撤销后 → 再次拒绝
             g.revoke("p");
-            let e = permission_verdict("p", digest, &declared, &g, module, method).unwrap_err();
+            let e = permission_verdict("p", digest, &declared, &g, module, method, false).unwrap_err();
             assert!(e.contains("尚未授权"), "{module}.{method}: {e}");
         }
         // 不需要授权的能力始终放行（没授权记录也过）
-        assert!(permission_verdict("p", digest, &[], &GrantsFile::default(), "db", "get").is_ok());
-        assert!(permission_verdict("p", digest, &[], &GrantsFile::default(), "notify", "show").is_ok());
+        assert!(
+            permission_verdict("p", digest, &[], &GrantsFile::default(), "db", "get", false).is_ok()
+        );
+        assert!(
+            permission_verdict("p", digest, &[], &GrantsFile::default(), "notify", "show", false)
+                .is_ok()
+        );
     }
 
     /// UI 通道专用能力（file.*）与 JS 通道用同一张权限表 —— 不存在「JS 拦了 UI 没拦」。
@@ -1005,16 +1023,49 @@ mod tests {
         let declared = vec![Permission::Network, Permission::Clipboard];
         let mut g = GrantsFile::default();
         g.approve("p", "d1", &declared, 1).unwrap();
-        assert!(permission_verdict("p", "d1", &declared, &g, "ai", "chat").is_ok());
+        assert!(permission_verdict("p", "d1", &declared, &g, "ai", "chat", false).is_ok());
         // 内容变了：旧授权不继承
-        let e = permission_verdict("p", "d2", &declared, &g, "ai", "chat").unwrap_err();
+        let e = permission_verdict("p", "d2", &declared, &g, "ai", "chat", false).unwrap_err();
         assert!(e.contains("重新确认"), "{e}");
-        assert!(permission_verdict("p", "d2", &declared, &g, "system", "copyText").is_err());
+        assert!(permission_verdict("p", "d2", &declared, &g, "system", "copyText", false).is_err());
         // 重新批准（新摘要）后恢复
         g.approve("p", "d2", &declared, 2).unwrap();
-        assert!(permission_verdict("p", "d2", &declared, &g, "ai", "chat").is_ok());
-        assert!(permission_verdict("p", "d2", &declared, &g, "system", "copyText").is_ok());
+        assert!(permission_verdict("p", "d2", &declared, &g, "ai", "chat", false).is_ok());
+        assert!(permission_verdict("p", "d2", &declared, &g, "system", "copyText", false).is_ok());
         // 旧摘要的授权已不存在（不会反向兼容）
-        assert!(permission_verdict("p", "d1", &declared, &g, "ai", "chat").is_err());
+        assert!(permission_verdict("p", "d1", &declared, &g, "ai", "chat", false).is_err());
+    }
+
+    /// 随附插件默认开放（spec 2026-12-26-bundled-plugin-default-grants）：
+    /// 无记录直接放行；未声明仍拒绝；用户撤销后保持撤销；第三方插件不受影响。
+    #[test]
+    fn bundled_plugin_is_open_by_default_and_stays_revoked() {
+        use efto_core::plugins::grants::{GrantsFile, Permission};
+        let declared = vec![Permission::Clipboard, Permission::File];
+        let mut g = GrantsFile::default();
+        // 随附插件无记录 → 声明范围直接可用
+        assert!(
+            permission_verdict("markdown", "d1", &declared, &g, "system", "copyText", true).is_ok()
+        );
+        assert!(permission_verdict("markdown", "d1", &declared, &g, "file", "read", true).is_ok());
+        // 未声明的能力仍然拒绝（默认开放只覆盖声明范围）
+        let e = permission_verdict("markdown", "d1", &declared, &g, "efto", "exec", true)
+            .unwrap_err();
+        assert!(e.contains("未在清单"), "{e}");
+        // 第三方插件（default_open=false）仍要用户确认
+        let e = permission_verdict("third", "d1", &declared, &g, "system", "copyText", false)
+            .unwrap_err();
+        assert!(e.contains("尚未授权"), "{e}");
+        // 撤销后即使默认开放也拒绝，且换内容后保持撤销
+        g.revoke("markdown");
+        let e = permission_verdict("markdown", "d1", &declared, &g, "system", "copyText", true)
+            .unwrap_err();
+        assert!(e.contains("尚未授权"), "{e}");
+        assert!(
+            permission_verdict("markdown", "d2", &declared, &g, "file", "read", true).is_err()
+        );
+        // 重新确认后恢复
+        g.approve("markdown", "d2", &declared, 1).unwrap();
+        assert!(permission_verdict("markdown", "d2", &declared, &g, "file", "read", true).is_ok());
     }
 }

@@ -881,6 +881,10 @@ pub struct PluginGrantsView {
     pub declared: Vec<String>,
     /// 当前摘要下已批准的能力
     pub granted: Vec<String>,
+    /// 随 efto 附带、默认开放声明范围（无用户记录即放行）
+    pub default_granted: bool,
+    /// 用户显式撤销过（跨内容摘要保持，直到重新确认）
+    pub revoked: bool,
     /// 待审：没有声明任何权限，或内容变了需要重新确认
     pub pending_review: bool,
     /// 待审原因（面前展示的迁移说明）
@@ -919,8 +923,10 @@ pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
     };
     for (id, name, version, root, declared, declared_present) in descriptors {
         let digest = data.grant_digest(&id, &root);
+        let default_granted = data.is_bundled_plugin(&id);
         let grants = data.plugin_grants.lock();
-        let granted = grants.granted_of(&id, &digest);
+        let granted = grants.effective_granted(&id, &digest, &declared, default_granted);
+        let revoked = grants.is_revoked(&id);
         let stale = grants.has_stale(&id, &digest);
         let has_record = grants.find(&id, &digest).is_some();
         // 待审的三种情形：
@@ -932,6 +938,14 @@ pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
                 true,
                 "旧版插件未声明 permissions：先在清单里按需列出能力（迁移说明：network / exec / file / clipboard / context / ui），再在 设置 → 插件 确认范围；在此之前它的受控能力一律被拒绝，不会静默放行".to_string(),
             )
+        } else if revoked {
+            (
+                true,
+                "已撤销该插件的授权：重新勾选并确认后它的能力才可用".to_string(),
+            )
+        } else if default_granted {
+            // 随附插件默认开放声明范围，不算待审（内容变化也不要求重新确认）
+            (false, String::new())
         } else if stale {
             (
                 true,
@@ -953,6 +967,8 @@ pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
             digest,
             declared: declared.iter().map(|p| p.as_str().to_string()).collect(),
             granted: granted.iter().map(|p| p.as_str().to_string()).collect(),
+            default_granted,
+            revoked,
             pending_review,
             reason,
             scope: declared

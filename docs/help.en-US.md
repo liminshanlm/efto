@@ -147,13 +147,16 @@ The default panel (empty input) contains "Recent" and "Favorite tools":
 - Plugins can register dynamic results, open their own UI, and call `efto.*` capabilities (notifications, clipboard, files, HTTP, AI, …).
 - TypeScript is type-stripped only, with no runtime code generation: `enum`, value `namespace`, decorators, and JSX are rejected.
 - **Plugin permissions**: a plugin declares the controlled capabilities it needs in `permissions`
-  (`network`, `exec`, `file`, `clipboard`, `context`, `ui`). Settings -> Plugins has a
+  (`network`, `exec`, `file`, `clipboard`, `context`, `ui`). **Plugins bundled with efto are open
+  by default**: every capability they declare works right away, with no manual approval.
+  Settings -> Plugins has a
   "Permissions" section per plugin showing the requested scope and pending state; tick the ones
   you want and press "Approve selected scope". "Revoke grant" takes effect immediately. Grants
   are stored per plugin id plus a content digest, so **replacing the content under the same id
   never inherits the old grant** - you must re-confirm. Older plugins without a `permissions`
   field enter pending review with migration guidance and all their controlled capabilities are
-  refused (nothing is silently allowed).
+  refused (nothing is silently allowed). A bundled plugin is labelled "Open by default" and can
+  still be revoked; once revoked it stays revoked across restarts until you confirm it again.
 - **Plugin sources and updates**: plugins never touch the network by default. After you configure an
   HTTPS source in Settings -> Plugins -> Sources and updates and press "Check updates" it goes
   online; the source index is Ed25519-signed and verified with a pinned public key. Each available

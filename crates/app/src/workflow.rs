@@ -210,7 +210,8 @@ fn check_step_permission(data: &Shared, t: &Transform) -> Result<(), String> {
     };
     let digest = data.grant_digest(plugin, &root);
     let grants = data.plugin_grants.lock();
-    let v = grants.verdict(plugin, &digest, &declared, perm);
+    let default_open = data.is_bundled_plugin(plugin);
+    let v = grants.verdict_with_default(plugin, &digest, &declared, perm, default_open);
     if v.is_allowed() {
         Ok(())
     } else {
@@ -249,7 +250,25 @@ mod tests {
     }
 
     fn shared() -> Arc<crate::state::AppData> {
-        Arc::new(crate::state::AppData::new(Arc::new(NullHost)))
+        let data = Arc::new(crate::state::AppData::new(Arc::new(NullHost)));
+        // 单测进程的 exe 不在安装布局里，内置目录探不到；显式声明随附集合并清掉
+        // 授权记录，模拟「随附插件、没有用户记录」的默认开放场景
+        data.set_bundled_ids_for_test(&["workflows"]);
+        let mut g = data.plugin_grants.lock();
+        g.grants.retain(|x| x.plugin != "workflows");
+        g.revoked.retain(|p| p != "workflows");
+        drop(g);
+        data
+    }
+
+    /// 仅内存里清掉 workflows 插件的授权记录（不碰用户的 `plugin-grants.json`）。
+    ///
+    /// 随附插件（仓库 `plugins/workflows` 就在随附目录里）默认开放 `context` 权限，
+    /// 所以"未授权/撤权"必须显式改内存状态才成立（spec 2026-12-26-bundled-plugin-default-grants）。
+    fn reset_workflows_grant_in_memory(data: &crate::state::AppData) {
+        let mut g = data.plugin_grants.lock();
+        g.grants.retain(|x| x.plugin != "workflows");
+        g.revoked.retain(|p| p != "workflows");
     }
 
     /// 测试会碰真实的 `~/.efto/workflows.json`：进入前备份、退出前还原，
@@ -307,9 +326,13 @@ mod tests {
         let data = shared();
         let wf = save_workflow(&data, &two_step()).unwrap();
         assert_eq!(wf.name, "整理文本");
-        let out = run_workflow(&data, "整理文本");
-        // 权限未获批 → 第一步就被拒（这是"撤权"路径；先看无权限时的行为）
-        assert!(out.is_err() || !out.unwrap().ok);
+        // 随附 workflows 插件默认开放 context 权限：没有用户记录时也应直接跑通
+        reset_workflows_grant_in_memory(&data);
+        if data.plugin_root("workflows").is_some() {
+            let out = run_workflow(&data, "整理文本").unwrap();
+            assert!(out.ok, "随附 workflows 插件应默认可用: {:?}", out.steps);
+            assert_eq!(out.output, "HELLO");
+        }
         // 落盘后读回：配置仍在（等价于重启）
         let store = data.workflows.lock().clone();
         store.save().unwrap();
@@ -382,6 +405,9 @@ mod tests {
             }),
         )
         .unwrap();
+        // 显式撤掉授权（仅内存）：默认开放被撤销压过 → 第一步就停
+        reset_workflows_grant_in_memory(&data);
+        data.plugin_grants.lock().revoke("workflows");
         let out = run_workflow(&data, "三步").unwrap();
         assert!(!out.ok);
         assert_eq!(out.steps.len(), 1, "未授权时只应有失败的第一步: {:?}", out.steps);

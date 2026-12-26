@@ -401,6 +401,8 @@
   "settings.plugins.grantApprove": "Approve selected scope",
   "settings.plugins.grantRevoke": "Revoke grant",
   "settings.plugins.grantNone": "This plugin declares no controlled capabilities",
+  "settings.plugins.grantDefaultOpen": "Bundled plugin: all capabilities it declares are open by default, no manual approval needed. You can still revoke them.",
+  "settings.plugins.grantDefaultOpenTag": "Open by default",
   "settings.toast.grantsApproved": "Grant saved",
   "settings.toast.grantsRevoked": "Grant revoked",
   "settings.plugins.cmdAliasPlaceholder": "Custom trigger (optional)",

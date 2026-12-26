@@ -401,6 +401,8 @@
   "settings.plugins.grantApprove": "确认授权所选范围",
   "settings.plugins.grantRevoke": "撤销授权",
   "settings.plugins.grantNone": "该插件未声明需要任何受控能力",
+  "settings.plugins.grantDefaultOpen": "随附插件：默认开放它声明的全部能力，无需手动确认；仍可撤销。",
+  "settings.plugins.grantDefaultOpenTag": "默认开放",
   "settings.toast.grantsApproved": "已保存授权",
   "settings.toast.grantsRevoked": "已撤销授权",
   "settings.plugins.cmdAliasPlaceholder": "自定义触发词（可选）",

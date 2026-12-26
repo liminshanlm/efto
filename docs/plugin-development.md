@@ -42,7 +42,7 @@ my-plugin/
 | `cmds[].platform` | 同插件级 `platform`，只限定这一条 cmd 的可见性 |
 | `fileTypes` | 可打开的扩展名数组，例如 `["md", "markdown"]`。宿主统一成小写、去掉前导点，用于系统「打开方式」与 `efto.exe --open-file` 路由；不写表示不参与 |
 | `engines.efto` | 宿主版本要求，例如 `">=0.1.0"`。只支持单条比较 `>=` `>` `<=` `<` `=`（省略操作符等价 `=`，可写 `x.y` 缺省段按 0）；`^`/`~`/`||` 等写法会被判为不兼容并报错。不写表示不限制。**不满足时插件仍出现在 `cli plugins`（标注"宿主版本不匹配"），但不进搜索、不能被唤起**，`plugin-run` 报 `host_version_mismatch` |
-| `permissions` | 需要的宿主能力，例如 `["network", "clipboard"]`。**不写 = 旧版插件（待审）**：受控能力一律被拒绝，直到在清单里声明并在 设置 → 插件 里确认。显式写 `[]` = 声明"不需要任何受控能力"（不是待审）。未知取值会**直接让清单解析失败** |
+| `permissions` | 需要的宿主能力，例如 `["network", "clipboard"]`。**不写 = 旧版插件（待审）**：受控能力一律被拒绝，直到在清单里声明并在 设置 → 插件 里确认。显式写 `[]` = 声明"不需要任何受控能力"（不是待审）。随 efto 一起分发的插件（安装包内置目录里的 id）**默认开放**其声明范围，不用手动确认。未知取值会**直接让清单解析失败** |
 | `actions` | 结果动作声明（spec 2026-12-26-unified-actions），宿主**只读清单不运行插件**：`[{ "id": "file.shred", "title": "彻底删除", "targets": ["file"], "permission": "exec" }]`。用户执行时 `onPluginEnter` 收到 `code = "action:<id>"`、`payload` 为目标载荷。`id` 必须全局唯一（与内置或其它插件重复会被拒绝注册） |
 | `accepts` | 接受哪些跨插件传递的内容类型（`text` / `file` / `image`，spec 2026-12-26-plugin-pipeline）。空/不写 = 不接受任何传递（不会出现在「下一步」候选里）。未知取值会让清单解析失败 |
 
@@ -116,14 +116,21 @@ const got = await efto.pipeline.take(offer.id);   // → { type: 'text', text: '
 
 - **执行端统一拒绝**未声明、未授权、已撤销三种情况，错误文案各不相同（「未在清单声明」/
   「尚未授权」/「内容已变化需重新确认」），JS 通道与 UI IPC 通道走**同一张能力表**。
+- **随附插件默认开放**（spec 2026-12-26-bundled-plugin-default-grants）：随 efto 一起分发的
+  插件（安装包内置目录里的插件 id）不需要用户手动确认 —— 没有授权记录时直接放行清单声明的
+  全部能力。未声明的能力仍然拒绝。判定按 **插件 id**，与根目录无关。
 - 授权按 **插件 id + 内容摘要** 保存（`~/.efto/plugin-grants.json`）。**同 id 但内容变了绝不继承旧授权** ——
   升级/被替换后必须重新确认。摘要是清单与源文件的 sha256（跳过隐藏文件与 `node_modules`）。
 - 旧插件（清单里**没写** `permissions` 字段）进入待审状态，设置页给出迁移说明
   （`declared_present=false`），不会静默全放行。
+- **撤销压过默认开放**：撤销会在 `plugin-grants.json` 里留一条 `revoked` 标记（跨内容摘要保持），
+  随附插件撤销后重启仍保持撤销，直到重新确认（`plugin-grant <id> --permissions …` 或设置页确认）
+  才恢复；第三方插件撤销同理。
 - **非交互 CLI 不弹窗、不挂起**：无授权直接返回明确错误并提示去设置页确认或用
   `efto-cli plugin-grant <id> --permissions a,b` 批准。
 - 授权管理：设置 → 插件 的「权限」区块逐项勾选后「确认授权所选范围」/「撤销授权」；
-  CLI 为 `plugin-grant`（无参数列出全部，`--permissions` 批准，`--revoke` 撤销）。
+  CLI 为 `plugin-grant`（无参数列出全部，含 `default_granted` / `revoked` 字段；
+  `--permissions` 批准，`--revoke` 撤销）。随附插件在设置页显示「默认开放」，仍可撤销。
 - 不受控的通道（明确列出）：DB / KV、`efto.output`、`notify`、`ui.showUI` / `ipcMessage` /
   `postMessage`、`module.resolve`、`search.setItems`、`broadcast`、`getPath` 等 —— 这些默认放行，
   其中的原生能力（exec / node / python / hosts / 文件读写 / AI）**已经**按上表受控。

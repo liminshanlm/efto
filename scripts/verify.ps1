@@ -69,7 +69,10 @@ function Run([string[]]$cliArgs, [string]$outFile) {
 }
 
 function ReadOut([string]$outFile) {
-  if (Test-Path -LiteralPath $outFile) { return [string](Get-Content -LiteralPath $outFile -Raw) }
+  # -Encoding UTF8 is required: cli prints UTF-8 JSON (with CJK text), and Windows
+  # PowerShell 5.1 otherwise decodes it as ANSI (GBK), which swallows ASCII tokens
+  # that follow a CJK run and makes substring assertions fail for the wrong reason.
+  if (Test-Path -LiteralPath $outFile) { return [string](Get-Content -LiteralPath $outFile -Raw -Encoding UTF8) }
   return ''
 }
 
@@ -500,6 +503,94 @@ if ($code -eq 0 -and $text -match 'verify-grant' -and $text -match 'pending_revi
   $fail++
   Write-Host "  FAIL (exit $code)" -ForegroundColor Red
 }
+
+# Bundled plugins (ids discovered in the installed plugin dir next to the exe)
+# are open by default: no grant record is needed, the declared scope just works,
+# and a revoke keeps them off across restarts until they are approved again.
+# The probe reuses a bundled plugin id so the default-open rule applies, while
+# its body only calls the declared clipboard capability.
+Write-Host '==> bundled plugin default grants'
+$bundledProbe = Join-Path $work 'bundled-probe'
+if (Test-Path -LiteralPath $bundledProbe) { Remove-Item -Recurse -Force -LiteralPath $bundledProbe }
+New-Item -ItemType Directory -Force -Path $bundledProbe | Out-Null
+[System.IO.File]::WriteAllText(
+  (Join-Path $bundledProbe 'efto-plugin.json'),
+  '{"name":"text-beautify","version":"0.0.1","main":"main.js","permissions":["clipboard"]}',
+  $utf8NoBom)
+[System.IO.File]::WriteAllText(
+  (Join-Path $bundledProbe 'main.js'),
+  "exports.onPluginEnter = function () { try { efto.copyText('x'); console.log('BUNDLED copied'); } catch (e) { console.log('BUNDLED denied: ' + String(e)); } };",
+  $utf8NoBom)
+$savedDirs = $env:EFTO_PLUGIN_DIRS
+$env:EFTO_PLUGIN_DIRS = $bundledProbe + ';' + $savedDirs
+# Start from an empty grants file so no record exists for the bundled id.
+if (Test-Path -LiteralPath $grantsFile) { Remove-Item -Force -LiteralPath $grantsFile }
+# 1) List mode marks the bundled plugin as default-granted and not pending.
+$f = Join-Path $work 'bundled-list.txt'
+$code = Run @('plugin-grant', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"default_granted":true' -and $text -match '"plugin":"text-beautify"') {
+  Write-Host '  OK (list marks bundled plugins default_granted)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: bundled plugin not reported as default_granted (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# 2) No grant record: the declared capability works right away.
+$f = Join-Path $work 'bundled-open.txt'
+$code = Run @('plugin-run', 'text-beautify', 'go', 'x', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match 'BUNDLED copied' -and $text -notmatch 'BUNDLED denied') {
+  Write-Host '  OK (bundled plugin open by default)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: bundled plugin was refused without a grant record (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# 3) Revoke: the plugin must be refused in a fresh process (revoke wins over default-open).
+$f = Join-Path $work 'bundled-revoke.txt'
+$code = Run @('plugin-grant', 'text-beautify', '--revoke', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"revoked":true') {
+  Write-Host '  OK (bundled plugin revoked)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+$f = Join-Path $work 'bundled-revoked.txt'
+$code = Run @('plugin-run', 'text-beautify', 'go', 'x', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match 'BUNDLED denied' -and $text -notmatch 'BUNDLED copied') {
+  Write-Host '  OK (revoked bundled plugin stays refused)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: revoked bundled plugin was allowed again (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+# 4) Approving again clears the revoked marker and restores the capability.
+$f = Join-Path $work 'bundled-approve.txt'
+$code = Run @('plugin-grant', 'text-beautify', '--permissions', 'clipboard', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match '"ok":true') {
+  Write-Host '  OK (bundled plugin re-approved)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+$f = Join-Path $work 'bundled-restored.txt'
+$code = Run @('plugin-run', 'text-beautify', 'go', 'x', '--json') $f
+$text = ReadOut $f
+if ($code -eq 0 -and $text -match 'BUNDLED copied' -and $text -notmatch 'BUNDLED denied') {
+  Write-Host '  OK (re-approved bundled plugin works again)' -ForegroundColor Green
+} else {
+  $fail++
+  Write-Host "  FAIL: re-approved bundled plugin was still refused (exit $code)" -ForegroundColor Red
+  Write-Host (([string]$text).Trim())
+}
+$env:EFTO_PLUGIN_DIRS = $savedDirs
+
 # Restore the user's grants file exactly as it was.
 if ($grantsBackup -ne '') {
   [System.IO.File]::WriteAllText($grantsFile, $grantsBackup, $utf8NoBom)
@@ -606,10 +697,10 @@ $null = $proc.WaitForExit(30000)
 $code = if ($proc.HasExited) { $proc.ExitCode } else { -1 }
 $env:RUST_LOG = $prev
 $text = ''
-if (Test-Path -LiteralPath $outFile) { $text = [string](Get-Content -LiteralPath $outFile -Raw) }
+if (Test-Path -LiteralPath $outFile) { $text = [string](Get-Content -LiteralPath $outFile -Raw -Encoding UTF8) }
 # tracing goes to stderr now (stdout must stay clean for --json); pid log lands there
 $errText = ''
-if (Test-Path -LiteralPath $errFile) { $errText = [string](Get-Content -LiteralPath $errFile -Raw) }
+if (Test-Path -LiteralPath $errFile) { $errText = [string](Get-Content -LiteralPath $errFile -Raw -Encoding UTF8) }
 Write-Host ([string]$text).Trim()
 $m = [regex]::Match($text + "`n" + $errText, 'pid=(\d+)')
 if ($m.Success) {

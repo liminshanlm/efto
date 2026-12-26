@@ -58,7 +58,7 @@ interface EftoManifestAction {
   title: string;
   /** 适用目标类型：app / file / window / selection */
   targets: Array<'app' | 'file' | 'window' | 'selection'>;
-  /** 执行所需能力（必须同时在清单 permissions 里声明并获批） */
+  /** 执行所需能力（必须同时在清单 permissions 里声明；随 efto 附带的插件默认获批，第三方插件需用户确认） */
   permission?: 'network' | 'exec' | 'file' | 'clipboard' | 'context' | 'ui';
   /** 可选说明 */
   hint?: string;

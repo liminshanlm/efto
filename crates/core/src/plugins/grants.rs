@@ -152,6 +152,14 @@ pub struct Grant {
 pub struct GrantsFile {
     #[serde(default)]
     pub grants: Vec<Grant>,
+    /// 用户显式撤销过的插件 id（跨内容摘要保持，直到重新确认；`approve` 会清掉）。
+    ///
+    /// 单独存一份的原因：撤销必须压过「随附插件默认开放」（spec
+    /// 2026-12-26-bundled-plugin-default-grants 行为约定 4）—— 只删记录的话，
+    /// 默认开放会在下一次判定里把权限又打开。
+    #[serde(default)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub revoked: Vec<String>,
 }
 
 /// 授权判定结果。
@@ -288,6 +296,11 @@ impl GrantsFile {
             .any(|g| g.plugin == plugin && g.digest != digest)
     }
 
+    /// 该插件是否被用户显式撤销过（跨内容摘要保持）。
+    pub fn is_revoked(&self, plugin: &str) -> bool {
+        self.revoked.iter().any(|p| p == plugin)
+    }
+
     /// 判定某个权限是否可用。
     pub fn verdict(
         &self,
@@ -295,6 +308,21 @@ impl GrantsFile {
         digest: &str,
         declared: &[Permission],
         perm: Permission,
+    ) -> Verdict {
+        self.verdict_with_default(plugin, digest, declared, perm, false)
+    }
+
+    /// 判定某个权限是否可用，`default_open=true` 表示该插件随 efto 附带、默认开放其声明范围。
+    ///
+    /// 默认开放只补「没有任何可用记录」那一种情形：用户显式撤销过（`revoked`）仍然拒绝，
+    /// 当前摘要下有记录时一律按记录（可以只开放子集）。
+    pub fn verdict_with_default(
+        &self,
+        plugin: &str,
+        digest: &str,
+        declared: &[Permission],
+        perm: Permission,
+        default_open: bool,
     ) -> Verdict {
         if !declared.contains(&perm) {
             return Verdict::Undeclared(perm);
@@ -308,7 +336,9 @@ impl GrantsFile {
                 }
             }
             None => {
-                if self.has_stale(plugin, digest) {
+                if default_open && !self.is_revoked(plugin) {
+                    Verdict::Allowed
+                } else if self.has_stale(plugin, digest) {
                     Verdict::DigestChanged(perm)
                 } else {
                     Verdict::NotGranted(perm)
@@ -329,6 +359,8 @@ impl GrantsFile {
         list.sort();
         list.dedup();
         self.grants.retain(|g| g.plugin != plugin);
+        // 重新确认即恢复：清掉撤销标记
+        self.revoked.retain(|p| p != plugin);
         self.grants.push(Grant {
             plugin: plugin.to_string(),
             digest: digest.to_string(),
@@ -338,11 +370,18 @@ impl GrantsFile {
         Ok(())
     }
 
-    /// 撤销某个插件的授权（整条删除）。返回是否真的删掉了。
+    /// 撤销某个插件的授权（删授权记录 + 留下撤销标记）。返回是否发生变化。
+    ///
+    /// 撤销标记让「随附插件默认开放」也压不过用户决定：重启、换内容都保持撤销，
+    /// 直到用户重新确认（`approve`）。
     pub fn revoke(&mut self, plugin: &str) -> bool {
-        let before = self.grants.len();
+        let had_record = self.grants.iter().any(|g| g.plugin == plugin);
         self.grants.retain(|g| g.plugin != plugin);
-        self.grants.len() != before
+        let newly_revoked = !self.is_revoked(plugin);
+        if newly_revoked {
+            self.revoked.push(plugin.to_string());
+        }
+        had_record || newly_revoked
     }
 
     /// 撤销单个能力（保留其它能力的授权）。返回是否变化。
@@ -362,6 +401,26 @@ impl GrantsFile {
         self.find(plugin, digest)
             .map(|g| g.granted.clone())
             .unwrap_or_default()
+    }
+
+    /// 展示与判定用的有效范围：有匹配记录按记录；否则随附插件默认开放声明范围；
+    /// 被撤销或第三方插件为未授权（空）。当前摘要下没有记录时，不再区分过期旧记录。
+    pub fn effective_granted(
+        &self,
+        plugin: &str,
+        digest: &str,
+        declared: &[Permission],
+        default_open: bool,
+    ) -> Vec<Permission> {
+        self.find(plugin, digest)
+            .map(|g| g.granted.clone())
+            .unwrap_or_else(|| {
+                if default_open && !self.is_revoked(plugin) {
+                    declared.to_vec()
+                } else {
+                    Vec::new()
+                }
+            })
     }
 }
 
@@ -516,5 +575,58 @@ mod tests {
             GrantsFile::load(&dir.path().join("nope.json")),
             GrantsFile::default()
         );
+    }
+
+    /// 随附插件默认开放（spec 2026-12-26-bundled-plugin-default-grants）：
+    /// 无记录时声明范围直接放行；未声明仍 Undeclared；撤销保持撤销；重新确认后恢复。
+    #[test]
+    fn bundled_default_open_yields_to_revoke_and_stays_off_after_content_change() {
+        let decl = perms(&["clipboard", "file"]);
+        let mut g = GrantsFile::default();
+        // 1) 没有记录 → 随附默认开放声明范围
+        assert_eq!(
+            g.verdict_with_default("markdown", "d1", &decl, Permission::File, true),
+            Verdict::Allowed
+        );
+        // 2) 未声明能力仍然 Undeclared（默认开放只覆盖声明过的范围）
+        assert_eq!(
+            g.verdict_with_default("markdown", "d1", &decl, Permission::Exec, true),
+            Verdict::Undeclared(Permission::Exec)
+        );
+        // 3) 第三方插件（default_open=false）没有默认开放
+        assert_eq!(
+            g.verdict_with_default("third", "d1", &decl, Permission::File, false),
+            Verdict::NotGranted(Permission::File)
+        );
+        // 4) 撤销：即使默认开放也拒绝，且换内容后仍保持撤销
+        assert!(g.revoke("markdown"));
+        assert_eq!(
+            g.verdict_with_default("markdown", "d1", &decl, Permission::File, true),
+            Verdict::NotGranted(Permission::File)
+        );
+        assert_eq!(
+            g.verdict_with_default("markdown", "d2", &decl, Permission::File, true),
+            Verdict::NotGranted(Permission::File)
+        );
+        assert!(g.revoked.contains(&"markdown".to_string()));
+        // 5) 重新确认后恢复，撤销标记被清掉
+        g.approve("markdown", "d2", &perms(&["clipboard"]), 1).unwrap();
+        assert!(!g.is_revoked("markdown"));
+        assert!(g
+            .verdict_with_default("markdown", "d2", &decl, Permission::Clipboard, true)
+            .is_allowed());
+        // 用户只确认了子集：没确认的 file 仍然拒绝（记录优先于默认开放）
+        assert_eq!(
+            g.verdict_with_default("markdown", "d2", &decl, Permission::File, true),
+            Verdict::NotGranted(Permission::File)
+        );
+        // 6) 展示口径：无记录时随附默认开放声明范围，撤销后为空
+        let empty = GrantsFile::default();
+        assert_eq!(
+            empty.effective_granted("markdown", "d1", &decl, true),
+            decl
+        );
+        assert!(empty.effective_granted("third", "d1", &decl, false).is_empty());
+        assert!(g.effective_granted("markdown", "d2", &decl, true) == perms(&["clipboard"]));
     }
 }
