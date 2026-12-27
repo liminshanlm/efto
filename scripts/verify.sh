@@ -174,15 +174,15 @@ fi
 # [win] hosts 插件读原生 hosts 能力（写入要 UAC 提权）——mac 上是 v1.5，SKIP
 Check 'plugin-run: hosts plugin reads native capability' 0 plugin-run hosts hosts hosts
 
-# translate：空载荷给出内联提示（证明插件加载 + efto.output 通路），不碰网络
+# translate：空载荷初始化专用窗口（证明插件加载 + UI 状态通路），不碰网络
 Step 'plugin-run: translate with empty payload'
 f="$work/translate-empty.txt"
 code=$(Run "$f" plugin-run translate fy)
 text=$(cat "$f")
-if [ "$code" = "0" ] && echo "$text" | grep -qi 'hello world'; then
-  echo '  OK (inline hint via efto.output)'
+if [ "$code" = "0" ] && echo "$text" | grep -q 'page:translation' && echo "$text" | grep -q 'languages'; then
+  echo '  OK (translation workspace initialized)'
 else
-  fail=$((fail + 1)); echo "  FAIL: expected the inline 'input text' hint"
+  fail=$((fail + 1)); echo '  FAIL: expected translation workspace state'
   echo "$text"
 fi
 
