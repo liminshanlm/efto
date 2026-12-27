@@ -704,3 +704,32 @@ summary:focus-visible {
 }
 .tool-order-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
 .tool-order-empty { padding: 12px 17px; color: var(--text-3); font-size: 12px; }
+
+/* 工作流编辑器（spec 2026-12-27-workflow-editor） */
+.wf-list { display: flex; flex-direction: column; }
+.wf-item { display: flex; align-items: center; gap: 12px; padding: 11px 17px; border-bottom: 1px solid var(--border); }
+.wf-item:last-child { border-bottom: 0; }
+.wf-item.active { background: var(--accent-soft); }
+.wf-item-text { flex: 1 1 auto; min-width: 0; }
+.wf-head { display: flex; gap: 10px; padding: 13px 17px 4px; }
+.wf-head .text-input { flex: 1 1 0; }
+.wf-steps { display: flex; flex-direction: column; gap: 12px; padding: 12px 17px 14px; }
+.wf-step { border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: var(--bg); }
+.wf-step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.wf-step-no { flex: 0 0 auto; font-size: 12px; font-weight: 600; color: var(--text-2); }
+.wf-action { flex: 1 1 200px; }
+.wf-kind { flex: 0 0 150px; }
+.wf-const { width: 100%; min-height: 66px; resize: vertical; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12px; line-height: 1.5; }
+.wf-prev-note { margin: 0; }
+.wf-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 17px 15px; border-top: 1px solid var(--border); }
+.wf-actions .hint { margin: 0 0 0 4px; }
+.wf-delete-row[hidden] { display: none; }
+.wf-delete-row { background: var(--danger-soft); }
+.wf-result-head { display: flex; align-items: center; gap: 10px; padding: 11px 17px; border-bottom: 1px solid var(--border); }
+.wf-result-head .btn { margin-left: auto; }
+.wf-result-list { display: flex; flex-direction: column; }
+.wf-result-step { padding: 10px 17px; border-bottom: 1px solid var(--border); }
+.wf-result-step:last-child { border-bottom: 0; }
+.wf-step-output { margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12px; line-height: 1.5; color: var(--text-2); }
+.wf-output { margin: 0; padding: 12px 17px 15px; white-space: pre-wrap; overflow-wrap: anywhere; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-size: 12px; line-height: 1.5; min-height: 22px; border-top: 1px solid var(--border); }
+.btn.ghost.danger { color: var(--danger); }

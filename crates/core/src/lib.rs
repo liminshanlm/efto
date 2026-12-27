@@ -23,6 +23,7 @@ pub mod error;
 pub mod exec;
 pub mod fsutil;
 pub mod hosts;
+pub mod json_tool;
 pub mod plugins;
 pub mod plugin_view;
 pub mod placement;

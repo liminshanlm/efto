@@ -3047,28 +3047,55 @@ fn app_target_path(payload: &str) -> Result<String, String> {
     Ok(p.to_string())
 }
 
-// ---------- 跨插件显式内容传递（spec 2026-12-26-plugin-pipeline） ----------
+// ---------- 跨插件显式内容传递（spec 2026-12-26-plugin-pipeline / 2026-12-27-pipeline-next-menu） ----------
 
-/// 当前待领取的内容与可选的接收方（「下一步」菜单用；不含正文）。
+/// 当前待领取的内容与可选的接收方（「下一步」菜单用；不含正文、不含路径）。
 #[tauri::command]
-pub fn pipeline_state(data: State<'_, Shared>) -> serde_json::Value {
+pub fn pipeline_state(app: AppHandle, data: State<'_, Shared>) -> serde_json::Value {
+    crate::pipeline::set_emitter(&app);
     crate::pipeline::state(&data)
 }
 
-/// 用户选定接收方：绑定来源 / 目标 / 引用（并结算它的挂起领取）。
+/// 「下一步」菜单查询：只返回**这个来源插件自己的**当前引用（不用全局最新值替代）。
+///
+/// 返回 `{ offer, reason }`；reason: ok / no_content / other_source / no_receivers。
 #[tauri::command]
+pub fn pipeline_next(plugin: String, data: State<'_, Shared>) -> serde_json::Value {
+    crate::pipeline::next_for(&data, plugin.trim())
+}
+
+/// 用户选定接收方：宿主复核来源 / 接收方 / 权限后绑定，按既有插件生命周期只唤起目标一次
+/// （`onPluginEnter({ code: "pipeline:take", payload: "<引用 id>" })`）。
+#[tauri::command(rename_all = "snake_case")]
 pub fn pipeline_bind(
     offer_id: u64,
     receiver: String,
+    app: AppHandle,
     data: State<'_, Shared>,
 ) -> Result<serde_json::Value, String> {
-    crate::pipeline::bind_receiver(&data, offer_id, receiver.trim())
+    crate::pipeline::set_emitter(&app);
+    let receiver = receiver.trim();
+    match crate::pipeline::bind_for_launch(&data, offer_id, receiver)? {
+        crate::pipeline::BindOutcome::Delivered(v) => Ok(v),
+        crate::pipeline::BindOutcome::AlreadyLaunched(v) => Ok(v),
+        crate::pipeline::BindOutcome::Launch {
+            receiver: target,
+            payload,
+        } => match open_plugin(&app, &data, &target, crate::pipeline::TAKE_CMD, &payload) {
+            Ok(_) => Ok(crate::pipeline::launch_done(&data, offer_id, &target)),
+            Err(e) => Err(crate::pipeline::launch_failed(&data, offer_id, &target, &e)),
+        },
+    }
 }
 
-/// 用户取消：引用失效，挂起的领取拿到明确错误。
-#[tauri::command]
-pub fn pipeline_cancel(data: State<'_, Shared>) -> Option<u64> {
-    crate::pipeline::cancel(&data)
+/// 用户取消：按 ID 生效（旧面板拿旧 ID 取消不会影响后来的新引用）；不传 id 时取消当前引用。
+#[tauri::command(rename_all = "snake_case")]
+pub fn pipeline_cancel(offer_id: Option<u64>, app: AppHandle, data: State<'_, Shared>) -> Option<u64> {
+    crate::pipeline::set_emitter(&app);
+    match offer_id {
+        Some(id) => crate::pipeline::cancel_by_id(&data, id),
+        None => crate::pipeline::cancel(&data),
+    }
 }
 
 // ---------- 关键词绑定与结果管理（spec 2026-12-26-result-preferences） ----------
@@ -3276,11 +3303,16 @@ pub fn workflow_remove(name: String, data: State<'_, Shared>) -> bool {
 /// 根本没有机会被调用，「取消即停」会变成空话（spec 边界与失败态）。
 #[tauri::command]
 pub async fn workflow_run(
+    run_id: String,
     name: String,
     data: State<'_, Shared>,
 ) -> Result<serde_json::Value, String> {
     let data = data.inner().clone();
-    let out = tauri::async_runtime::spawn_blocking(move || crate::workflow::run_workflow(&data, &name))
+    let lease = crate::workflow::begin_run(&data, format!("settings:{run_id}"))?;
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        crate::workflow::execute(&data, &name)
+    })
         .await
         .map_err(|e| format!("工作流执行线程失败: {e}"))??;
     serde_json::to_value(out).map_err(|e| format!("工作流结果序列化失败: {e}"))
@@ -3288,8 +3320,8 @@ pub async fn workflow_run(
 
 /// 取消当前运行（Esc / 关闭运行面板）。
 #[tauri::command]
-pub fn workflow_cancel(data: State<'_, Shared>) {
-    crate::workflow::cancel_run(&data);
+pub fn workflow_cancel(run_id: String, data: State<'_, Shared>) {
+    crate::workflow::cancel_owned(&data, &format!("settings:{run_id}"));
 }
 
 // ---------- 配置迁移（spec 2026-12-26-settings-portability） ----------
@@ -3576,26 +3608,62 @@ fn run_selection_plugin(
     Ok(out.message)
 }
 
-#[tauri::command]
+/// 选中即处理（spec 2026-12-27-selection-json）：JSON 格式化 / 压缩的纯逻辑入口。
+///
+/// 动作只接受 `json.pretty`（两空格缩进）与 `json.compact`（只去字符串外空白）；
+/// 内容由 core 的保真变换处理，无法无损处理时把明确原因作为错误返回。
+fn json_action_output(action: &str, src: &str) -> Result<String, String> {
+    use efto_core::json_tool::{compact_json, format_json, JsonOp};
+    let op = JsonOp::parse_id(action).ok_or_else(|| format!("未知 JSON 动作: {action}"))?;
+    match op {
+        JsonOp::Format => format_json(src).map_err(|e| e.message()),
+        JsonOp::Compact => compact_json(src).map_err(|e| e.message()),
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn actions_run(
     action: String,
     context_id: Option<u64>,
+    copy: Option<bool>,
     app: AppHandle,
     data: State<'_, Shared>,
 ) -> Result<String, String> {
     // 执行前按引用校验授权（spec 边界与失败态）：会话已取消 / 引用过期 / 动作不适用当前类型
     // 都拒绝，避免窗口停留期间旧引用触发动作。
-    {
+    // 参数按 snake_case 反序列化：前端传的就是 `context_id`（Tauri 默认会把参数名转成
+    // camelCase `contextId`，导致 `context_id` 永远拿不到值、过期引用校验被绕过）。
+    let session_body: Option<String> = {
         let refs = data.context_refs.lock();
         if refs.current().is_some() {
             // 全部类型统一按推荐集判定（`paste` 已在 `recommended_actions` 的文本类里，
             // 原先那条「文本类特判 paste」的兜底已经没有意义）
-            refs.authorize(context_id, &action)?;
+            let r = refs.authorize(context_id, &action)?;
+            Some(r.body.clone())
+        } else if matches!(action.as_str(), "json.pretty" | "json.compact") {
+            // 选中即处理（spec 2026-12-27-selection-json）：没有活动会话就不处理，
+            // 绝不回用上一次的选区文本。
+            return Err("上下文会话已取消或已过期，请重新选中内容后再试".into());
+        } else {
+            None
         }
-    }
+    };
     let text = data.selection.lock().clone().unwrap_or_default();
     let text = text.trim().to_string();
     match action.as_str() {
+        // 选中即处理：JSON 保真格式化 / 压缩（spec 2026-12-27-selection-json）。
+        // copy = false/缺省：返回变换结果纯文本（前端做预览）；
+        // copy = true：宿主按会话正文**重新计算**后写剪贴板（不信任前端文本），失败保留预览可重试。
+        "json.pretty" | "json.compact" => {
+            let src = session_body.unwrap_or_default();
+            let out = json_action_output(&action, &src)?;
+            if copy == Some(true) {
+                crate::host::copy_text(&out).map_err(|e| e.to_string())?;
+                Ok("已复制到剪贴板".into())
+            } else {
+                Ok(out)
+            }
+        }
         "copy" => {
             if text.is_empty() {
                 return Err("没有选中的文本".into());
@@ -4878,5 +4946,79 @@ mod tests {
         assert_eq!(errs.len(), 2);
         assert_eq!(errs[0].0, bad);
         assert!(!errs[0].1.is_empty());
+    }
+
+    /// 选中即处理（spec 2026-12-27-selection-json）：
+    /// - 格式化两空格缩进、压缩只去字符串外空白，均保真（大整数 / 重复键 / 键序 / 转义）；
+    /// - 残缺 JSON 与标量（普通文本）拒绝并说明原因，不静默改写；未知动作拒绝。
+    #[test]
+    fn json_actions_format_and_compact_faithfully() {
+        let src = r#"{"n":9007199254740993,"a":1,"n":9007199254740994,"s":"a \"q\" \/ b"}"#;
+        let pretty = json_action_output("json.pretty", src).unwrap();
+        assert!(pretty.starts_with("{\n  \"n\": 9007199254740993,"), "{pretty}");
+        assert_eq!(pretty.matches("\"n\"").count(), 2, "重复键不得丢失: {pretty}");
+        assert!(pretty.contains(r#""s": "a \"q\" \/ b""#), "{pretty}");
+        let compact = json_action_output("json.compact", &pretty).unwrap();
+        assert_eq!(compact, src, "压缩应回到无多余空白的原文");
+        // 数组同样可处理
+        assert_eq!(
+            json_action_output("json.pretty", "[1,2]").unwrap(),
+            "[\n  1,\n  2\n]"
+        );
+        // 反例：残缺 JSON / 网址 / 标量 / 空串全部拒绝，且原因可读
+        for bad in ["{\"a\":1", "https://example.com", "123", "\"hi\"", "   "] {
+            let err = json_action_output("json.pretty", bad).unwrap_err();
+            assert!(!err.is_empty(), "{bad} 应给出原因");
+        }
+        assert!(json_action_output("json.pretty", "{\"a\":1").unwrap_err().contains("JSON"));
+        assert!(json_action_output("json.unknown", "{\"a\":1}").unwrap_err().contains("未知 JSON 动作"));
+    }
+
+    /// 选区的推荐动作（actions_data 的数据源）：JSON 会话给出格式化 / 压缩两项，
+    /// 普通文本 / 网址 / 残缺 JSON 不给；没有任何活动会话（过期 / 取消后）也不给。
+    #[test]
+    fn json_actions_are_recommended_only_for_live_json_selection() {
+        struct NullHost;
+        impl efto_jsrt::Host for NullHost {
+            fn call(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+                _: &[serde_json::Value],
+            ) -> Result<serde_json::Value, String> {
+                Ok(serde_json::Value::Null)
+            }
+            fn send_to_ui(&self, _: &str, _: &str, _: &serde_json::Value) {}
+        }
+        let data = Arc::new(crate::state::AppData::new(Arc::new(NullHost)));
+        // 没有会话：action_ids 兜底不含 JSON 动作
+        let fallback = crate::universal::action_ids("{\"a\":1}", false, false);
+        assert!(!fallback.contains(&"json.pretty"));
+        // JSON 会话
+        {
+            let mut refs = data.context_refs.lock();
+            let s = refs
+                .open_text("{\"a\":1}", efto_core::context::ContextSource::Selection, false, false)
+                .unwrap();
+            assert!(s.actions.contains(&"json.pretty") && s.actions.contains(&"json.compact"));
+            assert!(refs.authorize(Some(s.ref_.id), "json.pretty").is_ok());
+        }
+        // 过期（取消）后：旧会话不再可用，JSON 动作被拒
+        {
+            let mut refs = data.context_refs.lock();
+            let old = refs.cancel().unwrap();
+            assert!(refs.authorize(Some(old), "json.pretty").is_err());
+            assert!(refs.authorize(None, "json.pretty").is_err());
+        }
+        // 普通文本 / 网址 / 残缺 JSON：不给 JSON 动作
+        for text in ["hello", "https://example.com", "{\"a\":1", "[1,"] {
+            let mut refs = data.context_refs.lock();
+            let s = refs
+                .open_text(text, efto_core::context::ContextSource::Selection, false, false)
+                .unwrap();
+            assert!(!s.actions.contains(&"json.pretty"), "{text}: {:?}", s.actions);
+            assert!(!s.actions.contains(&"json.compact"), "{text}: {:?}", s.actions);
+        }
     }
 }

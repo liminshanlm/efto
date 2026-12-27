@@ -426,6 +426,21 @@ impl ActionRegistry {
             &[TargetKind::Selection],
             "内容像链接或已存在路径时可用",
         );
+        // 选中即处理（spec 2026-12-27-selection-json）：只对完整的 JSON 对象/数组推荐
+        add(
+            "json.pretty",
+            "actions.json.pretty",
+            "格式化 JSON",
+            &[TargetKind::Selection],
+            "两空格缩进，保留大整数、重复键与键序",
+        );
+        add(
+            "json.compact",
+            "actions.json.compact",
+            "压缩 JSON",
+            &[TargetKind::Selection],
+            "只去除字符串外的非必要空白",
+        );
         r
     }
 }
@@ -535,7 +550,7 @@ mod tests {
         sorted.sort();
         assert_eq!(ids, sorted, "同组必须按 ID 稳定排序: {ids:?}");
         // 选区与通用动作的 ID 对齐
-        for id in ["selection.copy", "selection.paste", "selection.web", "selection.translate", "selection.ai", "selection.open"] {
+        for id in ["selection.copy", "selection.paste", "selection.web", "selection.translate", "selection.ai", "selection.open", "json.pretty", "json.compact"] {
             assert!(r.get(id).is_some(), "缺少选区动作 {id}");
         }
         // 应用 / 窗口也都有

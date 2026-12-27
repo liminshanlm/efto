@@ -115,6 +115,19 @@ node (Join-Path $root 'scripts\check-query-consistency.js')
 if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: query consistency guard reported a problem' -ForegroundColor Red }
 else { Write-Host '  OK' -ForegroundColor Green }
 
+node (Join-Path $root 'scripts\check-plugin-view.js')
+if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: plugin view IPC' -ForegroundColor Red }
+
+Write-Host '==> pipeline next-step menu guard (node scripts/check-pipeline-next.js)'
+node (Join-Path $root 'scripts\check-pipeline-next.js')
+if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: pipeline next-step menu guard reported a problem' -ForegroundColor Red }
+else { Write-Host '  OK' -ForegroundColor Green }
+
+Write-Host '==> selection JSON actions guard (node scripts/check-selection-json.js)'
+node (Join-Path $root 'scripts\check-selection-json.js')
+if ($LASTEXITCODE -ne 0) { $fail++; Write-Host '  FAIL: selection JSON actions guard reported a problem' -ForegroundColor Red }
+else { Write-Host '  OK' -ForegroundColor Green }
+
 # i18n: both dictionaries must agree on keys/placeholders, and every key used by
 # pages or scripts must exist. Missing keys silently fall back to Chinese at
 # runtime, so a static check is the only way to catch drift before release.
@@ -210,17 +223,18 @@ if ($code -eq 0 -and $text -match '2026-11-1[67]' -and $text -match 'ISO 8601') 
   Write-Host (([string]$text).Trim())
 }
 Check 'plugin-run: hosts plugin reads native capability' @('plugin-run', 'hosts', 'hosts', 'hosts')
-# translate: empty payload must give an inline hint (proves plugin loads + efto.output
-# works) without touching the network -- real translation needs a model in settings.
+# Empty input initializes the translator without making a model request.
+node (Join-Path $root 'plugins\translate\tests\run-all.js')
+if ($LASTEXITCODE -ne 0) { $fail++ }
 Write-Host '--- plugin-run: translate with empty payload' -ForegroundColor Cyan
 $f = Join-Path $work 'translate-empty.txt'
 $code = Run @('plugin-run', 'translate', 'fy') $f
 $text = ReadOut $f
-if ($code -eq 0 -and $text -match 'hello world') {
-  Write-Host '  OK (inline hint via efto.output)' -ForegroundColor Green
+if ($code -eq 0 -and $text -match 'page:translation' -and $text -match 'languages') {
+  Write-Host '  OK (translation workspace initialized)' -ForegroundColor Green
 } else {
   $fail++
-  Write-Host '  FAIL: expected the inline "input text" hint' -ForegroundColor Red
+  Write-Host '  FAIL: expected translation workspace state' -ForegroundColor Red
   Write-Host (([string]$text).Trim())
 }
 Check 'plugin-run: unknown plugin must fail loudly' @('plugin-run', 'nope', 'x', 'y') $true

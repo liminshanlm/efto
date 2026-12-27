@@ -107,6 +107,7 @@ body { display: flex; flex-direction: column; }
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
+.actions[hidden] { display: none; }
 
 .action {
   display: flex;
@@ -132,6 +133,30 @@ body { display: flex; flex-direction: column; }
 
 .action .title { font-weight: 600; }
 .action .hint { color: var(--fg-dim); font-size: 11px; }
+
+/* 选中即处理（spec 2026-12-27-selection-json）：JSON 处理结果预览 */
+.preview-wrap {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--accent-line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+.preview-wrap[hidden] { display: none; }
+.preview {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre;
+  word-break: normal;
+  font-family: ui-monospace, Consolas, "Cascadia Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  user-select: text;
+}
+.preview[hidden] { display: none; }
+.preview-hint { margin-top: 8px; color: var(--fg-dim); font-size: 11px; }
+.preview-hint[hidden] { display: none; }
 
 .foot {
   display: flex;

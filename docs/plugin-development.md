@@ -71,6 +71,10 @@ const out = efto.workflow.run('整理文本');   // { steps, ok, output, failed_
 - 运行前**逐步复核权限**（`workflow.*` 归 `context` 权限）；**失败、撤权或取消立即停**：
   后续步骤不执行、不重试、不回滚（首版步骤无副作用）。
 - 落盘 `~/.efto/workflows.json`；插件只做界面，不自己执行步骤。
+- 编辑入口：设置 → 工作流（`frontend/settings.html` 的 `#page-workflows`），或插件空状态自动切到该页
+  （空状态调用 `efto.broadcast('settings:page', 'workflows')`，设置窗口监听后显示并切页）。
+  编辑器只对已保存版本试运行；`workflow_state` 带 `template`（`wf.trim → wf.json.pretty`）；
+  `workflow_replace` 可带 `previous_name` 完成改名。
 
 ### 跨插件显式内容传递（`efto.pipeline`）
 
@@ -80,10 +84,10 @@ const out = efto.workflow.run('整理文本');   // { steps, ok, output, failed_
 ```ts
 // 生产者 A：提交文本（或 file / image 的路径引用）
 const offer = efto.pipeline.offer({ type: 'text', text: '要交给下游的内容', label: '翻译结果' });
-// → { id, kind, bytes, ttl_secs, receivers: [{ plugin, name, accepts }] }
+efto.output([{ title: '翻译结果', copy: '要交给下游的内容', offerId: offer.id }]);
 
 // 接收者 B（清单里写 "accepts": ["text"]）：
-const got = await efto.pipeline.take(offer.id);   // → { type: 'text', text: '要交给下游的内容' }
+const got = await efto.pipeline.take(Number(info.payload));   // → { type: 'text', text: '要交给下游的内容' }
 ```
 
 规则：
@@ -97,6 +101,29 @@ const got = await efto.pipeline.take(offer.id);   // → { type: 'text', text: '
   用户挑选/拖入过的，或插件目录内的（否则报「路径未获授权」）。
 - **正文不进日志**：宿主只记 id / 类型 / 字节数；前端拿到的状态也不含正文。
 - 权限：`pipeline.offer` / `pipeline.take` 需要清单声明 `context` 权限并获批。
+
+#### 下一步菜单与接收入口（冻结契约，spec 2026-12-27-pipeline-next-menu）
+
+用户在结果上按 `Tab` 打开「下一步」：只列出兼容（`accepts` 含该类型）、已启用且**有后端 `main`**
+的接收方，以及来源插件与标签。↑↓ 选择、Enter 或点击确认、Esc 取消（引用按 ID 失效）并恢复来源结果；
+没有候选时菜单说明原因（没有已启用且接受该类型的插件 / 没有可继续提交的内容 / 当前内容来自其他插件）。
+
+- **唤起入口**：用户选定接收方后，宿主先复核来源可用、接收方可用且非自身、`accepts` 含该类型、
+  接收方的 `context` 权限获批，再做 `pipeline_bind`，按既有插件生命周期（必要时启动 isolate、有 UI 则开窗）
+  **只唤起目标一次**：`onPluginEnter(info)` 收到 `info.code === "pipeline:take"`、
+  `info.payload` 为引用 ID 的十进制字符串（如 `"3"`）。**菜单与唤起都不传正文或路径**。
+- 接收方在 `info.code === "pipeline:take"` 时自己调用 `efto.pipeline.take(Number(info.payload))`
+  领取**一次**：`{type:'text', text}` / `{type:'file', path}` / `{type:'image', path}`。
+  若接收方先调用了 `take` 挂起等待，用户选定后宿主直接结算，**不会**再触发 `pipeline:take`。
+- 重复选定同一接收方（双击 / 重复点击）只唤起一次；已交给其他接收方的引用不能再改交。
+- **释放与提示**：过期（60 秒）、权限不足 / 撤权、未声明 `accepts`、来源或接收方停用、接收方没有后端
+  入口、唤醒启动失败，都会**释放对应引用**（挂起的 `take` 立刻拿到明确错误），并在主窗口提示原因；
+  日志只写引用 id / 类型 / 字节数，**不写正文与路径**。
+- **事件**：每次 offer 创建、绑定、消费、取消、过期、停用释放，宿主向主窗口发 `pipeline:changed`：
+  `{ event: "offer"|"bind"|"consumed"|"cancel"|"expire"|"drop"|"release", offer_id, reason, state }`；
+  `state` 为 `{ offer_id, from, from_name, kind, label, bytes, age_secs, remaining_secs, ttl_secs, bound_to, launched, receivers }`
+  （**永不含正文与路径**），引用不存在时为 `null`。offer ID 绑定到**来源插件**（`pipeline_next(plugin)`），
+  不会用当前全局最新值顶替。
 
 ### 插件权限（`permissions`）
 
@@ -750,3 +777,23 @@ Agent 可直接展示模型返回的 Markdown，包括从普通聊天切换后�
 模型根据附件编号、类型、扩展名和任务选择本机工具或内联脚本。例如添加 PDF 后输入「统计每页字数，只输出页码和字数」。本地路径通过子进程环境变量传递，如 bash 中的 `"$EFTO_ATTACHMENT_1"` 或 pwsh 中的 `$env:EFTO_ATTACHMENT_1`。确认窗口会列出本次绑定的所有路径和完整命令。每次批准仅对本次命令有效。
 
 **批准后，标准输出和错误信息会自动发给模型，可能包含敏感内容。** 宿主会替换与附件绝对路径完全一致的字符串，无法过滤所有路径变体或阻止命令联网。请检查脚本和输出范围，不要批准会上传文件或打印敏感原文的命令。普通聊天仍按原方式上传图片和识别文档。
+
+### 接收方示例：OCR → 翻译（官方插件联调）
+
+官方插件里有一条完整的「下一步」联调链路，可作为接收方的写法参考：
+
+- **生产者 `ocr`**：清单声明 `permissions: ["clipboard","exec","file","network","context"]`；识别成功后在结果栏给出
+  「下一步」按钮，用户主动点击才 `efto.pipeline.offer({ type: 'text', text: 当前可见识别文本, label: 'OCR 结果' })`。
+  只提交文本、不附截图路径；空白结果与未完成识别不提供入口；超过 1 MiB（按 UTF-8 字节）在插件侧先拦并提示；
+  同一文本有 1.5 秒去重，识别进行中或提交中不重复提交；`offer` 抛错（如 `context` 权限未授权）时把原因显示出来并提示到 设置 → 插件 确认；不修改 OCR 自己的结果状态。
+- **接收方 `translate`**：清单声明 `permissions: ["network","context","clipboard"]` 与 `"accepts": ["text"]`。`onPluginEnter` 收到
+  `code === "pipeline:take"` 时按 `payload` 调用一次 `efto.pipeline.take(Number(payload))`：
+  只接受 `{type:'text', text}`，空白文本或非文本直接说明「无法继续翻译」且零网络调用；
+  领取后在翻译插件窗口展示完整原文、源语言、目标语言和服务。点击翻译或 Ctrl+Enter 才会发送，关闭不发送。
+  同一确认重复触发只发送一次；服务未配置（`efto.ai.models()` 空或默认模型不存在）给出 设置 → 模型 提示且不发送；
+  服务失败保留原文可复制且不静默换服务；日志只写引用 id 与字符数，不写正文。不新增长驻进程或轮询。
+  验证：`node plugins/ocr/tests/run-all.js`、`node plugins/translate/tests/run-all.js`（离线假 `efto`，不依赖 GUI）。
+
+### 输出行与一次性引用
+
+将本次 offer 返回的 id 作为 copy 行的 offerId。用户主动请求下一步时可给首行加 openNext: true，自动打开菜单。普通行不带引用，按 Tab 不参与传递。过期或来源不符时重新提交。翻译通过专用窗口确认，普通输入不会触发授权。

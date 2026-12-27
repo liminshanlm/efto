@@ -398,6 +398,7 @@ impl Host for TauriHost {
 
             // ---------------- 跨插件显式内容传递（spec 2026-12-26-plugin-pipeline） ----------------
             ("pipeline", "offer") => {
+                crate::pipeline::set_emitter(&self.app);
                 let opts = args.first().cloned().unwrap_or(Value::Null);
                 crate::pipeline::offer(&self.data(), plugin, &opts)
             }

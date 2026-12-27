@@ -87,6 +87,8 @@
           <span class="stat" id="stat">等待选择图片</span>
           <div class="result-actions">
             <button class="btn" id="btnRetry" type="button" disabled>重新识别</button>
+            <button class="btn" id="btnNext" type="button" disabled
+              title="把当前识别文本交给下一步（例如翻译）">下一步</button>
             <button class="btn primary" id="btnCopy" type="button" disabled>复制</button>
             <button class="btn" id="btnCopyCsv" type="button" hidden>复制为 CSV</button>
             <button class="btn" id="btnSave" type="button" disabled>保存</button>
@@ -104,6 +106,7 @@
 
       var state = {
         busy: false, modelName: '', file: '', preview: '', mode: 'text', status: '', error: '', result: '',
+        nextBusy: false, nextError: '', nextInfo: '',
         engineMode: '', engine: 'model', localRuntime: '', localAvailable: false, engineHint: '', warmupMs: 0
       };
       var picked = [];
@@ -167,6 +170,8 @@
 
         if (state.busy) setStat(state.status || '正在识别…');
         else if (state.error) setStat(state.error, 'err');
+        else if (state.nextError) setStat(state.nextError, 'err');
+        else if (state.nextInfo) setStat(state.nextInfo, 'ok');
         else if (state.status) setStat(state.status, state.status === '未识别到文字' ? '' : 'ok');
         else if (activePath) setStat('已选：' + activePath.split(/[\\/]/).pop());
         else if (offline) setStat('等待选择图片 · 离线识别（' + runtimeName + '）');
@@ -178,6 +183,10 @@
         $('btnCopy').disabled = !has;
         $('btnSave').disabled = !has;
         $('btnRetry').disabled = !activePath || state.busy;
+        $('btnNext').disabled = !has || state.busy || state.nextBusy;
+        $('btnNext').title = state.nextBusy
+          ? '正在提交下一步…'
+          : (has ? '把当前识别文本交给下一步（例如翻译）' : '先完成一次识别再点「下一步」');
         $('btnCopyCsv').hidden = !(has && state.mode === 'table' && window.OcrTable);
       }
 
@@ -308,6 +317,11 @@
 
       $('btnCopy').addEventListener('click', function () {
         if (out.value) efto.ipcMessage('copy', { text: out.value });
+      });
+
+      $('btnNext').addEventListener('click', function () {
+        if (!out.value || state.busy || state.nextBusy) return;
+        efto.ipcMessage('next-step', { text: out.value });
       });
 
       $('btnCopyCsv').addEventListener('click', function () {

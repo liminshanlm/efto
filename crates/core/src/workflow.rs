@@ -77,7 +77,13 @@ impl Transform {
             Transform::Lower => Ok(input.to_lowercase()),
             Transform::Trim => Ok(input.trim().to_string()),
             Transform::JsonPretty => {
-                let v: serde_json::Value = serde_json::from_str(input.trim())
+                // 对象/数组走与「选中即处理」同一份保真格式化（spec 2026-12-27-selection-json）：
+                // 大整数、重复键、键序与转义原样保留；标量 JSON 沿用原解析路径以保持兼容。
+                let t = input.trim();
+                if t.starts_with('{') || t.starts_with('[') {
+                    return crate::json_tool::format_json(t).map_err(|e| e.message());
+                }
+                let v: serde_json::Value = serde_json::from_str(t)
                     .map_err(|e| format!("不是合法 JSON: {e}"))?;
                 serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
             }
@@ -258,6 +264,29 @@ pub fn catalog() -> Vec<serde_json::Value> {
             })
         })
         .collect()
+}
+
+/// 「去空白 → 格式化 JSON」模板（设置中心工作流编辑器的快捷起点）。
+///
+/// 两个动作都来自真实可编排目录；首步用常量、次步取上一步输出。
+/// 名称与触发词留空由用户填写（不预填名字，避免与已有工作流重名）。
+pub fn template_trim_json() -> Workflow {
+    Workflow {
+        name: String::new(),
+        trigger: String::new(),
+        steps: vec![
+            Step {
+                action: Transform::Trim.id().to_string(),
+                input: StepInput::Constant {
+                    text: "{\"b\":2,\"a\":1}".to_string(),
+                },
+            },
+            Step {
+                action: Transform::JsonPretty.id().to_string(),
+                input: StepInput::Previous,
+            },
+        ],
+    }
 }
 
 /// 一步的执行结果。
@@ -614,6 +643,12 @@ mod tests {
         assert!(out.contains("\"a\": 1"), "{out}");
         let e = t.apply("{not json").unwrap_err();
         assert!(e.contains("JSON"), "{e}");
+        // 与「选中即处理」共用保真格式化：大整数、重复键与键序不被改写（spec 2026-12-27-selection-json）。
+        let big = t
+            .apply(r#"{"n":9007199254740993,"a":1,"n":9007199254740994}"#)
+            .unwrap();
+        assert!(big.contains("9007199254740993") && big.contains("9007199254740994"), "{big}");
+        assert_eq!(big.matches("\"n\":").count(), 2, "重复键不得丢失: {big}");
     }
 
     /// 目录与类型声明：可编排目录是固定的五个文本动作。
@@ -628,5 +663,72 @@ mod tests {
         }
         assert!(!is_composable_action("file.open"), "内置文件动作不可编排");
         assert!(!is_composable_action("wf.workflow.x"));
+    }
+
+    /// 工作流编辑器模板：动作都在真实目录里，补上名称与触发词即可通过校验并输出缩进 JSON。
+    #[test]
+    fn template_uses_real_catalog_actions_and_pretty_prints() {
+        let mut w = template_trim_json();
+        assert_eq!(w.steps.len(), 2);
+        assert_eq!(w.steps[0].action, "wf.trim");
+        assert_eq!(w.steps[1].action, "wf.json.pretty");
+        assert!(matches!(w.steps[0].input, StepInput::Constant { .. }));
+        assert_eq!(w.steps[1].input, StepInput::Previous);
+        for s in &w.steps {
+            assert!(
+                Transform::parse(&s.action).is_some(),
+                "模板动作必须来自真实目录: {}",
+                s.action
+            );
+            assert!(is_composable_action(&s.action));
+        }
+        // 空名称 / 空触发词的模板本身不能直接保存（校验拒绝）
+        assert!(matches!(
+            validate(&w, &[]).unwrap_err(),
+            WorkflowError::EmptyName
+        ));
+        w.name = "格式化 JSON".into();
+        w.trigger = "fj".into();
+        validate(&w, &[]).unwrap();
+        let out = run(&w, |_| Ok(()), || false);
+        assert!(out.ok, "{out:?}");
+        assert!(out.output.contains('\n'), "应输出缩进 JSON: {}", out.output);
+        assert!(out.output.contains("  \"a\": 1"), "{}", out.output);
+        assert!(out.output.contains("  \"b\": 2"), "{}", out.output);
+    }
+
+    /// 取消只作用于本次运行：本次取消后的步骤不执行，下一次运行仍完整执行。
+    #[test]
+    fn cancel_affects_only_that_run_and_a_later_run_completes() {
+        let w = wf(
+            "三步重跑",
+            "rerun",
+            vec![
+                step("wf.trim", text("  ab  ")),
+                step("wf.upper", StepInput::Previous),
+                step("wf.length", StepInput::Previous),
+            ],
+        );
+        validate(&w, &[]).unwrap();
+        // 可控取消点：第一步执行后（下一步开始前）取消
+        let calls = std::cell::Cell::new(0usize);
+        let first = run(
+            &w,
+            |_| {
+                calls.set(calls.get() + 1);
+                Ok(())
+            },
+            || calls.get() >= 1,
+        );
+        assert!(first.cancelled, "{first:?}");
+        assert!(!first.ok);
+        assert_eq!(first.steps.len(), 1, "取消后后续步骤不得执行");
+        assert!(!first.steps.iter().any(|s| s.index >= 1));
+        // 再次运行（取消标志不再成立）→ 三步全部执行
+        let second = run(&w, |_| Ok(()), || false);
+        assert!(second.ok, "{second:?}");
+        assert!(!second.cancelled);
+        assert_eq!(second.steps.len(), 3);
+        assert_eq!(second.output, "2");
     }
 }

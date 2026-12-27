@@ -340,8 +340,15 @@ RFC1123 与中文行的星期/月份名不用 chrono 的 `%a`/`%b`（依赖 loca
 - `classify_file`：按扩展名（与预览模块同一份 `IMAGE_EXTS`）分 Image / File。
   **只有显式选取的文件才走这条路** —— 文本里的路径不自动读盘、也不变成 File 类型。
 - `recommended_actions(kind, translate, ai)`：`copy` 始终兜底；URL 给 `open`/`copy`/`web`；
-  JSON/Text 给 `copy`/`web`（+ `translate`/`ai` 当插件可用）；Image 给
+  JSON 给 `copy`/`paste`/`web` + `json.pretty`/`json.compact`（+ `translate`/`ai` 当插件可用）；
+  Text 给 `copy`/`web`（+ `translate`/`ai` 当插件可用）；Image 给
   `preview`/`copy_path`/`reveal`/`open`；File 给 `copy_path`/`reveal`/`open`。
+- **选中即处理（spec 2026-12-27-selection-json）**：`crates/core/src/json_tool.rs` 做**词法级**保真
+  格式化（两空格缩进）/ 压缩（只去字符串外的非空空白），不经过 `serde_json::Value` 往返 ——
+  大整数、重复键、键序与转义字符原样保留；无法无损处理（非法 JSON / 非法转义 / 超过 256 层嵌套）
+  返回明确原因并拒绝。内置选区动作 `json.pretty` / `json.compact`（`actions.rs`）只在完整对象/数组的
+  会话里推荐；`commands::actions_run` 按会话**正文**重新计算（`copy=true` 才写剪贴板），
+  `frontend/actions.js` 先出纯文本预览（`textContent`），Enter 复制、Esc 回动作列表、再 Esc 退出。
 
 **会话与引用**：`ContextRefs` 同一时刻只持有一个活动引用（`ContextRef{id, kind, source, body}`），
 由两种入口创建 —— 通用动作热键（`universal::capture`，选区文本）与显式选取文件
@@ -576,7 +583,7 @@ HTML5 dnd（WKWebView 里 `dragover` 不稳），6px 阈值区分点击与拖动
   打开常驻 `actions` 窗口。动作固定为复制、粘贴回前台、网页搜索；内容像链接或已存在路径时追加"打开"。
   抓不到选中文本时窗口显示空态提示，动作执行返回明确错误。
   当 `Settings::models` 非空且注册表里有 `translate` / `ai-chat` 插件时，另有选中文本时追加
-  "翻译"与"AI 追问"：翻译按内置动作调用无 UI 后端插件（`efto.output` 结果内联到主窗口），
+  "翻译"与"AI 追问"：翻译通过 open_plugin 打开 translate 专用窗口并自动翻译选区，
   AI 插件自行打开 UI 并通过 `onPluginEnter` 的 payload 预填选中文本；执行前复核模型与插件，
   菜单过期时返回明确错误而不是静默失败。
 - **划词翻译热键**：第三个全局热键（Windows 默认 `Ctrl+Alt+T`、macOS 默认 `CmdOrCtrl+Alt+T`
@@ -970,6 +977,21 @@ B 领取**一次**。不开放任意插件互调、不做自动流水线。
   受控能力表照常生效。
 - **文件/图片只传引用**：传的是路径字符串，不复制、不移动、不改写原件（测试断言字节与位置不变）。
 
+#### 下一步菜单（spec 2026-12-27-pipeline-next-menu）
+
+- **前端**：插件输出行（`kind === "output"` 且 `source` 为 `plugin:<id>`）上按 `Tab` 打「下一步」菜单：
+  只列兼容 / 已启用 / 有后端入口的接收方 + 来源，↑↓ 选择、Enter 或点击确认、Esc 取消并恢复来源结果，
+  无候选时菜单说明原因。没有可用内容时不拦截 Tab —— 普通搜索行、文件行、窗口行、应用行的原 Tab 菜单不变。
+- **刷新**：宿主在 offer 创建 / 绑定 / 消费 / 取消 / 过期 / 停用释放时向主窗口发 `pipeline:changed`
+  （只带 `offer_id / kind / bytes / label / from / receivers` 等，**不带正文与路径**）；前端据此刷新状态，
+  菜单开着时按 `offer_id` 关闭并提示。offer ID 在宿主绑定到**来源插件**（`pipeline_next(plugin)`），
+  前端再比对 copy 行 echo.offerId 与响应引用，不用当前全局最新值替代。
+- **接收入口（冻结）**：`pipeline_bind` 复核后以 `onPluginEnter({ code: "pipeline:take", payload: "<引用 id>" })`
+  只唤起接收方一次（既有 `open_plugin` 生命周期）；接收方自己 `efto.pipeline.take(id)` 领取一次。
+  重复选定只唤起一次；已交给别家的引用不能改交。
+- **释放**：过期 / 权限不足或撤权 / 未声明 accepts / 停用 / 没有后端入口 / 启动失败都释放引用并提示；
+  `pipeline_cancel(offer_id)` **按 ID** 取消（旧面板的旧 ID 不会取消新引用）。
+
 ### 关键词绑定与结果管理（`core/src/result_prefs.rs`）
 
 来源别名表达不了"用户对重名应用的选择"。这里加三件事，**只记偏好、不改源清单**：
@@ -1019,6 +1041,15 @@ B 领取**一次**。不开放任意插件互调、不做自动流水线。
 - **落盘**：`~/.efto/workflows.json`。
 - **插件**（`plugins/workflows`）：只做界面编排，校验与执行都调宿主 —— `efto.workflow.{state,save,replace,remove,run,cancel}`。
   唤起时列出已保存的工作流；带触发词或名字的运行那一个，失败时输出"停在第几步 + 已完成项"。
+- **设置页编辑器**（spec 2026-12-27-workflow-editor）：设置 → 工作流 页（`#page-workflows`）复用
+  `workflow_state` / `workflow_save` / `workflow_replace` / `workflow_remove` / `workflow_run` / `workflow_cancel`。
+  `workflow_state` 额外给出 `template`（`core::workflow::template_trim_json()`：`wf.trim` 常量 →
+  `wf.json.pretty` 上一步输出）。编辑器支持空白/模板新建、1–10 步增删与上移/下移、首步仅常量、
+  复制（自动取唯一名称与触发词后另存）、二次确认删除、改名（`workflow_replace` 传 `previous_name`，
+  旧名称原位替换且新名称仍查重）、脏草稿切页提示与试运行前保存提示。试运行只对已保存版本调用
+  `workflow_run`，展示每步 成功/失败/未执行 与输出/原因，结果可复制；运行中禁止重复启动，取消走
+  `workflow_cancel`（只作用于本次运行）。插件空状态会 `efto.broadcast('settings:page', 'workflows')`，
+  设置窗口收到广播后显示并切到工作流页。
 
 ### 插件来源、分发与更新（`core/src/plugins/distribution.rs` + `app/src/source.rs`）
 
@@ -1138,3 +1169,9 @@ B 领取**一次**。不开放任意插件互调、不做自动流水线。
 ai-chat 的 UI 用 local 标记在文件选择、拖放和粘贴时分流，保存和恢复历史时保留标记。只有本次用户消息的本地路径进入 ask.localFiles，buildApiMessages 排除本地文件数据。切换模式不能重用另一种模式的附件重新生成。插件 main 仅将编号、类型和扩展名放入模型上下文。图片粘贴由宿主写入独立临时 PNG，避免后续粘贴覆盖历史引用。
 
 宿主在 AgentTerminal 执行计划中绑定最多七条绝对文件路径，检查存在性，在宿主确认页展示映射。仅在批准的子进程中设置 EFTO_ATTACHMENT_1 至 EFTO_ATTACHMENT_7，清除未绑定项。命令文本不插值。插件将输出中完全匹配的本地路径替换为变量名后回传。命令可以访问网络，输出可能包含文件数据，批准前需检查。旧宿主未声明 localAttachments 时明确拒绝本地附件请求。
+
+工作流在设置与插件入口间互斥。设置页先生成 runId，宿主在派发阻塞工作前取得运行令牌，取消请求按来源和令牌匹配，结束时释放。
+
+### 统一翻译窗口
+
+宿主按 translate 清单 index 加载插件页面。普通命令、划词和下一步共用页面，只有前两者的非空输入会自动发送。每次进入建立会话，编辑和提交递增版本，旧响应不得覆盖当前编辑。复制只经插件主入口处理。

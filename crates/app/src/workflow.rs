@@ -135,18 +135,36 @@ pub fn save_workflow(data: &Shared, value: &Value) -> Result<Workflow, String> {
 }
 
 /// 替换（按名称）已有工作流：先移除再校验（避免"同名冲突"挡住编辑）。
+///
+/// 可选 `previous_name`（设置页编辑器改名用）：旧名称那一项被新名称替换；
+/// 不传时按 `name` 原地替换（插件 `workflow.replace` 的既有语义）。
 pub fn replace_workflow(data: &Shared, value: &Value) -> Result<Workflow, String> {
     let wf = parse_workflow(value)?;
+    let previous = value
+        .get("previous_name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     let mut store = data.workflows.lock();
+    // 被替换的旧项不参与同名冲突判定；改名时新名称若已被别的项占用，仍会被拦下。
+    let replaced = match previous.as_deref() {
+        Some(prev) if prev != wf.name => prev.to_string(),
+        _ => wf.name.clone(),
+    };
     let others: Vec<String> = store
         .workflows
         .iter()
-        .filter(|w| w.name != wf.name)
+        .filter(|w| w.name != replaced)
         .map(|w| w.name.clone())
         .collect();
     efto_core::workflow::validate(&wf, &others).map_err(|e: WorkflowError| e.message())?;
-    store.workflows.retain(|w| w.name != wf.name);
-    store.workflows.push(wf.clone());
+    // 改名：旧名称项原位替换（保持列表顺序）；同名：原地替换；新名称：追加。
+    if let Some(pos) = store.workflows.iter().position(|w| w.name == replaced) {
+        store.workflows[pos] = wf.clone();
+    } else {
+        store.workflows.push(wf.clone());
+    }
     store.save()?;
     Ok(wf)
 }
@@ -168,6 +186,26 @@ pub fn remove_workflow(data: &Shared, name: &str) -> bool {
 /// 权限：可编排动作全部属于 `context` 能力（它们处理宿主传来的上下文文本），
 /// 所以每步都过一次 `plugins::grants` 的同一条判定。
 pub fn run_workflow(data: &Shared, name: &str) -> Result<efto_core::workflow::RunOutcome, String> {
+    let _lease = begin_run(data, "plugin".into())?;
+    execute(data, name)
+}
+
+pub struct RunLease(Shared);
+impl Drop for RunLease {
+    fn drop(&mut self) {
+        *self.0.workflow_owner.lock() = None;
+    }
+}
+
+pub fn begin_run(data: &Shared, owner: String) -> Result<RunLease, String> {
+    let mut current = data.workflow_owner.lock();
+    if current.is_some() { return Err("已有工作流正在运行".into()); }
+    data.workflow_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    *current = Some(owner);
+    Ok(RunLease(data.clone()))
+}
+
+pub fn execute(data: &Shared, name: &str) -> Result<efto_core::workflow::RunOutcome, String> {
     let wf = {
         let store = data.workflows.lock();
         store
@@ -175,8 +213,6 @@ pub fn run_workflow(data: &Shared, name: &str) -> Result<efto_core::workflow::Ru
             .cloned()
             .ok_or_else(|| format!("未知工作流: {name}"))?
     };
-    // 取消标记：本次运行期间用户按 Esc 就置 true
-    data.workflow_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
     let outcome = efto_core::workflow::run(
         &wf,
         |t| check_step_permission(data, t),
@@ -203,8 +239,38 @@ fn check_step_permission(data: &Shared, t: &Transform) -> Result<(), String> {
 
 /// 取消当前运行（Esc / 关闭运行面板）。
 pub fn cancel_run(data: &Shared) {
+    cancel_owned(data, "plugin");
+}
+
+pub fn cancel_owned(data: &Shared, owner: &str) {
+    let current = data.workflow_owner.lock();
+    if current.as_deref() != Some(owner) { return; }
     data.workflow_cancel
         .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// 测试用：与 [`run_workflow`] 同样的加载与逐步骤权限复核，但取消判定由调用方给出。
+///
+/// 真实运行中取消来自界面按钮（在别的线程置 `workflow_cancel`）；单测没有可暂停的慢步骤，
+/// 用这个入口构造「第 N 步之后取消」的可控时机，验证后续步骤不执行、且下一次运行仍能跑完。
+#[cfg(test)]
+fn run_workflow_with(
+    data: &Shared,
+    name: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<efto_core::workflow::RunOutcome, String> {
+    let wf = {
+        let store = data.workflows.lock();
+        store
+            .find(name.trim())
+            .cloned()
+            .ok_or_else(|| format!("未知工作流: {name}"))?
+    };
+    Ok(efto_core::workflow::run(
+        &wf,
+        |t| check_step_permission(data, t),
+        cancelled,
+    ))
 }
 
 /// 给前端的可编排动作目录 + 已保存的工作流。
@@ -213,6 +279,7 @@ pub fn state(data: &Shared) -> Value {
     json!({
         "catalog": efto_core::workflow::catalog(),
         "max_steps": MAX_STEPS,
+        "template": efto_core::workflow::template_trim_json(),
         "workflows": store.workflows,
     })
 }
@@ -401,8 +468,200 @@ mod tests {
     #[test]
     fn cancel_flag_stops_further_steps() {
         let data = shared();
+        let _lease = begin_run(&data, "plugin".into()).unwrap();
+        assert!(begin_run(&data, "settings:1".into()).is_err());
+        cancel_owned(&data, "settings:1");
+        assert!(!data.workflow_cancel.load(std::sync::atomic::Ordering::SeqCst));
         cancel_run(&data);
         assert!(data.workflow_cancel.load(std::sync::atomic::Ordering::SeqCst));
         data.workflow_cancel.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// 设置页编辑器：模板补名后保存即可运行，输出缩进 JSON；state 提供目录/上限/模板。
+    #[test]
+    fn editor_template_state_and_pretty_json_run() {
+        let _guard = RestoreWorkflowFile::new();
+        let data = shared();
+        let st = state(&data);
+        assert_eq!(st["max_steps"], MAX_STEPS);
+        assert!(st["catalog"].as_array().map(|a| !a.is_empty()).unwrap_or(false));
+        let tpl = &st["template"];
+        assert_eq!(tpl["steps"][0]["action"], "wf.trim");
+        assert_eq!(tpl["steps"][1]["action"], "wf.json.pretty");
+
+        let mut wf = tpl.clone();
+        wf["name"] = json!("格式化 JSON");
+        wf["trigger"] = json!("fj");
+        save_workflow(&data, &wf).unwrap();
+        reset_workflows_grant_in_memory(&data);
+        if data.plugin_root("workflows").is_some() {
+            let out = run_workflow(&data, "格式化 JSON").unwrap();
+            assert!(out.ok, "{out:?}");
+            assert!(out.output.contains('\n'), "应输出缩进 JSON: {}", out.output);
+            assert!(out.output.contains("\"a\": 1"), "{}", out.output);
+        }
+        // 重启等价：从磁盘读回仍在
+        let loaded = WorkflowStore::load();
+        assert!(loaded.find("格式化 JSON").is_some());
+        let _ = std::fs::remove_file(WorkflowStore::path());
+    }
+
+    /// 验收 2：改名（previous_name）、复制、排序（上移）与删除都持久化；
+    /// 重名与第 11 步被拒绝，且失败保留旧版本。
+    #[test]
+    fn rename_copy_order_and_delete_persist_and_invalid_edits_keep_old_version() {
+        let _guard = RestoreWorkflowFile::new();
+        let data = shared();
+        save_workflow(&data, &two_step()).unwrap();
+        // 复制：新名称 + 新触发词另存一份
+        let copy = json!({
+            "name": "整理文本 副本",
+            "trigger": "zw2",
+            "steps": two_step()["steps"].clone()
+        });
+        save_workflow(&data, &copy).unwrap();
+        assert_eq!(data.workflows.lock().workflows.len(), 2);
+        // 重名（复制时仍用原名）被拒绝
+        let dup = json!({ "name": "整理文本", "trigger": "zw3", "steps": two_step()["steps"].clone() });
+        let e = save_workflow(&data, &dup).unwrap_err();
+        assert!(e.contains("同名"), "{e}");
+        assert_eq!(data.workflows.lock().workflows.len(), 2);
+
+        // 改名（按旧名称替换）：保留顺序与唯一性
+        let renamed = json!({
+            "name": "整理文本 新名",
+            "trigger": "zw",
+            "previous_name": "整理文本",
+            "steps": [
+                { "action": "wf.trim", "input": { "kind": "constant", "text": "  hi  " } },
+                { "action": "wf.upper", "input": { "kind": "previous" } }
+            ]
+        });
+        replace_workflow(&data, &renamed).unwrap();
+        {
+            let store = data.workflows.lock();
+            assert!(store.find("整理文本").is_none(), "旧名称不应残留");
+            assert!(store.find("整理文本 新名").is_some());
+            assert_eq!(store.workflows.len(), 2);
+            assert_eq!(store.workflows[0].name, "整理文本 新名");
+        }
+        // 改成与另一项重名 → 拒绝，且旧版本仍在
+        let conflict = json!({
+            "name": "整理文本 副本",
+            "trigger": "zw",
+            "previous_name": "整理文本 新名",
+            "steps": two_step()["steps"].clone()
+        });
+        let e = replace_workflow(&data, &conflict).unwrap_err();
+        assert!(e.contains("同名"), "{e}");
+        {
+            let store = data.workflows.lock();
+            assert!(store.find("整理文本 新名").is_some(), "冲突时旧版本必须保留");
+            assert!(store.find("整理文本 副本").is_some());
+        }
+
+        // 第 11 步被拒绝且不覆盖旧版本
+        let mut steps = Vec::new();
+        for _ in 0..11 {
+            steps.push(json!({ "action": "wf.upper", "input": { "kind": "constant", "text": "x" } }));
+        }
+        let too_many = json!({
+            "name": "整理文本 新名", "trigger": "zw", "previous_name": "整理文本 新名", "steps": steps
+        });
+        let e = replace_workflow(&data, &too_many).unwrap_err();
+        assert!(e.contains("1–10"), "{e}");
+        assert_eq!(
+            data.workflows.lock().find("整理文本 新名").unwrap().steps.len(),
+            2,
+            "失败时旧版本不得被覆盖"
+        );
+
+        // 排序：把副本改成「先转大写再取字数」两步并替换 → 顺序持久化
+        let reordered = json!({
+            "name": "整理文本 副本",
+            "trigger": "zw2",
+            "previous_name": "整理文本 副本",
+            "steps": [
+                { "action": "wf.trim", "input": { "kind": "constant", "text": " ab " } },
+                { "action": "wf.length", "input": { "kind": "previous" } },
+                { "action": "wf.upper", "input": { "kind": "previous" } }
+            ]
+        });
+        let saved = replace_workflow(&data, &reordered).unwrap();
+        assert_eq!(saved.steps[1].action, "wf.length");
+        let loaded = WorkflowStore::load();
+        assert_eq!(loaded.find("整理文本 副本").unwrap().steps[1].action, "wf.length");
+
+        // 删除并持久化
+        assert!(remove_workflow(&data, "整理文本 副本"));
+        assert!(!remove_workflow(&data, "整理文本 副本"), "重复删除返回 false");
+        let loaded = WorkflowStore::load();
+        assert!(loaded.find("整理文本 副本").is_none());
+        assert!(loaded.find("整理文本 新名").is_some());
+        let _ = std::fs::remove_file(WorkflowStore::path());
+    }
+
+    /// 验收 3：第二步失败（非法 JSON）时第三步不执行；取消后本次停、下一次可再次运行。
+    #[test]
+    fn second_step_failure_and_cancel_stop_before_third_step_and_can_rerun() {
+        let _guard = RestoreWorkflowFile::new();
+        let data = shared();
+        save_workflow(
+            &data,
+            &json!({
+                "name": "三步失败", "trigger": "s3f",
+                "steps": [
+                    { "action": "wf.trim", "input": { "kind": "constant", "text": " not json " } },
+                    { "action": "wf.json.pretty", "input": { "kind": "previous" } },
+                    { "action": "wf.upper", "input": { "kind": "previous" } }
+                ]
+            }),
+        )
+        .unwrap();
+        reset_workflows_grant_in_memory(&data);
+        if data.plugin_root("workflows").is_some() {
+            let out = run_workflow(&data, "三步失败").unwrap();
+            assert!(!out.ok);
+            assert_eq!(out.failed_at, Some(1));
+            assert_eq!(out.steps.len(), 2, "第三步不得执行: {:?}", out.steps);
+            assert!(out.steps[1].error.contains("JSON"), "{:?}", out.steps[1]);
+        }
+
+        // 可控慢步骤取消：取消只作用于本次运行，下一次运行仍能完整跑完
+        save_workflow(
+            &data,
+            &json!({
+                "name": "三步可控", "trigger": "s3c",
+                "steps": [
+                    { "action": "wf.trim", "input": { "kind": "constant", "text": "  ab  " } },
+                    { "action": "wf.upper", "input": { "kind": "previous" } },
+                    { "action": "wf.length", "input": { "kind": "previous" } }
+                ]
+            }),
+        )
+        .unwrap();
+        reset_workflows_grant_in_memory(&data);
+        if data.plugin_root("workflows").is_some() {
+            // run_workflow 开始时复位取消标记，所以「取消」只在运行中生效（由另一线程置位，
+            // 界面点「取消运行」即如此）；这里用可控时机在第一步之后取消。
+            assert!(!data.workflow_cancel.load(std::sync::atomic::Ordering::SeqCst));
+            // 第一步完成后取消 → 第二、三步都不执行（第 3 步计数为 0）
+            let seen = std::cell::Cell::new(0usize);
+            let partial = run_workflow_with(&data, "三步可控", || {
+                let done = seen.get();
+                seen.set(done + 1);
+                done >= 1
+            })
+            .unwrap();
+            assert!(partial.cancelled, "{partial:?}");
+            assert!(!partial.ok);
+            assert_eq!(partial.steps.len(), 1, "第一步后取消：后续步骤不得执行: {:?}", partial.steps);
+            assert!(!partial.steps.iter().any(|s| s.index >= 1));
+            // 取消只作用于本次运行：再次完整运行（run_workflow 复位标记）仍是三步成功
+            let again = run_workflow(&data, "三步可控").unwrap();
+            assert!(again.ok && again.steps.len() == 3, "{again:?}");
+            assert_eq!(again.output, "2");
+        }
+        let _ = std::fs::remove_file(WorkflowStore::path());
     }
 }

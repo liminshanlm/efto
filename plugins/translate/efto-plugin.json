@@ -1,9 +1,11 @@
 {
   "name": "translate",
   "version": "0.1.0",
-  "permissions": ["network"],
+  "permissions": ["network", "context", "clipboard"],
+  "accepts": ["text"],
   "engines": { "efto": ">=0.1.0" },
-  "description": "翻译：调用 设置 → 模型 里的默认模型（OpenAI 兼容接口）翻译输入文本，自动中英互译",
+  "description": "翻译：调用 设置 → 模型 里的默认模型（OpenAI 兼容接口）翻译输入文本，支持自动检测与九种目标语言",
+  "index": "index.html",
   "main": "main.js",
   "logo": "logo.png",
   "author": { "name": "efto" },

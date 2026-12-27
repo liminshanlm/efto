@@ -4055,3 +4055,160 @@ CLI 实跑（macOS）：
 
 - 真实 GUI 里按 `Tab` 点「最小化」「在文件夹中定位」「复制路径」的目视手测（需要重启 efto）。
 - macOS 编译与实跑（清单登记为「待同步」）。
+
+## 2026-12-27 结果可继续 · 下一步菜单（spec 2026-12-27-pipeline-next-menu）
+
+### 自动化
+
+- `powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test -p efto-app --lib pipeline"`：
+  12 passed / 0 failed（含新增 `three_kinds_bind_once_and_each_receiver_takes_once`、`stale_cancel_does_not_affect_newer_offer`、
+  `revoke_expire_and_startup_failure_release_without_residue`、`ineligible_receivers_are_rejected_and_release_the_offer`、
+  `bound_other_receiver_fails_pending_take`、`next_menu_requires_matching_source_offer_and_never_leaks_content`）。
+- `node scripts/check-pipeline-next.js`：7 项全部通过（真实 `frontend/app.js` + 最小 DOM/IPC 桩）。
+- `node scripts/check-i18n.js`（735 keys，2 languages）、`node scripts/check-frontend.js`、
+  `node scripts/check-query-consistency.js`（16 项）通过。
+
+### 未验证
+
+- 真窗口交互手测（从插件结果按 Tab 选接收方 → 接收插件成功领取；Esc 不投递）需重启 efto 并打开真实插件，本次未做。
+- `scripts/verify.ps1` 未跑（按任务边界只跑单项检查）。
+- macOS 编译与实跑（`docs/macos-parity-todo.md` 登记为「待同步」）。
+
+## 2026-12-27 官方插件联调 · 截图 OCR 后继续翻译（spec 2026-12-27-ocr-translate-handoff）
+
+### 自动化（离线假 efto，不依赖 GUI）
+
+- `node plugins/ocr/tests/run-all.js`：5/5 测试文件通过（新增 `next-step-test.js`，覆盖：主动点击才提交一次
+  且只提交 `{type:'text', text, label:'OCR 结果'}` 不含截图路径、提交不清空 OCR 结果、重复点击 1.5 秒去重、
+  空结果不提交、`offer` 抛权限拒绝显示原因并进日志且权限恢复后可重试、超 1 MiB 提示且不提交、识别中不提交、
+  下一步日志不含正文）。
+- `node plugins/translate/tests/run-all.js`：1/1 测试文件通过（新增 `handoff-test.js`，覆盖：`pipeline:take`
+  唤起 → `take(3)` 只一次、确认前零 `ai.chat`、展示待译文本/目标语言/服务名与地址、确认「翻译 确认发送」后调用一次
+  且译文可复制、重复确认不重复发送、取消「翻译 取消发送」零网络且原文可复制、`take` 拒绝显示原因且零网络、
+  空文本不进入确认、模型未配置/默认模型缺失给 设置 → 模型 提示且零网络、断网失败保留原文并可重试不换服务、
+  普通「翻译 hello」与空输入回归、日志不含正文）。
+- `node --check plugins/ocr/main.js`、`node --check plugins/translate/main.js`、`plugins/ocr/index.html` 内联脚本语法检查通过。
+
+### 未验证
+
+- 真实 GUI 链路（固定英文截图 → OCR 插件识别 → 点「下一步」→ 主窗口「下一步」菜单选翻译 → 翻译插件展示
+  待译文本/目标/服务 → 输入「翻译 确认发送」→ 展示可复制译文 → 返回时 OCR 结果仍在）需用户真实窗口手测，本次未做；
+  spec 状态保持 `approved`，由主任务集成时统一收口。
+- `scripts/verify.ps1` 未跑（按任务边界不跑）；建议主任务接入 `node plugins/ocr/tests/run-all.js` 与
+  `node plugins/translate/tests/run-all.js` 两个无 GUI 检查（scripts/verify.ps1 必须保持纯 ASCII）。
+- macOS 未复跑（`docs/macos-parity-todo.md` 已追加一行「待同步」）。
+
+## 2026-12-27 重复可自动化 · 工作流编辑与试运行（spec 2026-12-27-workflow-editor）
+
+### 改动
+
+- `crates/core/src/workflow.rs`：新增 `template_trim_json()`（「去空白 → 格式化 JSON」模板：
+  首步 `wf.trim` 常量、次步 `wf.json.pretty` 上一步输出；动作都来自真实可编排目录）；
+  新增 `template_uses_real_catalog_actions_and_pretty_prints`、`cancel_affects_only_that_run_and_a_later_run_completes` 两个测试。
+- `crates/app/src/workflow.rs`：`state()` 增加 `template`；`replace_workflow()` 支持可选
+  `previous_name`（改名时旧名称原位替换、新名称仍参与同名冲突判定；不传保持既有按名替换语义）；
+  新增 `run_workflow_with`（`#[cfg(test)]` 可控取消时机）与 3 组测试：
+  `editor_template_state_and_pretty_json_run`、
+  `rename_copy_order_and_delete_persist_and_invalid_edits_keep_old_version`、
+  `second_step_failure_and_cancel_stop_before_third_step_and_can_rerun`。
+- `frontend/settings.html`：左侧导航新增 `data-page="workflows"`；新增 `#page-workflows`
+  （已保存列表、空白/模板新建、名称与触发词、步骤编辑区、保存/试运行/取消/复制/删除、
+  二次确认删除区、运行结果区、常量本地保存提示、切页未保存内联提示区）。
+- `frontend/settings.js`：工作流编辑器逻辑（加载 `workflow_state`、空白/模板新建、增删/上移/下移、
+  首步仅常量、选择常量/上一步输出、保存走 `workflow_save`/`workflow_replace`、复制生成唯一
+  名称与触发词后另存、二次确认删除、脏草稿切页提示、试运行前强制保存提示、只对已保存版本调用
+  `workflow_run`、运行中禁止重复启动、取消走 `workflow_cancel`、逐步状态与结果展示、结果复制走
+  `copy_to_clipboard`）；监听 `plugin:broadcast` 的 `settings:page = workflows` 并打开设置窗口切页；
+  启动时加载一次工作流状态。
+- `frontend/settings.css`：工作流编辑器样式（列表、步骤卡片、结果区、`.wf-delete-row[hidden]` 等）。
+- `plugins/workflows/main.ts`：空状态广播 `efto.broadcast('settings:page', 'workflows')` 并收起主窗口，
+  提示改为「已打开 设置 → 工作流」；已保存列表/运行/失败输出逻辑不变。
+- `frontend/locales/zh-CN.json`、`frontend/locales/en-US.json`：各追加 56 个 key
+  （`settings.nav.workflows`、`settings.page.workflows.*`、`settings.wf.*`），两份 key 与占位符一致。
+- 文档：`docs/architecture.md` 工作流小节、`docs/plugin-development.md` 工作流小节、
+  `docs/help.zh-CN.md` / `docs/help.en-US.md`（工作流说明 + 设置页改为九页并列出工作流页）、
+  `docs/macos-parity-todo.md` 末尾追加一行「待同步」。
+
+### 自动化（通过 PowerShell 脚本跑，未直接调用 cargo）
+
+- `powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test -p efto-core"`：
+  `405 passed; 0 failed`（含新增 `workflow::tests::template_uses_real_catalog_actions_and_pretty_prints`、
+  `workflow::tests::cancel_affects_only_that_run_and_a_later_run_completes`）。
+- `powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test -p efto-app --lib workflow"`：
+  `7 passed; 0 failed`（原有 4 项 + 新增 3 项）。
+- `powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test --workspace"`：
+  efto-app `224 passed / 1 ignored`、efto-core `405 passed`、efto-jsrt `60 passed`，**0 failed**，exit=0。
+- `node scripts/check-i18n.js`：`OK (797 keys, 2 languages)`。
+- `node scripts/check-frontend.js`：通过（2 个 `.hidden` 控制元素，2 类单击即复制行）。
+- `node --check frontend/settings.js`：通过。
+
+### 验收对应
+
+1. 空配置建两步流程 → 重启后插件执行得到缩进 JSON：
+   `template_uses_real_catalog_actions_and_pretty_prints`（模板动作来自真实目录、补名后校验通过、
+   输出含换行与 `"a": 1` 缩进）；`editor_template_state_and_pretty_json_run`（`state.template`
+   为 Trim → JsonPretty，保存后 `WorkflowStore::load()` 读回仍在 = 重启等价，插件可用时运行输出缩进 JSON）。
+2. 复制/改名/排序/删除持久化，首步上一步、重名、第 11 步被拒绝：
+   `rename_copy_order_and_delete_persist_and_invalid_edits_keep_old_version`（复制新增一份、重名被拒、
+   `previous_name` 改名后旧名移除且顺序保留、改成与他项重名被拒且旧版本保留、第 11 步被拒且旧版本
+   仍为 2 步、步骤重排后落盘读回顺序一致、删除后读回不存在且重复删除返回 false）；
+   第一步 `previous` 早在既有 `invalid_definitions_are_refused_without_writing` 与 core
+   `rejects_type_mismatch_self_reference_and_eleventh_step` 覆盖（返回「第一步不能使用上一步输出」）。
+3. 第二步失败与可控取消时第三步未执行、取消后可再次运行：
+   `second_step_failure_and_cancel_stop_before_third_step_and_can_rerun`（第二步 JSON 格式化失败时
+   `steps.len()==2`、`failed_at==Some(1)`、第三步不出现；可控取消在第一步后触发时 `cancelled==true`、
+   `steps.len()==1` 且无 index≥1（第 3 步计数 0），随后 `run_workflow` 复位取消标记后再次运行三步全部成功、输出 `2`）；
+   core `cancel_affects_only_that_run_and_a_later_run_completes` 同口径覆盖。
+
+### 反例与实际行为
+
+- 未保存草稿直接试运行：`settings.js` 的 `wfRun()` 在 `wfDraftSource` 为空（新工作流未保存）或
+  `wfDirty` 为真时直接提示「请先保存工作流再试运行 / 草稿有未保存修改，请先保存再试运行」并返回，
+  不会调用 `workflow_run`；试运行名称取自已保存列表中的同名项。该项属前端分支逻辑，本任务未提供
+  DOM 级自动化，已由 `node --check` 与静态检查保证语法，待 GUI 手测确认提示文案呈现。
+- 保存冲突/校验失败：前端 `workflow_save`/`workflow_replace` 的 `.catch` 只把后端原因写入提示并
+  toast，不改动 `wfDraft` 与 `wfDraftSource`（旧版本保留）；后端由
+  `rename_copy_order_and_delete_persist_and_invalid_edits_keep_old_version` 证明失败不覆盖旧文件。
+- 删除需二次确认：第一次点「删除」只置 `wfDeleteArmed` 并显示 `#wfDeleteRow` 确认区，
+  「确认删除」才调用 `workflow_remove`；「取消」收起确认区。
+- 运行中重复启动：`wfRunning` 期 `wfRun()` 直接返回，且试运行/保存/复制按钮 `disabled`。
+
+### 未验证
+
+- 真实 GUI 窗口手测（设置 → 工作流 页的增删排序、模板新建后试运行逐步状态、取消运行后第三步显示
+  「未执行」、插件空状态自动打开设置窗口并切到工作流页、切页未保存提示呈现）需重启 efto 并操作真窗口，
+  本次未做；spec 状态保持 `approved`。
+- `scripts/verify.ps1` 未跑（按任务边界只跑单项检查）。
+- macOS 未复跑（`docs/macos-parity-todo.md` 已追加一行「待同步」）。
+
+## 2026-12-27 选中即处理 · JSON 格式化与压缩（spec 2026-12-27-selection-json）
+
+- 执行模型：通用动作热键抓取选区 → `context_refs` 会话（`ContextKind::Json` 只认完整对象/数组）；`actions_data` 对 JSON 会话返回 `json.pretty` / `json.compact`，其他类型不返回。
+- 保真变换：`crates/core/src/json_tool.rs` 词法级重排，不经过 `serde_json::Value`；大整数 9007199254740993、重复键、键序、`\"`/`\\`/`\/`/`\uXXXX`/代理对、指数与 `-0.0` 原样保留；残缺 JSON、URL、标量、尾随内容、非法转义与控制字符拒绝并给中文原因（256 层嵌套上限）。
+- 宿主执行：`commands::actions_run`（参数 `snake_case`：`action`/`context_id`/`copy`）按会话正文重新计算；`copy=true` 才写剪贴板，`copy=false`/缺省返回纯文本预览；无活动会话（已取消/过期）拒绝且不回用旧选区。
+- 前端：`frontend/actions.js` 渲染与键盘共用过滤后的可见动作列表；选择 JSON 动作 → 纯文本预览（`textContent`，列表隐藏）→ Enter 复制并提示（预览保留，失败保留可重试）→ Esc 回列表 → 再 Esc 退出；普通文本选区 `Enter` 仍为原 `copy`。
+- 测试：`powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test -p efto-core json_tool"` → 8 passed；`-Cmd "test -p efto-app --lib json_actions"` → 2 passed；`node scripts/check-selection-json.js` → 23 项通过（真实 `actions.js` + 最小 DOM/IPC 桩）；`node scripts/check-i18n.js`（804 keys）、`node scripts/check-frontend.js`、`node scripts/check-query-consistency.js` 通过；`scripts/verify.ps1` 已登记 `check-selection-json.js`。
+- 未验证：真实编辑器窗口选中 JSON 后按热键的键盘手测（格式化/压缩/Enter 复制/Esc 回菜单/取消后原通用动作仍可用）、原文窗口未被改写目测、macOS 复跑。
+
+## 2026-12-27 第四阶段集成验收（任务 E：场景优先与能力协同）
+
+- 全量测试：`powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test --workspace"` → efto-app 226 passed / 1 ignored、efto-core 415 passed、efto-jsrt 60 passed，0 failed，退出码 0。
+- 无 GUI 端到端：`powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` → exit=0，ALL CHECKS PASSED（含新增的 `check-pipeline-next.js` 7 项与 `check-selection-json.js` 23 项、`check-i18n.js` 804 keys、`check-frontend.js`、`check-query-consistency.js` 16 项）。
+- 插件侧：`node plugins/ocr/tests/run-all.js` 5/5、`node plugins/translate/tests/run-all.js` 1/1、`node plugins/text-beautify/tests/run-all.js` 7/7、`node plugins/ai-chat/tests/agent.test.js` 通过；`efto-cli plugin-check` 对 ocr / translate / workflows 均为 `ok:true, problems:[]`。
+- 集成处修正：① `wf.json.pretty` 改为复用 `json_tool::format_json`（对象/数组保真；标量保持原路径）并补保真断言；② `actions_run` 参数按 `snake_case` 反序列化，前端 `context_id` 才真正参与过期校验；③ `frontend/locales/zh-CN.json` 的逗号行残留 CR 已修正。
+- 性能：`scripts/bench-launcher.ps1 -Probe off -Samples 20 -Warmup 3 -Cold 8` → ok=true、over_budget_groups=0（cache_to_searchable P95 41.2 ms / 预算 500、input_to_frame P95 7.6 ms / 预算 50、plugin_first P95 0.58 ms / 预算 150、plugin_reuse P95 0.0035 ms / 预算 30；wake_to_focus 在无 GUI 探针下未测）。
+- 未验证（留作用户验收）：四份 Spec 的真实 GUI 手测项——选中 JSON 后热键键盘流程、结果行 Tab → 接收插件实际领取、设置 → 工作流页交互与取消、截图 → OCR → 下一步 → 翻译 → 复制的真实链路；macOS 未复跑（四份 Spec 的 parity 行均标「待同步」）；四份 Spec 的 Status 均保持 approved。
+
+## 2026-12-27 场景联调修复复验
+
+本轮取代旧口令确认流程。Windows 经 scripts/cargo.ps1 跑 test --workspace，app 226、core 415、jsrt 60 通过，1 项忽略。scripts/verify.ps1 返回 ALL CHECKS PASSED，含下一步 8 项、JSON 23 项。plugins/ocr/tests/run-all.js 5/5，plugins/translate/tests/run-all.js 1/1，确认与网络使用模拟接口。工作流 cancel_flag_stops_further_steps 验证并发拒绝、错误归属取消无效。
+
+仍待 Windows 真实窗口与 macOS 验收。用非敏感截图测试 OCR → 下一步自动展开 → 翻译 → 确认翻译 → 复制，再试 Esc 取消。检查同来源旧结果不可提交新内容。设置试运行期间从插件重复启动应被拒绝，取消后可重跑。另测选区 JSON 格式化、复制及焦点恢复。
+
+### 2026-12-27 共享视图命令参数回归
+
+截图中的 missing required key requestId 源于前端沿用了渲染事件的 request_id。node scripts/check-plugin-view.js 已接入 verify.ps1，单独执行通过，覆盖列表与表单提交、Esc、重复确认、取消重试和旧回调。node scripts/check-frontend.js、node plugins/translate/tests/run-all.js 通过。发布版构建成功，解压嵌入脚本与源码逐字节一致。本次未重跑完整 verify.ps1，未执行真实在线发送。
+
+### 2026-12-27 统一翻译窗口
+
+用户反馈已自行验证。node plugins/translate/tests/run-all.js 和 scripts/verify.ps1 通过。模拟模型与剪贴板的逐项覆盖及手测边界见 [统一翻译规格](specs/2026-12-27-translate-workspace.md)。

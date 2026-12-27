@@ -22,6 +22,7 @@
           <button class="nav-item" data-page="snippets" data-i18n="settings.nav.snippets">片段</button>
           <button class="nav-item" data-page="search" data-i18n="settings.nav.search">网页搜索</button>
           <button class="nav-item" data-page="hotkeys" data-i18n="settings.nav.hotkeys">单项热键</button>
+          <button class="nav-item" data-page="workflows" data-i18n="settings.nav.workflows">工作流</button>
           <button class="nav-item" data-page="plugins" data-i18n="settings.nav.plugins">插件</button>
           <button class="nav-item" data-page="runtime" data-i18n="settings.nav.runtime">运行时</button>
           <button class="nav-item" data-page="models" data-i18n="settings.nav.models">模型</button>
@@ -794,6 +795,97 @@
           <div class="footer-actions">
             <button class="btn primary" id="saveHotkeys" data-i18n="settings.common.save">保存</button>
             <span class="hint" id="hotkeysHint"></span>
+          </div>
+        </section>
+
+        <!-- 工作流 -->
+        <section class="page" id="page-workflows" hidden>
+          <header class="page-head">
+            <h1 data-i18n="settings.page.workflows.title">工作流</h1>
+          <p data-i18n="settings.page.workflows.desc">把 1–10 个文本动作按顺序串起来，保存名称与触发词后可在搜索框用工作流插件运行。</p>
+          </header>
+
+          <div class="group" id="wfLeaveGroup" hidden>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.wf.unsavedTitle">当前草稿有未保存内容</div>
+                  <div class="desc" data-i18n="settings.wf.unsavedDesc">切换到其它设置页会丢弃这些修改。</div>
+                </div>
+                <span class="row-actions">
+                  <button class="btn primary" id="wfLeaveDiscard" data-i18n="settings.wf.leaveDiscard">放弃修改并切换</button>
+                  <button class="btn ghost" id="wfLeaveStay" data-i18n="settings.wf.leaveStay">留在此页</button>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <div class="group">
+            <div class="group-title" data-i18n="settings.wf.saved">已保存的工作流</div>
+            <div class="card">
+              <div class="wf-list" id="wfList"></div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.wf.new.label">新建工作流</div>
+                  <div class="desc" data-i18n="settings.wf.new.desc">从空白或「去空白 → 格式化 JSON」模板开始；名称与触发词必填。</div>
+                </div>
+                <span class="row-actions">
+                  <button class="btn" id="wfNewBlank" data-i18n="settings.wf.new.blank">空白</button>
+                  <button class="btn" id="wfNewTemplate" data-i18n="settings.wf.new.template">去空白 → 格式化 JSON</button>
+                </span>
+              </div>
+            </div>
+            <div class="hint" data-i18n="settings.wf.localSave">常量会本地保存到 ~/.efto/workflows.json，请勿写入密码或令牌等敏感内容。</div>
+          </div>
+
+          <div class="group" id="wfEditorGroup" hidden>
+            <div class="group-title" data-i18n="settings.wf.editor">编辑工作流</div>
+            <div class="card">
+              <div class="wf-head">
+                <input id="wfName" class="text-input" spellcheck="false" placeholder="" data-i18n-placeholder="settings.wf.name.placeholder" />
+                <input id="wfTrigger" class="text-input" spellcheck="false" placeholder="" data-i18n-placeholder="settings.wf.trigger.placeholder" />
+              </div>
+              <div class="wf-steps" id="wfSteps"></div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.wf.addStep.label">添加步骤</div>
+                  <div class="desc" id="wfStepCount"></div>
+                </div>
+                <span class="row-actions">
+                  <button class="btn" id="wfAddStep" data-i18n="settings.wf.addStep">添加步骤</button>
+                </span>
+              </div>
+              <div class="row wf-delete-row" id="wfDeleteRow" hidden>
+                <div class="row-text">
+                  <div class="desc" id="wfDeleteText"></div>
+                </div>
+                <span class="row-actions">
+                  <button class="btn danger" id="wfDeleteConfirm" data-i18n="settings.wf.deleteConfirm">确认删除</button>
+                  <button class="btn ghost" id="wfDeleteCancel" data-i18n="settings.wf.deleteCancel">取消</button>
+                </span>
+              </div>
+              <div class="wf-actions">
+                <button class="btn primary" id="wfSave" data-i18n="settings.common.save">保存</button>
+                <button class="btn" id="wfRun" data-i18n="settings.wf.run">试运行</button>
+                <button class="btn" id="wfCancel" data-i18n="settings.wf.cancel">取消运行</button>
+                <button class="btn ghost" id="wfDuplicate" data-i18n="settings.wf.duplicate">复制</button>
+                <button class="btn ghost danger" id="wfDelete" data-i18n="settings.wf.delete">删除</button>
+                <span class="hint" id="wfHint"></span>
+              </div>
+            </div>
+            <div class="hint" data-i18n="settings.wf.runHint">试运行只运行已保存的版本；草稿有未保存修改时请先保存。</div>
+          </div>
+
+          <div class="group" id="wfResultGroup" hidden>
+            <div class="group-title" data-i18n="settings.wf.result">运行结果</div>
+            <div class="card">
+              <div class="wf-result-head">
+                <span class="pill" id="wfRunPill"></span>
+                <button class="btn ghost" id="wfCopyResult" data-i18n="settings.wf.copyResult">复制结果</button>
+              </div>
+              <div class="wf-result-list" id="wfResultList"></div>
+              <pre class="wf-output" id="wfOutput"></pre>
+            </div>
           </div>
         </section>
 

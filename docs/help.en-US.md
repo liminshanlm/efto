@@ -31,16 +31,20 @@ or open the selected link/path. With a model configured in Settings → Model an
 (`translate`) / AI chat (`ai-chat`) plugins installed, the menu also offers "Translate selection"
 (results inline in the main window) and "Ask AI" (opens the AI plugin with the selected text).
 Actions follow the content type: a full valid `http(s)://` URL -> open/copy/web search; a JSON
-object or array that parses completely -> copy/search/translate/ask (malformed JSON falls back to
-plain text); plain text -> copy/search/translate/ask; an explicitly picked image file ->
+object or array that parses completely -> copy/paste as plain text/web search/Format JSON/Compact
+JSON/translate/ask (malformed JSON falls back to plain text); Format uses a two-space indent and
+Compact removes only whitespace outside strings - big integers, duplicate keys, key order and escape
+sequences are kept verbatim, and content that cannot be handled losslessly is refused with a reason.
+The result is shown as a plain-text preview: Enter copies it (with a hint, preview kept), Esc goes
+back to the action list and a second Esc closes the window; the original text is never rewritten.
+Plain text -> copy/search/translate/ask; an explicitly picked image file ->
 preview/copy path/show in folder/open; any other file -> copy path/show in folder/open. Only the
 Universal Actions hotkey and explicitly picked files (the system file dialog) create a context
 session - a path typed as text is never read from disk. A failed capture (clipboard unchanged)
 never builds recommendations from the stale clipboard; closing the menu releases the session ref.
 
 The selection-translate hotkey defaults to `Ctrl+Alt+T` (change it in Settings → Launcher; leave it empty to unbind):
-select text in any window, press it, and the search box opens with "翻译 <selected text>" already filled in and
-the translation shown immediately — no action menu to click through. With nothing selected you only get a
+select text and press the shortcut to translate it in the translation window. With nothing selected you only get a
 "no selected text captured" notice; the previous clipboard content is never translated in its place.
 Selections longer than about 8000 characters are truncated.
 
@@ -182,18 +186,28 @@ The default panel (empty input) contains "Recent" and "Favorite tools":
   `efto.pipeline.take` (one-time reference valid for 60 seconds; cancel, expiry, or disabling the
   producer invalidates it). Text is capped at 1 MiB; files and images are passed as path
   references and originals are never modified; content never goes into logs.
+
+- **Next-step menu**: after a plugin explicitly offers content (text / file / image), press `Tab` on its result
+  row to open "Next step" and pick a compatible, enabled receiver (arrows to move, Enter to confirm, Esc to cancel and
+  restore the result). The host launches the receiver once and the receiver takes the content once; the menu shows
+  only the source and receivers, never the text or paths. Expiry, missing permission, disabling or launch failure
+  cancels the transfer with a notice; when no content is offered, `Tab` keeps its old behaviour.
 - **Workflows** (`wf` / 工作流): chain 1-10 text transforms (upper, lower, trim, JSON pretty,
   length), each taking either a constant or the previous step's output, saved with a name and a
   trigger word. Every step re-checks permissions and stops the remaining steps on failure,
   revocation or cancel (no retry, no rollback). The first version has no branching, loops,
-  scheduling or arbitrary scripts; definitions live in `~/.efto/workflows.json`.
+  scheduling or arbitrary scripts; definitions live in `~/.efto/workflows.json`. Use
+  Settings → Workflows to create (blank or the Trim → Pretty JSON template), rename, duplicate,
+  reorder, delete and test-run them; a test run only runs the saved version (save unsaved drafts
+  first), shows each step's succeeded/failed/not-run state with output or reason, lets you copy the
+  result, and a cancel affects only that run (later steps never execute).
 - There is no Node/npm: plugins run in an embedded V8 and cannot `require` CommonJS packages.
-- **OCR**: type `ocr` to open the plugin, then pick, drop, or paste an image to recognize text, a table, or a formula. Local recognition is preferred by default (PP-OCRv6 models ship with the plugin; the image never leaves the machine and no network is needed). Local recognition requires Node.js or Python configured and detected in Settings → Runtimes; without one the local option is disabled and the online model is used (configure a default vision-capable model in Settings → Models). The engine bar switches between Local / Model / Auto and the choice is stored by the plugin. In local mode the formula tab is disabled with a "formula recognition requires the model" hint; tables are output as aligned tab-separated text with a "Copy as CSV" button that pastes into Excel column-aligned.
+- **OCR**: type `ocr` to open the plugin, then pick, drop, or paste an image to recognize text, a table, or a formula. Local recognition is preferred by default (PP-OCRv6 models ship with the plugin; the image never leaves the machine and no network is needed). Local recognition requires Node.js or Python configured and detected in Settings → Runtimes; without one the local option is disabled and the online model is used (configure a default vision-capable model in Settings → Models). The engine bar switches between Local / Model / Auto and the choice is stored by the plugin. In local mode the formula tab is disabled with a "formula recognition requires the model" hint; tables are output as aligned tab-separated text with a "Copy as CSV" button that pastes into Excel column-aligned. After recognition, use the "下一步" (Next step) button in the result bar to hand the visible text to a receiver Translate within 60 seconds. Review the text and service, then click Translate or press Ctrl+Enter.
 - **Markdown**: type `md` / `markdown` to open the plugin with document / edit / source modes (`Ctrl+E` cycles through them). Edit mode puts the source on the left and a live preview on the right. Open a file or drop one into the window to edit and save it back, or export standalone HTML / print it; saving a new document uses the system save dialog. Rendering covers nested lists and tasks, nested quotes and GitHub Alerts, Setext headings, footnotes, `==highlight==`, backslash escapes, autolinks, escaped pipes and padded columns in tables, and both ```` ``` ```` and `~~~` fences; a leading YAML Front Matter block is rendered as a key/value metadata card (lists become tags; quotes, block scalars and nested mappings are supported; unparseable input falls back to a raw code block); headings get anchors and `#id` links scroll to them. Fenced code is lightly highlighted per language with a language label and a "Copy" button; copying prefers `efto.copyText`, falls back to the clipboard with an explicit notice if that fails, and exported HTML carries the same highlight styles. Preview search (`Ctrl+F`) supports case-sensitive / whole-word toggles, previous / next, hit counts and a "showing first 2000 matches" notice, with `Enter` / `Shift+Enter` to cycle and `Esc` or the close button to clear highlights. The top-bar settings button opens reading settings: theme (follow efto / light / dark / paper), font size (15 / 17 / 19px), content width (standard 780px / wide 1000px / full), line height (compact / standard / loose), alignment (left / justify) and autosave; settings persist in `localStorage` under `efto.markdown.prefs.v1`, the theme and typography apply before the first frame, and `auto` follows efto's light/dark state and system preference changes. Long links, code lines and wide tables wrap instead of scrolling sideways. When the document has headings, a small icon on the right edge reveals an outline on hover; scrolling the preview highlights the current section, and clicking an entry jumps there. The source in edit mode (left pane) and source mode is syntax-coloured the way mainstream editors do it: markers such as `#`, `-`, `>` and code fences stay muted while headings, bold/italic text, inline code and link URLs get their own colours. Pressing Enter in a list item continues its marker, Enter on an empty item leaves the list, `Tab` / `Shift+Tab` indent or outdent by 2 spaces, `Ctrl+S` saves immediately, and toolbar insertions preserve the native undo stack (`Ctrl+Z`). With autosave on, edits idle for 1.5s save silently when the document has a path and the IME is not composing, showing "已自动保存"; new documents without a path are not autosaved; a failed save marks the status bar red and keeps the dirty flag. If another program changes the file, unsaved edits bring up a banner offering reload / ignore, while a clean document reloads automatically preserving scroll position and shows "已自动重新加载". In edit mode the two panes scroll together; the preview only swaps changed blocks and the source only repaints changed lines, with documents over 200 KiB degrading automatically (source colouring skipped, preview debounce relaxed).
 
 ## 8. Settings
 
-Settings has eight pages:
+Settings has nine pages:
 
 - **General**
   - Appearance: theme (system / dark / light); accent color (`#rrggbb`, empty uses the built-in accent, "Default" clears it); panel opacity (60–100, default 90, main search panel only); UI scale (100 / 110 / 120%, overlay windows such as the screenshot, color picker and pinned image are not scaled). All three apply immediately and propagate to every built-in window.
@@ -228,6 +242,12 @@ Settings has eight pages:
 - **Snippets**: maintain keyword, title, and body; keywords cannot contain spaces and must be unique.
 - **Web Search**: manage search engines (keyword, name, URL containing `{q}`), the empty-result fallback toggle, and the fallback engine.
 - **Tool Hotkeys**: bind independent global hotkeys to the 7 built-in tools.
+- **Workflows**: create, edit, duplicate, delete and test-run 1-10 step text workflows whose actions
+  come from the fixed `wf.*` catalog. The first step only takes a constant; later steps take a
+  constant or the previous step's output; constants are stored locally in `~/.efto/workflows.json`.
+  A test run only runs the saved version and shows each step as succeeded / failed / not run with
+  output or reason; the result is copyable, the cancel button stops only that run and later steps
+  never execute; leaving the page with an unsaved draft prompts first.
 - **Plugins**: import plugins, list installed plugins, disable / re-enable each one (disabled plugins drop out of search and can't be triggered; their files stay), open the plugin folder.
 - **Runtimes**: Node.js and Python interpreter paths, with a check button. When left empty, efto auto-detects them from the system PATH at startup; you can still edit them. If a runtime is missing or fails the check, the card shows install guidance and a download link (Node.js LTS; for Python, tick "Add python.exe to PATH" during setup).
 - **Models**: OpenAI-compatible model list and default model for `efto.ai.chat`.
@@ -353,3 +373,7 @@ Equivalent CLI:
 efto-cli run-command "ipconfig" --json
 efto-cli run-command "ipconfig" --dry-run
 ```
+
+### Translation window
+
+Use fy, translate or 翻译 to open the editor. Commands with text and selected text translate immediately. OCR waits for confirmation. Choose automatic source detection or one of nine languages. Ctrl+Enter translates, Enter inserts a line break, and Copy translation requires clipboard permission.

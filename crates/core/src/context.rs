@@ -160,7 +160,9 @@ pub fn recommended_actions(
             v
         }
         ContextKind::Json => {
-            let mut v = vec!["copy", "paste", "web"];
+            // 选中即处理（spec 2026-12-27-selection-json）：完整的对象/数组额外给出
+            // 保真格式化与压缩；普通文本 / URL / 残缺 JSON 不出现这两项。
+            let mut v = vec!["copy", "paste", "web", "json.pretty", "json.compact"];
             if translate {
                 v.push("translate");
             }
@@ -375,6 +377,51 @@ mod tests {
         assert!(!recommended_actions(ContextKind::Text, false, false).contains(&"translate"));
         assert!(recommended_actions(ContextKind::Text, true, true).contains(&"translate"));
         assert!(!recommended_actions(ContextKind::Image, true, true).contains(&"translate"));
+    }
+
+    /// 验收 1/2（spec 2026-12-27-selection-json）：只有完整对象或数组才给出格式化/压缩；
+    /// 普通文本、URL、残缺 JSON、标量都不出现这两项。
+    #[test]
+    fn json_actions_only_for_complete_json_containers() {
+        let json = recommended_actions(ContextKind::Json, false, false);
+        assert!(json.contains(&"json.pretty") && json.contains(&"json.compact"), "{json:?}");
+        for k in [ContextKind::Url, ContextKind::Text, ContextKind::Image, ContextKind::File] {
+            let v = recommended_actions(k, true, true);
+            assert!(!v.contains(&"json.pretty") && !v.contains(&"json.compact"), "{k:?}: {v:?}");
+        }
+        // 会话按真实选区分类：残缺 JSON / 网址 / 标量都不给 JSON 动作
+        for (text, expect_json) in [
+            ("{\"a\":1}", true),
+            ("[1,2]", true),
+            ("{\"a\":1", false),
+            ("https://example.com/{\"a\":1}", false),
+            ("123", false),
+            ("\"hi\"", false),
+        ] {
+            let mut refs = ContextRefs::new();
+            let s = refs.open_text(text, ContextSource::Selection, false, false).unwrap();
+            let has = s.actions.iter().any(|a| *a == "json.pretty");
+            assert_eq!(has, expect_json, "{text}: {:?}", s.actions);
+        }
+    }
+
+    /// 授权：JSON 会话可执行格式化/压缩；文本会话执行被拒；无活动会话（取消/过期后）拒绝。
+    #[test]
+    fn authorize_allows_json_actions_only_in_a_live_json_session() {
+        let mut refs = ContextRefs::new();
+        let s = refs.open_text("{\"a\":1}", ContextSource::Selection, false, false).unwrap();
+        assert!(refs.authorize(Some(s.ref_.id), "json.pretty").is_ok());
+        assert!(refs.authorize(Some(s.ref_.id), "json.compact").is_ok());
+        // 取消后（过期等价）旧引用不能再执行
+        let id = refs.cancel().unwrap();
+        assert!(refs.authorize(Some(id), "json.pretty").is_err());
+        // 普通文本会话：JSON 动作不适用
+        let t = refs.open_text("hello", ContextSource::Selection, false, false).unwrap();
+        let err = refs.authorize(Some(t.ref_.id), "json.pretty").unwrap_err();
+        assert!(err.contains("不适用"), "{err}");
+        // 残缺 JSON 是文本，同样被拒
+        let bad = refs.open_text("{\"a\":1", ContextSource::Selection, false, false).unwrap();
+        assert!(refs.authorize(Some(bad.ref_.id), "json.pretty").is_err());
     }
 
     #[test]

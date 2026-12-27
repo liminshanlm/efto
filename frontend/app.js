@@ -874,9 +874,153 @@
     return '';
   }
 
+  // ---------- 「下一步」菜单（spec 2026-12-27-pipeline-next-menu） ----------
+  // 插件在结果里显式提交内容（efto.pipeline.offer）后，该插件的输出行上按 Tab 打开「下一步」：
+  // 列出兼容且启用的接收方及来源，↑↓ 选择、Enter 或点击确认、Esc 取消并恢复来源结果。
+  // 状态由宿主事件 pipeline:changed 刷新，offer ID 绑定到来源插件，不用全局最新值顶替。
+  var pipelineState = null; // 最近一次宿主状态（不含正文与路径）
+  var nextMenuEl = null;
+  var nextMenu = null; // { offer_id, receivers, index }
+  var nextMenuRestore = null;
+  var nextSeq = 0;
+
+  function outputPluginId(hit) {
+    if (!hit || hit.kind !== 'output') return '';
+    var src = String(hit.source || '');
+    if (src.indexOf('plugin:') !== 0) return '';
+    return src.slice('plugin:'.length);
+  }
+
+  function refreshPipelineState() {
+    invoke('pipeline_state')
+      .then(function (st) { pipelineState = st || null; })
+      .catch(function () {});
+  }
+
+  function closeNextMenu(restore) {
+    nextSeq++;
+    if (nextMenuEl) { nextMenuEl.remove(); nextMenuEl = null; }
+    nextMenu = null;
+    if (restore && nextMenuRestore) {
+      var snap = nextMenuRestore;
+      nextMenuRestore = null;
+      hits = snap.hits;
+      active = snap.active;
+      render('');
+      updateActive();
+    } else {
+      nextMenuRestore = null;
+    }
+  }
+
+  function cancelNextOffer(offerId) {
+    if (!offerId) return;
+    invoke('pipeline_cancel', { offer_id: offerId }).catch(function () {});
+  }
+
+  function markNextActive() {
+    if (!nextMenuEl || !nextMenu) return;
+    var items = nextMenuEl.querySelectorAll('.file-menu-item');
+    // 第 0 项是来源说明
+    for (var i = 1; i < items.length; i++) {
+      var on = (i - 1) === nextMenu.index;
+      items[i].style.background = on ? 'var(--accent-soft)' : '';
+      items[i].style.color = on ? 'var(--accent)' : '';
+    }
+  }
+
+  function renderNextMenu(anchor, payload) {
+    // 只替换菜单本体：nextMenuRestore（展开前的列表快照）要留到 Esc 恢复用
+    if (nextMenuEl) { nextMenuEl.remove(); nextMenuEl = null; }
+    nextMenu = null;
+    var offer = payload && payload.offer;
+    var reason = (payload && payload.reason) || 'no_content';
+    var menu = document.createElement('div');
+    menu.className = 'file-menu';
+    var head = document.createElement('button');
+    head.type = 'button';
+    head.className = 'file-menu-item';
+    head.disabled = true;
+    var headText;
+    if (reason === 'ok' && offer) {
+      headText = T('main.next.title', '下一步') + ' · ' +
+        (offer.from_name || offer.from || '') + (offer.label ? ' · ' + offer.label : '');
+    } else if (reason === 'no_receivers') {
+      headText = T('main.next.noReceivers', '没有已启用且接受该类型的插件');
+    } else if (reason === 'other_source') {
+      headText = T('main.next.otherSource', '当前内容来自其他插件，这个结果不能继续');
+    } else {
+      headText = T('main.next.noContent', '这个结果没有可继续提交的内容');
+    }
+    head.textContent = headText;
+    menu.appendChild(head);
+    var recvs = (reason === 'ok' && offer && offer.receivers) ? offer.receivers : [];
+    nextMenu = recvs.length ? { offer_id: offer.offer_id, receivers: recvs, index: 0 } : (offer ? { offer_id: offer.offer_id, receivers: [], index: 0 } : null);
+    recvs.forEach(function (r, i) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'file-menu-item';
+      btn.textContent = (r.name || r.plugin) + (r.name && r.name !== r.plugin ? ' (' + r.plugin + ')' : '');
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        confirmNext(i);
+      });
+      menu.appendChild(btn);
+    });
+    placeMenu(menu, anchor);
+    nextMenuEl = menu;
+    markNextActive();
+  }
+
+  function confirmNext(index) {
+    if (!nextMenu) return;
+    if (index !== undefined) nextMenu.index = index;
+    var cur = nextMenu;
+    var recv = cur.receivers[cur.index];
+    if (!recv) return;
+    var offerId = cur.offer_id;
+    closeNextMenu(true);
+    invoke('pipeline_bind', { offer_id: offerId, receiver: recv.plugin })
+      .then(function (res) {
+        var msg = res && res.message ? res.message : '';
+        if (msg) toast(msg);
+        // 不立刻收起主窗口：接收方可能把结果推回列表，或打开自己的 UI 窗口。
+        status.textContent = msg || T('main.status.ready', '就绪');
+      })
+      .catch(function (e) {
+        toast(String(e), true);
+        status.textContent = T('main.status.runFailed', '执行失败');
+      });
+  }
+
+  function openNextMenu(hit, anchor) {
+    var plugin = outputPluginId(hit);
+    if (!plugin) return;
+    var seq = ++nextSeq;
+    if (!nextMenuEl) nextMenuRestore = { hits: hits.slice(), active: active };
+    invoke('pipeline_next', { plugin: plugin })
+      .then(function (payload) {
+        if (seq !== nextSeq || hits[active] !== hit) return;
+        if (payload && payload.offer && (payload.offer.offer_id !== hit.offerId || payload.offer.from !== plugin)) {
+          closeNextMenu(false);
+          toast(T('main.next.replaced', '内容已更新，请重新打开下一步'), true);
+          return;
+        }
+        if (!payload || payload.reason === 'no_content' || payload.reason === 'other_source') {
+          toast(T('main.next.noContent', '这个结果没有可继续提交的内容'), true);
+          closeNextMenu(true);
+          return;
+        }
+        renderNextMenu(anchor, payload);
+      })
+      .catch(function (e) { if (seq === nextSeq) toast(String(e), true); });
+  }
+
   document.addEventListener('mousedown', function (e) {
     if (fileMenuEl && !fileMenuEl.contains(e.target)) closeFileMenu();
     if (rowMenuEl && !rowMenuEl.contains(e.target)) closeRowMenu(false);
+    // 点空白只收起菜单、不取消引用（引用 60 秒后自然过期，可再次按 Tab 打开）
+    if (nextMenuEl && !nextMenuEl.contains(e.target)) closeNextMenu(false);
   });
 
   function render(query) {
@@ -1228,6 +1372,13 @@
   // 插件把结果内联到输入框下方：替换当前列表，保持搜索框可见。
   function showPluginOutput(payload) {
     var items = (payload && payload.items) || [];
+    clearTimeout(timer);
+    timer = null;
+    closeNextMenu(false);
+    items.forEach(function (hit) {
+      var echo = hit.payload && hit.payload.echo;
+      hit.offerId = echo && Number.isSafeInteger(echo.offerId) ? echo.offerId : null;
+    });
     gate.invalidateRequests();
     gate.adoptHits();
     hits = items;
@@ -1237,6 +1388,9 @@
     clearTimeout(outputTimer);
     render('');
     empty.hidden = items.length > 0;
+    if (items[0] && items[0].offerId && items[0].payload.echo.openNext === true) {
+      openNextMenu(items[0], list.querySelector('[data-index="0"]'));
+    }
     status.textContent = items.length
       ? TF('main.plugin.outputCount', { plugin: payload.plugin || T('main.source.plugin', '插件'), n: items.length },
           (payload.plugin || '插件') + ' · ' + items.length + ' 条输出')
@@ -1403,6 +1557,33 @@
         invoke('preview_hide').catch(function () {});
       }
     }
+    // 「下一步」菜单打开时接管键盘：↑↓ 选择、Enter 确认、Esc 取消并恢复来源结果。
+    if (nextMenuEl) {
+      if (e.key === 'ArrowDown' && nextMenu && nextMenu.receivers.length) {
+        e.preventDefault();
+        nextMenu.index = (nextMenu.index + 1) % nextMenu.receivers.length;
+        markNextActive();
+        return;
+      }
+      if (e.key === 'ArrowUp' && nextMenu && nextMenu.receivers.length) {
+        e.preventDefault();
+        nextMenu.index = (nextMenu.index - 1 + nextMenu.receivers.length) % nextMenu.receivers.length;
+        markNextActive();
+        return;
+      }
+      if (e.key === 'Enter' && !e.isComposing && e.keyCode !== 229) {
+        e.preventDefault();
+        confirmNext();
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        var cancelId = nextMenu && nextMenu.offer_id;
+        closeNextMenu(true);
+        cancelNextOffer(cancelId);
+        return;
+      }
+    }
     // 文件动作：Tab 打开菜单，Ctrl+Enter 快速加入文件缓冲。
     if (e.key === 'Tab') {
       var fileHit = hits[active];
@@ -1424,6 +1605,14 @@
       if (fileHit && fileHit.kind === 'app') {
         e.preventDefault();
         openRowMenu('app', fileHit, list.querySelector('[data-index="' + active + '"]'));
+        return;
+      }
+      // 插件输出行：该插件显式提交了内容时，Tab 打开「下一步」动作列表。
+      // 只认「这个来源插件自己的」当前引用；没有可用内容时不拦截 —— 保留普通行原有的 Tab 行为。
+      var rowPlugin = fileHit ? outputPluginId(fileHit) : '';
+      if (rowPlugin && fileHit.offerId && pipelineState && pipelineState.from === rowPlugin) {
+        e.preventDefault();
+        openNextMenu(fileHit, list.querySelector('[data-index="' + active + '"]'));
         return;
       }
     }
@@ -1542,6 +1731,7 @@
     // 组合过程中的 input 不算「上屏完成」，不打点（由 compositionend 负责）
     if (!e.isComposing) markImeInput();
     closeFileMenu();
+    closeNextMenu(false);
     clearTimeout(outputTimer);
     windowOpsActive = false;
     // 输入一变，旧代次的在途请求、挂起执行与结果立即作废
@@ -1588,6 +1778,8 @@
       fileSeq++;
       clearTimeout(fileTimer);
       closeFileMenu();
+      closeNextMenu(false);
+      refreshPipelineState();
       windowOpsActive = false;
       clearTimeout(previewTimer);
       previewTimer = null;
@@ -1649,6 +1841,7 @@
       timer = null;
       fileSeq++;
       clearTimeout(fileTimer);
+      closeNextMenu(false);
     });
     listen('plugin:subtitle', function (text) {
       status.textContent = String(text || '');
@@ -1657,6 +1850,31 @@
       outputSeq++;
       showPluginOutput(payload);
     });
+    // 跨插件传递状态变化（offer / bind / consumed / cancel / expire / drop / release）：
+    // 载荷永不含正文与路径；只刷新状态，菜单开着时按 offer_id 关闭并给出原因。
+    listen('pipeline:changed', function (p) {
+      if (!p) return;
+      pipelineState = p.state || null;
+      if (!nextMenu) return;
+      if (nextMenu.offer_id !== p.offer_id) {
+        // 菜单对应的引用已被新 offer 顶掉：收起菜单，不让旧面板操作新引用
+        if (p.event === 'offer') {
+          closeNextMenu(true);
+          toast(T('main.next.replaced', '内容已更新，请重新打开下一步'), true);
+        }
+        return;
+      }
+      var ev = String(p.event || '');
+      if (ev !== 'expire' && ev !== 'cancel' && ev !== 'drop' && ev !== 'release') return;
+      var reason = String(p.reason || '');
+      closeNextMenu(true);
+      if (ev === 'expire') toast(T('main.next.expired', '内容已过期，请重新提交'), true);
+      else if (reason === 'permission_denied') toast(T('main.next.released', '接收方权限校验未通过，传递已取消'), true);
+      else if (reason === 'startup_failed') toast(T('main.next.released', '接收方启动失败，传递已取消'), true);
+      else if (reason === 'receiver_disabled') toast(T('main.next.released', '接收方不可用，传递已取消'), true);
+      else toast(T('main.next.released', '内容传递已取消'), true);
+    });
+    refreshPipelineState();
     listen('command:result', function (payload) {
       var wasCancelled = commandCancelled;
       commandRunning = false;

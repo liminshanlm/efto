@@ -70,9 +70,17 @@ exports.onPluginEnter = function (info: { code: string; payload: string }): void
   const st: WorkflowState = efto.workflow.state();
   const list: Workflow[] = st.workflows || [];
   if (list.length === 0) {
+    // 空状态：请设置页切到「工作流」页并打开设置窗口（settings.js 监听 plugin:broadcast）。
+    // 插件本身没有设置页权限；广播只是通知，不涉及任何受控能力。
     efto.output([
-      { title: '还没有工作流', subtitle: '在设置 → 工作流 里新建（1–10 步，每步一个 wf.* 动作）', copy: 'workflow' }
+      { title: '还没有工作流', subtitle: '已打开 设置 → 工作流：新建并保存后回来输入触发词运行', copy: 'workflow' }
     ]);
+    try {
+      efto.broadcast('settings:page', 'workflows');
+      efto.hideMainWindow();
+    } catch (e) {
+      // 设置窗口不可用时保持搜索框可见，仍保留上面的提示行
+    }
     return;
   }
   const picked: Workflow | undefined = list.find((w: Workflow) => w.trigger === payload || w.name === payload);

@@ -36,6 +36,22 @@
 4. `scripts/package-plugins.ps1` 打包成功；**缺图标或入口会直接报错并指出插件 id**，
    不会产出不完整的包，其它插件仍可独立打包。
 
+## OCR → 翻译联调（官方插件「下一步」示例）
+
+`ocr`（生产者）与 `translate`（接收方）之间有一条官方的跨插件「下一步」链路（spec
+`docs/specs/2026-12-27-ocr-translate-handoff.md`）：
+
+- `plugins/ocr/efto-plugin.json` 追加 `context` 权限（`["clipboard","exec","file","network","context"]`）；
+  识别成功后结果栏新增「下一步」按钮，用户主动点击才把**当前可见识别文本**作为 `text` 提交
+  （`efto.pipeline.offer({ type: 'text', text, label: 'OCR 结果' })`），不附截图路径；
+  空白结果不提交、超过 1 MiB 先拦并提示、同一文本 1.5 秒去重；提交失败显示原因（权限未授权时提示到 设置 → 插件 确认）。
+- `plugins/translate/efto-plugin.json` 追加 `"accepts": ["text"]` 与 `context` 权限（`["network","context","clipboard"]`）；
+  `onPluginEnter` 收到 `code === 'pipeline:take'` 时用 `payload` 调用 `efto.pipeline.take(Number(payload))` 领取一次，
+  领取后在翻译插件窗口展示完整原文、源语言、目标语言和服务。点击翻译或 Ctrl+Enter 才会发送，关闭不发送。
+  模型未配置给出 设置 → 模型 入口，服务失败保留原文可复制，不静默换服务；普通命令和划词进入同一窗口，带文本时自动翻译。
+- 验证：`node plugins/ocr/tests/run-all.js`、`node plugins/translate/tests/run-all.js`（离线假 `efto`，不依赖 GUI）。
+  真实窗口的截图 → OCR → 下一步 → 翻译 → 复制链路仍需 GUI 手测（记录在 `docs/verification.md`）。
+
 ## 文档示例（可复制的三条）
 
 ```powershell

@@ -92,7 +92,8 @@ pub struct AppData {
     pub result_prefs: Mutex<efto_core::result_prefs::ResultPrefs>,
     /// 轻量串行工作流（名称 + 触发词 + 1–10 步）。
     pub workflows: Mutex<crate::workflow::WorkflowStore>,
-    /// 工作流取消标记（运行期间按 Esc 置 true）。
+    /// 工作流独占运行令牌，取消时持锁比对归属。
+    pub workflow_owner: Mutex<Option<String>>,
     pub workflow_cancel: std::sync::atomic::AtomicBool,
 }
 
@@ -219,6 +220,7 @@ impl AppData {
                 &efto_core::fsutil::data_root().join("result-prefs.json"),
             )),
             workflows: Mutex::new(crate::workflow::WorkflowStore::load()),
+            workflow_owner: Mutex::new(None),
             workflow_cancel: std::sync::atomic::AtomicBool::new(false),
         }
     }

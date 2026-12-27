@@ -166,24 +166,29 @@
     return String(s).replace(/["\\]/g, '\\$&');
   }
 
-  function submitCurrent() {
-    if (!request) return;
-    var spec = request.spec;
-    var payload = spec.kind === 'list' ? (spec.items[activeIndex] || {}).id : collectForm();
-    invoke('plugin_view_submit', { request_id: request.request_id, value: payload })
-      .then(function () { request = null; })
+  // render 事件使用 request_id，Tauri 命令参数默认使用 camelCase。
+  function settle(cancel) {
+    var current = request;
+    if (!current || current.busy) return;
+    var args = { requestId: current.request_id };
+    if (!cancel) {
+      var spec = current.spec;
+      args.value = spec.kind === 'list' ? (spec.items[activeIndex] || {}).id : collectForm();
+    }
+    current.busy = true;
+    invoke(cancel ? 'plugin_view_cancel' : 'plugin_view_submit', args)
+      .then(function () {
+        if (request === current) request = null;
+      })
       .catch(function (e) {
-        // 必填缺失 / 非法结构：错误显示在窗口内，不关闭，让用户改正
+        if (request !== current) return;
+        current.busy = false;
         showError(String(e));
       });
   }
 
-  function cancelCurrent() {
-    if (!request) return;
-    var rid = request.request_id;
-    request = null;
-    invoke('plugin_view_cancel', { request_id: rid }).catch(function () {});
-  }
+  function submitCurrent() { settle(false); }
+  function cancelCurrent() { settle(true); }
 
   btnOk.addEventListener('click', submitCurrent);
   btnCancel.addEventListener('click', cancelCurrent);
@@ -198,7 +203,7 @@
       // 输入法组合中或刚上屏：Enter 用于确认组合，不能当提交
       if (composing || e.isComposing || e.keyCode === 229) return;
       var tag = (e.target && e.target.tagName) || '';
-      if (tag === 'TEXTAREA') return;
+      if (tag === 'TEXTAREA' || e.target === btnCancel) return;
       e.preventDefault();
       submitCurrent();
       return;

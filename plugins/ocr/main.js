@@ -43,6 +43,9 @@ var state = {
   status: '',
   error: '',
   result: '',
+  nextBusy: false,
+  nextError: '',
+  nextInfo: '',
   engineMode: '',
   engine: 'model',
   localRuntime: '',
@@ -54,9 +57,87 @@ var state = {
 var runner = null;
 var engineGen = 0;
 var engineReady = Promise.resolve();
+// 下一步提交：记录上次成功提交的文本与时间，避免重复点击重复 offer；
+// 同一文本只做短时去重（过期后用户可以再次提交，新 offer 会替换旧引用）。
+var NEXT_STEP_DEDUPE_MS = 1500;
+var MAX_OFFER_BYTES = 1024 * 1024;
+var nextOfferedText = '';
+var nextOfferedAt = 0;
 
 function errText(e) {
   return (e && e.message) ? e.message : String(e);
+}
+
+// 宿主按 UTF-8 字节数判 1 MiB 上限；内嵌 V8 不保证有 TextEncoder，这里手算。
+function utf8Len(s) {
+  var n = 0;
+  for (var i = 0; i < s.length; i++) {
+    var c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length) {
+      var d = s.charCodeAt(i + 1);
+      if (d >= 0xDC00 && d <= 0xDFFF) { n += 4; i++; }
+      else n += 3;
+    } else n += 3;
+  }
+  return n;
+}
+
+function resetNextStep() {
+  state.nextBusy = false;
+  state.nextError = '';
+  state.nextInfo = '';
+  nextOfferedText = '';
+  nextOfferedAt = 0;
+}
+
+// 「下一步」：把当前可见的识别文本交给宿主，只提交文本（不带图片路径）。
+function offerNextStep(raw) {
+  if (state.busy || state.nextBusy) return;
+  var text = String(raw == null ? '' : raw).trim();
+  state.nextError = '';
+  state.nextInfo = '';
+  if (!text) {
+    state.nextError = '没有可继续处理的识别结果：先完成一次识别再点「下一步」';
+    push();
+    return;
+  }
+  if (text === nextOfferedText && Date.now() - nextOfferedAt < NEXT_STEP_DEDUPE_MS) {
+    state.nextInfo = '本次识别结果已提交，请在下一步菜单里选择接收方';
+    push();
+    return;
+  }
+  var bytes = utf8Len(text);
+  if (bytes > MAX_OFFER_BYTES) {
+    state.nextError = '识别结果过长（' + bytes + ' 字节，上限 ' + MAX_OFFER_BYTES
+      + ' 字节 / 1 MiB），无法继续：请缩短内容后重试';
+    console.error('下一步提交失败：内容过长 bytes=' + bytes);
+    push();
+    return;
+  }
+  state.nextBusy = true;
+  push();
+  try {
+    var res = efto.pipeline.offer({ type: 'text', text: text, label: 'OCR 结果' });
+    state.nextBusy = false;
+    nextOfferedText = text;
+    efto.output([{ title: 'OCR 识别结果', subtitle: 'Tab · 下一步', copy: text, offerId: res.id, openNext: true }]);
+    nextOfferedAt = Date.now();
+    state.nextInfo = '已提交下一步（引用 ' + (res && res.id != null ? res.id : '?')
+      + '）：请在 60 秒内从下一步菜单里选择接收方';
+    // 正文不进日志：只写 id 与长度
+    console.log('下一步提交：offer id=' + (res && res.id != null ? res.id : '?') + ' bytes=' + bytes);
+  } catch (e) {
+    state.nextBusy = false;
+    var msg = errText(e);
+    if (msg.indexOf('设置 → 插件') < 0 && (/权限/.test(msg) || /context/i.test(msg))) {
+      msg += '\n请到 设置 → 插件 确认 OCR 插件（ocr）的 context 权限';
+    }
+    state.nextError = msg;
+    console.error('下一步提交失败：' + msg);
+  }
+  push();
 }
 
 // 表格/公式偶尔仍被模型套一层 ```csv / ```latex，去掉外层围栏。
@@ -149,7 +230,7 @@ function runModel(file) {
     state.result = text;
     if (!state.result) state.error = '模型返回了空内容，请换个更清晰的图片重试';
     // CLI（cli plugin-run）只抓日志与 output，这里补一条便于无 GUI 时验证
-    console.log('OCR 完成：' + (state.error || state.result.slice(0, 200)));
+    console.log('OCR 完成：字符数=' + state.result.length);
     push();
   }, function (e) {
     state.busy = false;
@@ -158,7 +239,7 @@ function runModel(file) {
     if (state.error.indexOf('未配置模型') >= 0) {
       state.error += '\n请到 设置 → 模型 添加模型并设为默认（需支持图片输入）。';
     }
-    console.error('OCR 失败：' + state.error);
+    console.error('OCR 识别失败');
     push();
   });
 }
@@ -198,14 +279,14 @@ function runLocal(file, gen) {
     var ms = res && typeof res.clientMs === 'number' ? res.clientMs : 0;
     state.status = '识别完成 · 离线 ' + ms + ' ms'
       + (coldStartMs > 0 ? '（冷启动 ' + coldStartMs + ' ms）' : '');
-    console.log('OCR 完成：' + state.result.slice(0, 200));
+    console.log('OCR 完成：字符数=' + state.result.length);
     push();
   }, function (e) {
     if (gen !== engineGen) return;
     state.busy = false;
     state.status = '';
     state.error = errText(e);
-    console.error('OCR 失败：' + state.error);
+    console.error('OCR 识别失败');
     push();
   });
 }
@@ -214,7 +295,7 @@ function failLocal(message) {
   state.busy = false;
   state.status = '';
   state.error = message;
-  console.error('OCR 失败：' + state.error);
+  console.error('OCR 识别失败');
   push();
 }
 
@@ -228,6 +309,7 @@ function doOcr(file) {
   state.busy = true;
   state.error = '';
   state.result = '';
+  resetNextStep();
   state.file = file;
   state.status = '正在识别…';
   state.warmupMs = 0;
@@ -288,6 +370,7 @@ efto.onPluginEnter(function (info) {
   state.busy = false;
   state.error = '';
   state.result = '';
+  resetNextStep();
   state.file = '';
   state.preview = '';
   state.status = '';
@@ -384,6 +467,12 @@ efto.onMainMessage(function (msg) {
     return;
   }
 
+  if (name === 'next-step') {
+    // 用户主动点击「下一步」才提交；以界面当前可见文本为准（data.text 可缺省）
+    offerNextStep(typeof data.text === 'string' ? data.text : state.result);
+    return;
+  }
+
   if (name === 'set-engine') {
     if (state.busy) {
       state.status = '正在识别…';
@@ -431,6 +520,7 @@ efto.onMainMessage(function (msg) {
     state.preview = '';
     state.status = '';
     state.warmupMs = 0;
+    resetNextStep();
     push();
     return;
   }

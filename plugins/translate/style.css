@@ -1,0 +1,26 @@
+*{box-sizing:border-box}
+:root{color-scheme:light;--bg:#f5f7fa;--panel:white;--ink:#18283c;--line:#dbe2ec;--muted:#53677d;--blue:#245ad9;--danger:#b42318}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#141922;--panel:#202835;--ink:#edf3ff;--line:#364256;--muted:#b4c2d8;--blue:#91b3ff;--danger:#ffaaa1}}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px "Segoe UI","Microsoft YaHei",sans-serif;display:grid;grid-template-rows:auto auto minmax(100px,1fr) minmax(110px,1.15fr) auto;gap:10px;height:100vh;padding:14px 18px;min-width:315px}
+header,nav,section>div,footer{display:flex;gap:10px;align-items:center}
+header strong,button{white-space:nowrap}
+header strong{font-size:17px}
+#service,#status,small{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+#service{margin-left:auto;max-height:42px;overflow:auto}
+nav{color:var(--blue);font-size:18px}
+select,button,section{background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:9px}
+button,select{font:inherit;font-size:14px;padding:7px 15px;cursor:pointer}
+select{flex:1;min-width:0;font-weight:600}
+section{display:flex;flex-direction:column;overflow:hidden;padding:6px 14px}
+section:focus-within,button:hover,select:hover{border-color:var(--blue)}
+section>div{justify-content:space-between;min-height:30px;font-size:12px;color:var(--muted)}
+article,textarea{display:block;flex:1;min-height:0;overflow:auto;font:16px/1.6 "Segoe UI","Microsoft YaHei",sans-serif;overflow-wrap:anywhere;padding:3px 0 8px}
+textarea{outline:none;border:none;resize:none;color:inherit;background:none}
+#result{white-space:pre-wrap;user-select:text}
+#details p{border-top:1px solid var(--line);padding:9px 0;margin:0;font-size:14px}
+#details small{display:block}
+#copy{font-size:13px;color:var(--blue);border:none;padding:4px}
+#send{background:#285fd7;color:white;border-color:transparent;padding-inline:24px}
+button:disabled{opacity:.5;cursor:default}
+#status{flex:1;max-height:52px;overflow:auto}
+#status.error{color:var(--danger)}

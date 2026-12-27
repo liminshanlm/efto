@@ -350,6 +350,7 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::result_action_check,
             commands::result_action_run,
             commands::pipeline_state,
+            commands::pipeline_next,
             commands::pipeline_bind,
             commands::pipeline_cancel,
             commands::result_prefs_state,

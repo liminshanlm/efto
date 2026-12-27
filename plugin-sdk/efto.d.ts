@@ -65,10 +65,18 @@ interface EftoManifestAction {
 }
 
 /**
- * 跨插件显式内容传递的一步（spec 2026-12-26-plugin-pipeline）。
+ * 跨插件显式内容传递的一步（spec 2026-12-26-plugin-pipeline / 2026-12-27-pipeline-next-menu）。
  *
- * 单步、手动：生产者调用 `efto.pipeline.offer` 提交内容 → 用户从「下一步」里选接收方 →
- * 接收方 `efto.pipeline.take(id)` 领取**一次**。不自动串联、不开放任意插件互调。
+ * 单步、手动：生产者调用 `efto.pipeline.offer` 提交内容 → 用户在结果上按 Tab 打开「下一步」，
+ * 从列表里选接收方 → 宿主以 `onPluginEnter({ code: 'pipeline:take', payload: '<引用 id>' })`
+ * 唤起接收方**一次** → 接收方 `efto.pipeline.take(Number(info.payload))` 领取**一次**。
+ * 不自动串联、不开放任意插件互调。
+ *
+ * 接收方要求（冻结契约，详见 docs/plugin-development.md「下一步与接收入口」）：
+ * - 清单声明 `accepts: ['text' | 'file' | 'image']`、`permissions` 含 `'context'`，且有后端 `main`；
+ * - `info.code === 'pipeline:take'` 时只拿到引用 ID（字符串），**拿不到正文或路径**，必须自己 `take`；
+ * - 取消 / 过期（60 秒）/ 接收方停用或撤权 / 重复领取都让 Promise reject，带明确原因文案；
+ * - 若接收方先调用了 `take` 挂起等待，用户选定后宿主直接结算，不会再次触发 `pipeline:take`。
  */
 interface EftoPipelineOfferOptions {
   /** 内容类型 */
@@ -340,6 +348,10 @@ interface EftoModels {
 }
 
 interface EftoOutputRow {
+  /** copy 行关联本次 pipeline.offer 返回的 id，过期不回退。 */
+  offerId?: number;
+  /** 用户主动请求下一步时，输出后直接展开关联行菜单。 */
+  openNext?: boolean;
   title: string;
   subtitle?: string;
   /** 回车时复制到剪贴板 */

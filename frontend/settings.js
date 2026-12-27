@@ -41,21 +41,57 @@
   }
 
   // ---------- 导航 ----------
+  var wfPendingNavBtn = null;
+  function switchPage(btn) {
+    document.querySelectorAll('.nav-item').forEach(function (b) {
+      b.classList.toggle('active', b === btn);
+    });
+    var page = btn.dataset.page;
+    document.querySelectorAll('.page').forEach(function (p) {
+      p.hidden = p.id !== 'page-' + page;
+    });
+    document.querySelector('.main').scrollTop = 0;
+    if (page === 'plugins') loadPlugins();
+    if (page === 'runtime') loadRuntime();
+    if (page === 'snippets') loadSnippets();
+    if (page === 'workflows') loadWorkflows();
+  }
   document.querySelectorAll('.nav-item').forEach(function (btn) {
     btn.addEventListener('click', function () {
-      document.querySelectorAll('.nav-item').forEach(function (b) {
-        b.classList.toggle('active', b === btn);
-      });
-      var page = btn.dataset.page;
-      document.querySelectorAll('.page').forEach(function (p) {
-        p.hidden = p.id !== 'page-' + page;
-      });
-      document.querySelector('.main').scrollTop = 0;
-      if (page === 'plugins') loadPlugins();
-      if (page === 'runtime') loadRuntime();
-      if (page === 'snippets') loadSnippets();
+      var prevPage = document.querySelector('.nav-item.active');
+      var prev = prevPage ? prevPage.dataset.page : '';
+      var next = btn.dataset.page;
+      // 工作流草稿未保存时切页先提示：留在本页或放弃修改后切换
+      if (prev === 'workflows' && next !== 'workflows' && typeof window.wfIsDirty === 'function' && window.wfIsDirty()) {
+        wfPendingNavBtn = btn;
+        var leave = $('wfLeaveGroup');
+        if (leave) leave.hidden = false;
+        return;
+      }
+      switchPage(btn);
     });
   });
+  var wfLeaveDiscard = $('wfLeaveDiscard');
+  if (wfLeaveDiscard) {
+    wfLeaveDiscard.addEventListener('click', function () {
+      var leave = $('wfLeaveGroup');
+      if (leave) leave.hidden = true;
+      if (typeof window.wfDiscardDraft === 'function') window.wfDiscardDraft();
+      if (wfPendingNavBtn) {
+        var btn = wfPendingNavBtn;
+        wfPendingNavBtn = null;
+        switchPage(btn);
+      }
+    });
+  }
+  var wfLeaveStay = $('wfLeaveStay');
+  if (wfLeaveStay) {
+    wfLeaveStay.addEventListener('click', function () {
+      var leave = $('wfLeaveGroup');
+      if (leave) leave.hidden = true;
+      wfPendingNavBtn = null;
+    });
+  }
 
   /// 主窗口的"片段"内置动作会发 `settings:page`，直接切到对应页。
   function listen(name, handler) {
@@ -73,6 +109,17 @@
   listen('settings:page', function (page) {
     if (typeof page !== 'string') return;
     var btn = document.querySelector('.nav-item[data-page="' + page + '"]');
+    if (btn) btn.click();
+  });
+
+  // 工作流插件空状态会广播 settings:page 请求打开设置的工作流页：
+  // 设置窗口可能是隐藏的，先调用 open_settings 显示并聚焦，再切页。
+  listen('plugin:broadcast', function (payload) {
+    if (!payload || payload.channel !== 'settings:page') return;
+    var page = payload.data;
+    if (page !== 'workflows') return;
+    invoke('open_settings').catch(function () {});
+    var btn = document.querySelector('.nav-item[data-page="workflows"]');
     if (btn) btn.click();
   });
 
@@ -2231,6 +2278,611 @@
 
   $('saveHotkeys').addEventListener('click', saveHotkeys);
 
+  // ---------- 工作流（spec 2026-12-27-workflow-editor） ----------
+  // 编辑器只负责编辑与展示；校验、持久化、串行执行都在宿主（workflow_* 命令）。
+  var wfState = { catalog: [], max_steps: 10, template: null, workflows: [] };
+  var wfDraft = null;
+  var wfDraftSource = '';   // 当前草稿对应的已保存名称；空 = 新工作流
+  var wfDirty = false;
+  var wfRunning = false, wfRunId = '';
+  var wfCancelRequested = false;
+  var wfDeleteArmed = false;
+  var wfLastOutput = '';
+
+  function wfClone(obj) {
+    return obj == null ? obj : JSON.parse(JSON.stringify(obj));
+  }
+
+  function wfCatalogTitle(id) {
+    var list = wfState.catalog || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].id === id) return list[i].title;
+    }
+    return id;
+  }
+
+  function wfSavedByName(name) {
+    var list = wfState.workflows || [];
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].name === name) return list[i];
+    }
+    return null;
+  }
+
+  function wfMarkDirty(v) {
+    wfDirty = !!v;
+  }
+
+  window.wfIsDirty = function () { return !!wfDraft && wfDirty; };
+  window.wfDiscardDraft = function () {
+    wfDraft = null;
+    wfDraftSource = '';
+    wfDirty = false;
+    wfDeleteArmed = false;
+    var editor = $('wfEditorGroup');
+    if (editor) editor.hidden = true;
+    var result = $('wfResultGroup');
+    if (result) result.hidden = true;
+  };
+
+  function wfSetHint(text, kind) {
+    var hint = $('wfHint');
+    if (!hint) return;
+    hint.className = 'hint' + (kind ? ' ' + kind : '');
+    hint.textContent = text || '';
+  }
+
+  function renderWfList() {
+    var box = $('wfList');
+    if (!box) return;
+    var list = wfState.workflows || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="snippet-empty">' +
+        escHtml(T('settings.wf.empty', '还没有工作流，点下方「空白」或模板新建。')) + '</div>';
+      return;
+    }
+    box.innerHTML = list.map(function (w) {
+      var summary = (w.steps || []).map(function (s) { return s.action; }).join(' → ');
+      var active = w.name === wfDraftSource ? ' active' : '';
+      return '<div class="wf-item' + active + '" data-name="' + escHtml(w.name) + '">' +
+        '<div class="wf-item-text">' +
+        '<div class="label">' + escHtml(w.name) + '</div>' +
+        '<div class="desc">' + escHtml(w.trigger) + ' · ' + (w.steps || []).length + ' 步 · ' + escHtml(summary) + '</div>' +
+        '</div>' +
+        '<span class="row-actions"><button type="button" class="btn ghost wf-open" data-name="' + escHtml(w.name) + '">' +
+        escHtml(T('settings.wf.edit', '编辑')) + '</button></span>' +
+        '</div>';
+    }).join('');
+  }
+
+  function wfUpdateCount() {
+    var el = $('wfStepCount');
+    if (!el || !wfDraft) return;
+    var n = wfDraft.steps.length;
+    el.textContent = TF('settings.wf.stepCount', { n: n, max: wfState.max_steps || 10 },
+      '共 ' + n + ' / ' + (wfState.max_steps || 10) + ' 步');
+    var add = $('wfAddStep');
+    if (add) add.disabled = n >= (wfState.max_steps || 10);
+  }
+
+  function renderWfSteps() {
+    var box = $('wfSteps');
+    if (!box || !wfDraft) return;
+    var catalog = wfState.catalog || [];
+    var max = wfState.max_steps || 10;
+    box.innerHTML = wfDraft.steps.map(function (step, i) {
+      var isFirst = i === 0;
+      var kind = step.input && step.input.kind === 'previous' && !isFirst ? 'previous' : 'constant';
+      var actionOptions = catalog.map(function (c) {
+        return '<option value="' + escHtml(c.id) + '"' + (c.id === step.action ? ' selected' : '') + '>' +
+          escHtml(c.title + ' (' + c.id + ')') + '</option>';
+      }).join('');
+      var kindOptions = '<option value="constant"' + (kind === 'constant' ? ' selected' : '') + '>' +
+        escHtml(T('settings.wf.input.constant', '常量')) + '</option>' +
+        '<option value="previous"' + (kind === 'previous' ? ' selected' : '') + '>' +
+        escHtml(T('settings.wf.input.previous', '上一步输出')) + '</option>';
+      var inputBox = '';
+      if (kind === 'constant') {
+        inputBox = '<textarea class="text-input wf-const" data-i="' + i + '" data-k="text" spellcheck="false" placeholder="' +
+          escHtml(T('settings.wf.constantPlaceholder', '常量文本（会本地保存）')) + '">' +
+          escHtml((step.input && step.input.text) || '') + '</textarea>';
+      } else {
+        inputBox = '<div class="desc wf-prev-note">' + escHtml(T('settings.wf.previousNote', '使用上一步的输出作为输入')) + '</div>';
+      }
+      return '<div class="wf-step" data-i="' + i + '">' +
+        '<div class="wf-step-head">' +
+        '<span class="wf-step-no">' + escHtml(TF('settings.wf.stepNo', { n: i + 1 }, '第 ' + (i + 1) + ' 步')) + '</span>' +
+        '<select class="text-input wf-action" data-i="' + i + '" data-k="action">' + actionOptions + '</select>' +
+        '<select class="text-input wf-kind" data-i="' + i + '" data-k="kind"' + (isFirst ? ' disabled' : '') + '>' +
+        kindOptions + '</select>' +
+        '<span class="row-actions">' +
+        '<button type="button" class="btn ghost" data-act="up" data-i="' + i + '"' + (isFirst ? ' disabled' : '') + '>' +
+        escHtml(T('settings.wf.up', '上移')) + '</button>' +
+        '<button type="button" class="btn ghost" data-act="down" data-i="' + i + '"' + (i >= wfDraft.steps.length - 1 ? ' disabled' : '') + '>' +
+        escHtml(T('settings.wf.down', '下移')) + '</button>' +
+        '<button type="button" class="btn ghost" data-act="remove" data-i="' + i + '"' + (wfDraft.steps.length <= 1 ? ' disabled' : '') + '>' +
+        escHtml(T('settings.wf.remove', '删除')) + '</button>' +
+        '</span>' +
+        '</div>' +
+        inputBox +
+        '</div>';
+    }).join('');
+    if (max <= 1) box.classList.add('single');
+    wfUpdateCount();
+  }
+
+  function renderWfEditor() {
+    var editor = $('wfEditorGroup');
+    if (!editor) return;
+    if (!wfDraft) {
+      editor.hidden = true;
+      return;
+    }
+    editor.hidden = false;
+    var name = $('wfName');
+    var trigger = $('wfTrigger');
+    if (document.activeElement !== name) name.value = wfDraft.name || '';
+    if (document.activeElement !== trigger) trigger.value = wfDraft.trigger || '';
+    renderWfSteps();
+    var delRow = $('wfDeleteRow');
+    if (delRow) delRow.hidden = !wfDeleteArmed || !wfDraftSource;
+    var delText = $('wfDeleteText');
+    if (delText && wfDraftSource) {
+      delText.textContent = TF('settings.wf.deleteText', { name: wfDraftSource },
+        '确认删除「' + wfDraftSource + '」？删除后不可恢复。');
+    }
+    var delBtn = $('wfDelete');
+    if (delBtn) delBtn.disabled = !wfDraftSource;
+    var dupBtn = $('wfDuplicate');
+    if (dupBtn) dupBtn.disabled = !wfDraft || wfRunning;
+  }
+
+  function updateWfRunButtons() {
+    var run = $('wfRun');
+    var cancel = $('wfCancel');
+    var save = $('wfSave');
+    if (run) run.disabled = wfRunning;
+    if (cancel) cancel.disabled = !wfRunning;
+    if (save) save.disabled = wfRunning;
+    var dup = $('wfDuplicate');
+    if (dup) dup.disabled = !wfDraft || wfRunning;
+  }
+
+  function loadWorkflows() {
+    return invoke('workflow_state')
+      .then(function (st) {
+        wfState = {
+          catalog: (st && st.catalog) || [],
+          max_steps: (st && st.max_steps) || 10,
+          template: (st && st.template) || null,
+          workflows: (st && st.workflows) || []
+        };
+        renderWfList();
+        if (wfDraft) renderWfEditor();
+        updateWfRunButtons();
+      })
+      .catch(function (e) {
+        var box = $('wfList');
+        if (box) {
+          box.innerHTML = '<div class="snippet-empty">' + escHtml(String(e)) + '</div>';
+        }
+        toast(T('settings.wf.runFailed', '试运行失败：') + e, true);
+      });
+  }
+
+  function wfOpenSaved(name) {
+    var saved = wfSavedByName(name);
+    if (!saved) return;
+    wfDraft = wfClone(saved);
+    wfDraftSource = saved.name;
+    wfMarkDirty(false);
+    wfDeleteArmed = false;
+    wfSetHint('', '');
+    $('wfResultGroup').hidden = true;
+    renderWfList();
+    renderWfEditor();
+    updateWfRunButtons();
+  }
+
+  function wfStartBlank() {
+    var catalog = wfState.catalog || [];
+    var first = catalog.length ? catalog[0].id : 'wf.trim';
+    wfDraft = {
+      name: '',
+      trigger: '',
+      steps: [{ action: first, input: { kind: 'constant', text: '' } }]
+    };
+    wfDraftSource = '';
+    wfMarkDirty(false);
+    wfDeleteArmed = false;
+    wfSetHint('', '');
+    $('wfResultGroup').hidden = true;
+    renderWfList();
+    renderWfEditor();
+    updateWfRunButtons();
+    var nameInput = $('wfName');
+    if (nameInput) nameInput.focus();
+  }
+
+  function wfStartTemplate() {
+    if (!wfState.template) {
+      wfStartBlank();
+      return;
+    }
+    wfDraft = wfClone(wfState.template);
+    wfDraft.name = '';
+    wfDraft.trigger = '';
+    wfDraftSource = '';
+    wfMarkDirty(true);
+    wfDeleteArmed = false;
+    wfSetHint('', '');
+    $('wfResultGroup').hidden = true;
+    renderWfList();
+    renderWfEditor();
+    updateWfRunButtons();
+    var nameInput = $('wfName');
+    if (nameInput) nameInput.focus();
+  }
+
+  function wfSave() {
+    if (!wfDraft || wfRunning) return;
+    var payload = {
+      name: wfDraft.name,
+      trigger: wfDraft.trigger,
+      steps: wfDraft.steps
+    };
+    var editing = !!wfDraftSource;
+    var cmd = editing ? 'workflow_replace' : 'workflow_save';
+    if (editing) payload.previous_name = wfDraftSource;
+    wfSetHint(T('settings.common.saving', '保存中…'), '');
+    invoke(cmd, { workflow: payload })
+      .then(function (saved) {
+        return loadWorkflows().then(function () {
+          if (saved && saved.name) {
+            wfDraft = wfClone(saved);
+            wfDraftSource = saved.name;
+            wfMarkDirty(false);
+            wfDeleteArmed = false;
+            renderWfList();
+            renderWfEditor();
+            updateWfRunButtons();
+            wfSetHint(T('settings.wf.savedOk', '已保存'), 'ok');
+            toast(T('settings.wf.savedOk', '已保存'));
+          }
+        });
+      })
+      .catch(function (e) {
+        // 失败保留草稿与旧版本，只显示原因
+        wfSetHint(T('settings.wf.saveFailed', '保存失败：') + e, 'error');
+        toast(T('settings.wf.saveFailed', '保存失败：') + e, true);
+      });
+  }
+
+  function wfUniqueCopyName(base) {
+    var names = (wfState.workflows || []).map(function (w) { return w.name; });
+    var stem = (base || 'workflow').trim() || 'workflow';
+    var candidate = stem + ' 副本';
+    var n = 2;
+    while (names.indexOf(candidate) >= 0) {
+      candidate = stem + ' 副本 ' + n;
+      n++;
+    }
+    return candidate;
+  }
+
+  function wfUniqueTrigger(base) {
+    var used = (wfState.workflows || []).map(function (w) { return w.trigger; });
+    var stem = (base || 'wf').trim() || 'wf';
+    var candidate = stem + '2';
+    var n = 3;
+    while (used.indexOf(candidate) >= 0) {
+      candidate = stem + n;
+      n++;
+    }
+    return candidate;
+  }
+
+  function wfDuplicate() {
+    if (!wfDraft || wfRunning) return;
+    var newName = wfUniqueCopyName(wfDraft.name);
+    var newTrigger = wfUniqueTrigger(wfDraft.trigger);
+    var payload = { name: newName, trigger: newTrigger, steps: wfDraft.steps };
+    wfSetHint(T('settings.common.saving', '保存中…'), '');
+    invoke('workflow_save', { workflow: payload })
+      .then(function (saved) {
+        return loadWorkflows().then(function () {
+          wfDraft = wfClone(saved);
+          wfDraftSource = saved.name;
+          wfMarkDirty(false);
+          wfDeleteArmed = false;
+          renderWfList();
+          renderWfEditor();
+          updateWfRunButtons();
+          var msg = TF('settings.wf.copyDone', { name: saved.name, trigger: saved.trigger },
+            '已复制并保存为「' + saved.name + '」（触发词 ' + saved.trigger + '）');
+          wfSetHint(msg, 'ok');
+          toast(msg);
+        });
+      })
+      .catch(function (e) {
+        wfSetHint(T('settings.wf.copyFailed', '复制失败：') + e, 'error');
+        toast(T('settings.wf.copyFailed', '复制失败：') + e, true);
+      });
+  }
+
+  function wfArmDelete() {
+    if (!wfDraftSource) return;
+    wfDeleteArmed = true;
+    renderWfEditor();
+    var confirmBtn = $('wfDeleteConfirm');
+    if (confirmBtn) confirmBtn.focus();
+  }
+
+  function wfCancelDelete() {
+    wfDeleteArmed = false;
+    renderWfEditor();
+  }
+
+  function wfDelete() {
+    if (!wfDraftSource) return;
+    var name = wfDraftSource;
+    invoke('workflow_remove', { name: name })
+      .then(function () {
+        wfDraft = null;
+        wfDraftSource = '';
+        wfDirty = false;
+        wfDeleteArmed = false;
+        $('wfEditorGroup').hidden = true;
+        $('wfResultGroup').hidden = true;
+        return loadWorkflows().then(function () {
+          renderWfList();
+          toast(T('settings.wf.deleted', '已删除'));
+        });
+      })
+      .catch(function (e) {
+        wfSetHint(T('settings.wf.saveFailed', '保存失败：') + e, 'error');
+        toast(T('settings.wf.saveFailed', '保存失败：') + e, true);
+      });
+  }
+
+  function wfRenderResultSteps(out, steps) {
+    var box = $('wfResultList');
+    if (!box) return;
+    var executed = {};
+    (out.steps || []).forEach(function (s) { executed[s.index] = s; });
+    var html = '';
+    for (var i = 0; i < steps.length; i++) {
+      var st = steps[i];
+      var ex = executed[i];
+      var statusClass = 'pill';
+      var statusText = T('settings.wf.status.skip', '未执行');
+      if (ex && ex.ok) {
+        statusClass = 'pill ok';
+        statusText = T('settings.wf.status.ok', '成功');
+      } else if (ex && !ex.ok) {
+        statusClass = 'pill danger';
+        statusText = T('settings.wf.status.fail', '失败');
+      }
+      var detail = '';
+      if (ex && ex.ok) {
+        detail = ex.output || '';
+      } else if (ex && !ex.ok) {
+        detail = T('settings.wf.errorPrefix', '原因：') + (ex.error || '');
+      }
+      html += '<div class="wf-result-step" data-i="' + i + '">' +
+        '<div class="wf-result-head">' +
+        '<span class="wf-step-no">' + escHtml(TF('settings.wf.stepNo', { n: i + 1 }, '第 ' + (i + 1) + ' 步')) + '</span>' +
+        '<span class="desc">' + escHtml(st.action) + '</span>' +
+        '<span class="' + statusClass + '">' + escHtml(statusText) + '</span>' +
+        '</div>';
+      if (detail) {
+        html += '<pre class="wf-step-output">' + escHtml(detail) + '</pre>';
+      }
+      html += '</div>';
+    }
+    box.innerHTML = html;
+  }
+
+  function wfRun() {
+    if (wfRunning) return;
+    if (!wfDraftSource) {
+      wfSetHint(T('settings.wf.saveFirstNew', '请先保存工作流再试运行'), 'error');
+      toast(T('settings.wf.saveFirstNew', '请先保存工作流再试运行'), true);
+      return;
+    }
+    if (wfDirty) {
+      wfSetHint(T('settings.wf.saveFirst', '草稿有未保存修改，请先保存再试运行'), 'error');
+      toast(T('settings.wf.saveFirst', '草稿有未保存修改，请先保存再试运行'), true);
+      return;
+    }
+    var saved = wfSavedByName(wfDraftSource);
+    if (!saved) {
+      wfSetHint(T('settings.wf.saveFirstNew', '请先保存工作流再试运行'), 'error');
+      return;
+    }
+    wfRunId = crypto.randomUUID();
+    wfRunning = true;
+    wfCancelRequested = false;
+    wfLastOutput = '';
+    wfSetHint(T('settings.wf.running', '运行中…'), '');
+    var pill = $('wfRunPill');
+    pill.className = 'pill warn';
+    pill.textContent = T('settings.wf.pillRunning', '运行中');
+    var outPre = $('wfOutput');
+    outPre.textContent = '';
+    $('wfResultGroup').hidden = false;
+    wfRenderResultSteps({ steps: [] }, saved.steps || []);
+    updateWfRunButtons();
+    invoke('workflow_run', { runId: wfRunId, name: saved.name })
+      .then(function (out) {
+        wfRunning = false;
+        updateWfRunButtons();
+        wfRenderResultSteps(out || { steps: [] }, saved.steps || []);
+        if (out && out.cancelled) {
+          pill.className = 'pill warn';
+          pill.textContent = T('settings.wf.pillCancelled', '已取消');
+          wfSetHint(T('settings.wf.cancelRequested', '已取消本次运行；后续步骤未执行'), '');
+        } else if (out && out.ok) {
+          pill.className = 'pill ok';
+          pill.textContent = T('settings.wf.pillOk', '成功');
+          wfLastOutput = out.output || '';
+          outPre.textContent = wfLastOutput || T('settings.wf.outputEmpty', '（无输出）');
+          wfSetHint('', '');
+        } else {
+          pill.className = 'pill danger';
+          var at = out && out.failed_at != null ? out.failed_at + 1 : 0;
+          pill.textContent = T('settings.wf.pillFail', '失败') + (at ? ' · ' + TF('settings.wf.stepNo', { n: at }, '第 ' + at + ' 步') : '');
+          var failed = null;
+          (out && out.steps || []).forEach(function (s) { if (!s.ok) failed = s; });
+          var reason = failed ? failed.error : '';
+          outPre.textContent = (at ? TF('settings.wf.stepNo', { n: at }, '第 ' + at + ' 步') + ' · ' : '') +
+            T('settings.wf.status.fail', '失败') + (reason ? '：' + reason : '');
+          wfSetHint(T('settings.wf.runFailed', '试运行失败：') + reason, 'error');
+          wfLastOutput = outPre.textContent;
+        }
+      })
+      .catch(function (e) {
+        wfRunning = false;
+        updateWfRunButtons();
+        pill.className = 'pill danger';
+        pill.textContent = T('settings.wf.pillFail', '失败');
+        outPre.textContent = T('settings.wf.runFailed', '试运行失败：') + e;
+        wfLastOutput = outPre.textContent;
+        wfSetHint(T('settings.wf.runFailed', '试运行失败：') + e, 'error');
+        toast(T('settings.wf.runFailed', '试运行失败：') + e, true);
+      });
+  }
+
+  function wfCancelRun() {
+    if (!wfRunning) return;
+    wfCancelRequested = true;
+    wfSetHint(T('settings.wf.cancelRequested', '已取消本次运行；后续步骤未执行'), '');
+    invoke('workflow_cancel', { runId: wfRunId }).catch(function (e) {
+      wfSetHint(String(e), 'error');
+    });
+  }
+
+  function wfCopyResult() {
+    if (!wfLastOutput) {
+      toast(T('settings.wf.noResult', '没有可复制的结果'), true);
+      return;
+    }
+    invoke('copy_to_clipboard', { text: wfLastOutput })
+      .then(function () { toast(T('settings.wf.copied', '已复制结果')); })
+      .catch(function (e) {
+        toast(T('settings.wf.copyFailedClip', '复制失败：') + e, true);
+      });
+  }
+
+  $('wfNewBlank').addEventListener('click', wfStartBlank);
+  $('wfNewTemplate').addEventListener('click', wfStartTemplate);
+  $('wfSave').addEventListener('click', wfSave);
+  $('wfRun').addEventListener('click', wfRun);
+  $('wfCancel').addEventListener('click', wfCancelRun);
+  $('wfDuplicate').addEventListener('click', wfDuplicate);
+  $('wfDelete').addEventListener('click', wfArmDelete);
+  $('wfDeleteConfirm').addEventListener('click', wfDelete);
+  $('wfDeleteCancel').addEventListener('click', wfCancelDelete);
+  $('wfCopyResult').addEventListener('click', wfCopyResult);
+
+  $('wfList').addEventListener('click', function (e) {
+    var item = e.target.closest('.wf-item');
+    if (!item) return;
+    wfOpenSaved(item.dataset.name);
+  });
+
+  $('wfName').addEventListener('input', function (e) {
+    if (!wfDraft) return;
+    wfDraft.name = e.target.value;
+    wfMarkDirty(true);
+  });
+  $('wfTrigger').addEventListener('input', function (e) {
+    if (!wfDraft) return;
+    wfDraft.trigger = e.target.value;
+    wfMarkDirty(true);
+  });
+
+  $('wfAddStep').addEventListener('click', function () {
+    if (!wfDraft) return;
+    var max = wfState.max_steps || 10;
+    if (wfDraft.steps.length >= max) return;
+    var catalog = wfState.catalog || [];
+    var action = catalog.length ? catalog[0].id : 'wf.trim';
+    wfDraft.steps.push({ action: action, input: { kind: 'previous' } });
+    wfMarkDirty(true);
+    renderWfSteps();
+  });
+
+  $('wfSteps').addEventListener('input', function (e) {
+    if (!wfDraft) return;
+    var t = e.target;
+    var i = Number(t.dataset.i);
+    var k = t.dataset.k;
+    var step = wfDraft.steps[i];
+    if (!step || !k) return;
+    if (k === 'text') {
+      step.input = { kind: 'constant', text: t.value };
+      wfMarkDirty(true);
+    } else if (k === 'action') {
+      step.action = t.value;
+      wfMarkDirty(true);
+    }
+  });
+
+  $('wfSteps').addEventListener('change', function (e) {
+    if (!wfDraft) return;
+    var t = e.target;
+    var i = Number(t.dataset.i);
+    var k = t.dataset.k;
+    var step = wfDraft.steps[i];
+    if (!step || !k) return;
+    if (k === 'kind') {
+      if (i === 0) {
+        step.input = { kind: 'constant', text: (step.input && step.input.text) || '' };
+      } else if (t.value === 'previous') {
+        step.input = { kind: 'previous' };
+      } else {
+        step.input = { kind: 'constant', text: (step.input && step.input.text) || '' };
+      }
+      wfMarkDirty(true);
+      renderWfSteps();
+    } else if (k === 'action') {
+      step.action = t.value;
+      wfMarkDirty(true);
+    } else if (k === 'text') {
+      step.input = { kind: 'constant', text: t.value };
+      wfMarkDirty(true);
+    }
+  });
+
+  $('wfSteps').addEventListener('click', function (e) {
+    if (!wfDraft) return;
+    var btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    var i = Number(btn.dataset.i);
+    var act = btn.dataset.act;
+    var steps = wfDraft.steps;
+    if (act === 'up' && i > 0) {
+      var tmp = steps[i - 1];
+      steps[i - 1] = steps[i];
+      steps[i] = tmp;
+    } else if (act === 'down' && i < steps.length - 1) {
+      var tmp2 = steps[i + 1];
+      steps[i + 1] = steps[i];
+      steps[i] = tmp2;
+    } else if (act === 'remove' && steps.length > 1) {
+      steps.splice(i, 1);
+      // 删除后首步必须退回常量
+      if (steps[0] && steps[0].input && steps[0].input.kind === 'previous') {
+        steps[0].input = { kind: 'constant', text: '' };
+      }
+    } else {
+      return;
+    }
+    wfMarkDirty(true);
+    renderWfSteps();
+  });
+
   // 词典加载完再读设置，避免动态文案先渲染成中文
   i18n.ready.then(function () {
     // 先拿平台清单再渲染：工具行/Shell 下拉/终端模式的展示都依赖它
@@ -2246,6 +2898,7 @@
         loadFileSearch();
         loadPlugins();
         loadPermissions();
+        loadWorkflows();
         // 热键占位符是展示文案，按平台装饰（录入/存储仍是 Tauri 语法）。
         // 三个热键输入框的 id 前缀不同，用一份显式列表而不是 id^="hk" 前缀选择器。
         if (window.eftoI18n && window.eftoI18n.decorateKeys) {
