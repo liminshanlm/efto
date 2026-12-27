@@ -53,6 +53,19 @@ jobs:
           $cfg = Get-Content crates/app/tauri.conf.json -Raw | ConvertFrom-Json
           "v=$($cfg.version)" >> $env:GITHUB_OUTPUT
 
+      # OCR 的模型与 node_modules 不入库，打包前从锁文件还原；脚本会再次校验模型哈希。
+      - name: Fetch OCR models
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/fetch-ocr-models.ps1
+          if ($LASTEXITCODE -ne 0) { throw "OCR model preparation failed: $LASTEXITCODE" }
+
+      - name: Install OCR plugin dependencies
+        shell: pwsh
+        run: |
+          npm ci --prefix plugins/ocr --ignore-scripts --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw "OCR dependency installation failed: $LASTEXITCODE" }
+
       # 控制台通道 efto-cli 要单独编：tauri build 只认 default-run 的 efto。
       # 顺序不能反，也不能把 CLI 写进入库的 tauri.windows.conf.json：
       # tauri-build 会在**编译期**校验 bundle.resources 是否存在，而编译 efto-cli 本身

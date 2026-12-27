@@ -10,7 +10,8 @@ const path = require('path');
 const vm = require('vm');
 
 const pluginDir = path.resolve(__dirname, '..');
-const src = fs.readFileSync(path.join(pluginDir, 'service.js'), 'utf8');
+// Git for Windows 检出 CRLF；抽取函数前统一换行，测试不依赖工作树换行风格。
+const src = fs.readFileSync(path.join(pluginDir, 'service.js'), 'utf8').replace(/\r\n/g, '\n');
 
 const start = src.indexOf('function readClipboardFiles()');
 if (start < 0) {

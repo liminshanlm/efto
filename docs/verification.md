@@ -4212,3 +4212,11 @@ CLI 实跑（macOS）：
 ### 2026-12-27 统一翻译窗口
 
 用户反馈已自行验证。node plugins/translate/tests/run-all.js 和 scripts/verify.ps1 通过。模拟模型与剪贴板的逐项覆盖及手测边界见 [统一翻译规格](specs/2026-12-27-translate-workspace.md)。
+
+## 2026-12-27 v0.1.5 发布准备与打包回归
+
+- **发布依赖**：`.github/workflows/release.yml` 的 Windows job 在打包插件前运行 `scripts/fetch-ocr-models.ps1` 和 `npm ci --prefix plugins/ocr --ignore-scripts --no-audit --no-fund`。前者本地四模型哈希校验通过；后者在仅含 OCR 包清单与锁文件的临时目录退出 0，还原的 win32-x64 DLL/binding 与 darwin-arm64 dylib/binding 和本机对应文件逐字节一致，Node 可从原安装与干净还原目录加载 onnxruntime-node、onnxruntime-common、pngjs、jpeg-js。YAML 解析确认准备步骤在 `Package plugin zips` 之前；不提交模型或依赖目录。
+- **图标与脚手架**：为原本缺图标的 `ai-chat`、`api-manager` 新增自绘 RGBA 256×256 透明圆角图及清单 `logo`。`workflows` 原有 64×64 图标结构可读出但 IDAT 报 `InvalidBlockType`；确认是 `crates/app/src/cli.rs::logo_png_bytes` 未在最后一个 stored deflate 块置 BFINAL，修正后原样保留全部 RGBA 像素重编码为有效 PNG（210 bytes）。旧实现上新增解码断言定向运行 1 failed（`CorruptFlateStream`），修复后同测 1 passed；最终全量 `cargo test --workspace` 也包含该项并通过。
+- **版本与测试**：应用 0.1.5；13 个插件清单均可解析、`logo` 指向可完整解码的 PNG。最终 `scripts/cargo.ps1 -Cmd "test --workspace"`：efto-app 226 passed / 1 ignored、efto-core 415 passed、efto-jsrt 60 passed，0 failed；`check --workspace` 退出 0（8 条既有 app 警告）。`scripts/verify.ps1`：`ALL CHECKS PASSED`。插件回归：ai-chat agent、translate 1/1（含 handoff）、ocr 5/5（含 next-step）、text-beautify 7/7、ipmsg clip 12/12。`ipmsg/tests/clip-test.js` 读取 service 时统一 CRLF→LF，修复在 Windows 检出下只截到空函数的问题；不改 ipmsg 运行时代码、不弱化断言。
+- **真实打包产物**（临时输出目录，由 `scripts/package-plugins.ps1` 全量生成）：13 个插件 → 14 个 zip，`testzip()` 全部通过；逐个实解码 PNG，非测试运行时文件与对应源码逐字节一致。OCR `ocr-0.2.0-win-x64.zip` 233 文件 / 62.92 MiB，`ocr-0.2.0-darwin-arm64.zip` 232 文件 / 55.50 MiB，均在 64 MiB/5000 条限制内；包内源码、四个模型、所选平台原生文件与输入一致，依赖的 `dist/cjs/index.js` 入口存在。
+- **未验证 / 边界**：未在本机重跑完整的 Tauri release 构建、macOS 或干净 GitHub runner，也未实跑发布包的原生推理；以推送 v0.1.5 后的 GitHub Release run 与下载资产核验为准。真实 GUI 与 macOS 功能回归边界仍见前文各节。

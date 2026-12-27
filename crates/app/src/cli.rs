@@ -1347,7 +1347,8 @@ fn logo_png_bytes(size: u32, r: u8, g: u8, b: u8) -> Vec<u8> {
     let mut pos = 0usize;
     while pos < raw.len() {
         let chunk = (raw.len() - pos).min(65535);
-        zlib.push(0x00); // BFINAL=0, BTYPE=00 (stored)
+        let last = pos + chunk == raw.len();
+        zlib.push(if last { 0x01 } else { 0x00 }); // BFINAL on the last block, BTYPE=00 (stored)
         zlib.extend_from_slice(&(chunk as u16).to_le_bytes());
         zlib.extend_from_slice(&(!(chunk as u16)).to_le_bytes());
         zlib.extend_from_slice(&raw[pos..pos + chunk]);
@@ -2676,7 +2677,7 @@ mod tests {
         assert_eq!(dev.positional, vec!["C:/tmp/dir".to_string()]);
     }
 
-    /// logo.png 编码器写出的是合法 PNG（签名 / IHDR / IDAT / IEND 齐全，宽高 64）。
+    /// logo.png 编码器写出的是可解码的 PNG：完整像素流、64x64 与透明圆角。
     #[test]
     fn logo_png_is_a_well_formed_image() {
         let bytes = logo_png_bytes(64, 0x3b, 0x6e, 0xf5);
@@ -2687,6 +2688,14 @@ mod tests {
         assert_eq!(u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]), 64);
         // 结尾是 IEND chunk
         assert!(bytes.ends_with(b"IEND\xae\x42\x60\x82"));
+        // 仅有合法 chunk 外壳不够，必须能真正解压 IDAT 并还原 RGBA 像素。
+        let image = image::load_from_memory(&bytes).expect("logo PNG must be decodable").to_rgba8();
+        assert_eq!(image.dimensions(), (64, 64));
+        assert_eq!(image.get_pixel(0, 0).0[3], 0);
+        assert_eq!(image.get_pixel(63, 0).0[3], 0);
+        assert_eq!(image.get_pixel(0, 63).0[3], 0);
+        assert_eq!(image.get_pixel(63, 63).0[3], 0);
+        assert_eq!(image.get_pixel(32, 32).0, [0x3b, 0x6e, 0xf5, 255]);
     }
 }
 /// 启动器性能基线：千条应用夹具、冷暖与文件源开关、插件首次与复用。

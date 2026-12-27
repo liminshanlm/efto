@@ -1,6 +1,6 @@
 {
   "name": "hosts",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "permissions": ["exec"],
   "engines": { "efto": ">=0.1.0" },
   "platform": [
