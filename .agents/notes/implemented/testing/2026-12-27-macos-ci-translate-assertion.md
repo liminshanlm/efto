@@ -14,4 +14,4 @@
 
 - Git for Windows 的 GNU bash 5.2.26：`bash -n scripts/verify.sh` 退出 0。文件保持 LF 与可执行位，diff 仅本段注释、判定与两条提示。
 - 新判定中的两个标记能在本机 `verify-final.log` 的真实 `efto-cli plugin-run translate fy` 输出中命中，且该命令在该日志中退出 0。此为谓词和真实输出的交叉核对，不冒充 macOS 实跑。
-- `v0.1.5` 标签固定于 `fc26c36`，Release 不重发、不移动 tag。后续修正单独进 `main`，由 GitHub macOS gate 复跑最终确认；远端复跑结果记录到 `docs/verification.md`。旧 CI 红灯保留为历史事实。
+- `v0.1.5` 标签固定于 `fc26c36`，Release 不重发、不移动 tag。修正以 `a763eab` 单独进 `main`，其 [CI run 52064986859](https://github.com/liminshanlm/efto/actions/runs/52064986859) 最终 `completed/success`：GitHub macOS 与 Windows gate 作业均 `completed/success`，远端 macOS 复验通过；已写入 `docs/verification.md`。旧 CI 红灯保留为历史事实；macOS 人工功能验收不在该自动检查范围内。
