@@ -1091,6 +1091,30 @@
             </div>
           </div>
 
+          <div class="group" id="officialUpdateGroup">
+            <div class="group-title" data-i18n="settings.update.title">官方更新</div>
+            <div class="card">
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.update.manual">检查官方版本</div>
+                  <div class="desc" data-i18n="settings.update.desc">从 GitHub 稳定 Release 获取应用和官方插件。只更新已确认来源的副本，保留用户数据；不自动安装。</div>
+                </div>
+                <span class="row-actions"><button class="btn" id="officialUpdateCheck" data-i18n="settings.update.check">检查更新</button></span>
+              </div>
+              <div class="row">
+                <div class="row-text">
+                  <div class="label" data-i18n="settings.update.startup">启动后检查</div>
+                  <div class="desc" data-i18n="settings.update.startupDesc">默认关闭。开启后启动完成约 20 秒检查一次，仅提示，不下载、不安装。</div>
+                </div>
+                <input type="checkbox" id="officialUpdateStartup" aria-label="Check after startup">
+              </div>
+              <div class="row"><div id="officialUpdateStatus" class="desc"></div></div>
+              <div id="officialUpdateNotes" class="hint"></div>
+              <div id="officialUpdateActions" class="row-actions"></div>
+              <div id="officialUpdatePlan" class="hint"></div>
+            </div>
+          </div>
+
           <div class="group">
             <div class="group-title" data-i18n="settings.portable.title">配置迁移</div>
             <div class="card">
@@ -1132,6 +1156,7 @@
       </main>
     </div>
     <div id="toast" class="toast" hidden></div>
+    <script src="official-update.js"></script>
     <script src="settings.js"></script>
   </body>
 </html>

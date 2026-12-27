@@ -302,7 +302,11 @@ mod tests {
         let data = Arc::new(crate::state::AppData::new(Arc::new(NullHost)));
         // 单测进程的 exe 不在安装布局里，内置目录探不到；显式声明随附集合并清掉
         // 授权记录，模拟「随附插件、没有用户记录」的默认开放场景
+        let bundled = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
+        *data.registry.write() = efto_core::plugins::PluginRegistry::discover(&[bundled.join("workflows")]);
+        *data.test_bundled_dir.lock() = Some(bundled);
         data.set_bundled_ids_for_test(&["workflows"]);
+        assert!(data.plugin_root("workflows").is_some());
         let mut g = data.plugin_grants.lock();
         g.grants.retain(|x| x.plugin != "workflows");
         g.revoked.retain(|p| p != "workflows");

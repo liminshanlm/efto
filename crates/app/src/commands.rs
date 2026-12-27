@@ -19,6 +19,7 @@ use crate::windows;
 /// 前端搜索。
 #[tauri::command]
 pub fn search(query: String, data: State<'_, Shared>) -> Vec<SearchHit> {
+    if crate::windows::update_busy() { return Vec::new(); }
     let mut hits = data.search(&query, None);
     // 已开窗口作为低分补充源：命令/网页搜索/系统命令/设置页前缀命中时让路；
     // 与文件源一样只追加在后面、只填空位，不重新排序。GUI 与 CLI 共用
@@ -381,6 +382,7 @@ pub(crate) fn open_plugin(
     cmd: &str,
     feature: &str,
 ) -> Result<InvokeOutcome, String> {
+    if crate::windows::update_busy() { return Err("程序正在更新，暂不接受新的插件调用".into()); }
     // 一次性把需要的信息取出来，避免在后续步骤里长时间持有注册表读锁
     let snapshot = {
         let registry = data.registry.read();
@@ -883,6 +885,8 @@ pub struct PluginGrantsView {
     pub granted: Vec<String>,
     /// 随 efto 附带、默认开放声明范围（无用户记录即放行）
     pub default_granted: bool,
+    /// 当前是否实际按随附默认开放生效（已确认、待重新确认或撤销后为 false）
+    pub default_open: bool,
     /// 用户显式撤销过（跨内容摘要保持，直到重新确认）
     pub revoked: bool,
     /// 待审：没有声明任何权限，或内容变了需要重新确认
@@ -893,9 +897,7 @@ pub struct PluginGrantsView {
     pub scope: Vec<(String, String)>,
 }
 
-/// 列出所有插件的权限状态（设置 → 插件 用）。
-#[tauri::command]
-pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
+fn plugin_grants_view(data: &Shared) -> Vec<PluginGrantsView> {
     let mut out: Vec<PluginGrantsView> = Vec::new();
     type Row = (
         String,
@@ -926,38 +928,28 @@ pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
         let default_granted = data.is_bundled_plugin(&id);
         let grants = data.plugin_grants.lock();
         let granted = grants.effective_granted(&id, &digest, &declared, default_granted);
+        let default_open = grants.uses_default_grant(&id, default_granted);
         let revoked = grants.is_revoked(&id);
-        let stale = grants.has_stale(&id, &digest);
-        let has_record = grants.find(&id, &digest).is_some();
-        // 待审的三种情形：
-        // 1) 清单**没写** permissions（旧插件）→ 必须迁移，不静默放行
-        // 2) 内容变了（摘要不匹配）→ 旧授权不继承
-        // 3) 有声明但还没确认过
-        let (pending_review, reason) = if !declared_present {
-            (
+        // 与能力放行共用同一套判定：随附插件只有在从未留下记录时才默认开放；
+        // 已确认或撤销过的随附插件若只有旧摘要记录，同样进入待确认。
+        let (pending_review, reason) = match grants.review(&id, &digest, declared_present, &declared, default_granted) {
+            efto_core::plugins::grants::GrantReview::None => (false, String::new()),
+            efto_core::plugins::grants::GrantReview::Undeclared => (
                 true,
                 "旧版插件未声明 permissions：先在清单里按需列出能力（迁移说明：network / exec / file / clipboard / context / ui），再在 设置 → 插件 确认范围；在此之前它的受控能力一律被拒绝，不会静默放行".to_string(),
-            )
-        } else if revoked {
-            (
+            ),
+            efto_core::plugins::grants::GrantReview::Revoked => (
                 true,
                 "已撤销该插件的授权：重新勾选并确认后它的能力才可用".to_string(),
-            )
-        } else if default_granted {
-            // 随附插件默认开放声明范围，不算待审（内容变化也不要求重新确认）
-            (false, String::new())
-        } else if stale {
-            (
+            ),
+            efto_core::plugins::grants::GrantReview::DigestChanged => (
                 true,
                 "插件内容已变化（升级或被替换）：旧授权不继承，请重新确认请求范围".to_string(),
-            )
-        } else if !has_record && !declared.is_empty() {
-            (
+            ),
+            efto_core::plugins::grants::GrantReview::NotGranted => (
                 true,
                 "尚未确认该插件的请求范围：逐项批准后它的能力才可用".to_string(),
-            )
-        } else {
-            (false, String::new())
+            ),
         };
         out.push(PluginGrantsView {
             plugin: id,
@@ -968,6 +960,7 @@ pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
             declared: declared.iter().map(|p| p.as_str().to_string()).collect(),
             granted: granted.iter().map(|p| p.as_str().to_string()).collect(),
             default_granted,
+            default_open,
             revoked,
             pending_review,
             reason,
@@ -979,6 +972,12 @@ pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
     }
     out.sort_by(|a, b| a.plugin.cmp(&b.plugin));
     out
+}
+
+/// 列出所有插件的权限状态（设置 → 插件 用）。
+#[tauri::command]
+pub fn list_plugin_grants(data: State<'_, Shared>) -> Vec<PluginGrantsView> {
+    plugin_grants_view(&data)
 }
 
 /// 敏感设置类命令的调用方校验：只允许宿主自己的窗口（设置页 / 主窗口）。
@@ -1141,6 +1140,119 @@ pub fn open_settings(app: AppHandle) {
     windows::show_settings(&app);
 }
 
+/// Deep link is UI navigation only. Network checks still require the user's click.
+#[tauri::command]
+pub fn open_update_center(app: AppHandle) {
+    windows::show_settings(&app);
+    let _ = app.emit("official-update:open", ());
+}
+
+#[tauri::command]
+pub fn official_update_state(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
+    crate::official_update::snapshot(&crate::official_update::root(), env!("CARGO_PKG_VERSION"))
+}
+
+#[tauri::command]
+pub async fn official_update_check(window: tauri::WebviewWindow, automatic: Option<bool>) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
+    let auto = automatic.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::official_update::check(&crate::official_update::Service::new(env!("CARGO_PKG_VERSION")), env!("CARGO_PKG_VERSION"), auto)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn official_update_download(window: tauri::WebviewWindow, name: String, permissions: Option<Vec<String>>, data: State<'_, Shared>) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let service = crate::official_update::Service::new(env!("CARGO_PKG_VERSION"));
+        crate::official_update::approve_asset(&service, &name, permissions.as_deref())?;
+        crate::official_update::stage(&service, &[name], &Default::default())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn official_update_discard(window: tauri::WebviewWindow) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
+    tauri::async_runtime::spawn_blocking(|| crate::official_update::discard_staged(&crate::official_update::Service::new(env!("CARGO_PKG_VERSION")), env!("CARGO_PKG_VERSION"))).await.map_err(|e| e.to_string())?
+}
+
+fn drain_and_exit_for_update(app: &AppHandle, data: &Shared, root: std::path::PathBuf, plan: crate::official_update::RebootPlan) -> Result<(), String> {
+    crate::windows::mark_update_busy(true);
+    if let Err(e) = crate::update_apply::wait_helper_ready(&root, &plan.token, std::time::Duration::from_secs(12)) {
+        crate::windows::mark_update_busy(false);
+        let _ = crate::update_apply::cancel_handoff(&root, &plan, &e);
+        return Err(e);
+    }
+    let pending = data.runtime.lock().stop_all_checked(std::time::Duration::from_secs(4));
+    if !pending.is_empty() {
+        data.runtime.lock().resume();
+        crate::windows::mark_update_busy(false);
+        let e = format!("插件 {} 尚未退出，未切换程序；请稍后重试", pending.join("、"));
+        let _ = crate::update_apply::cancel_handoff(&root, &plan, &e);
+        return Err(e);
+    }
+    if let Err(why) = data.flush_stores_checked() {
+        data.runtime.lock().resume();
+        crate::windows::mark_update_busy(false);
+        let e = format!("插件数据未能保存（{why}），未退出程序、未改动文件");
+        let _ = crate::update_apply::cancel_handoff(&root, &plan, &e);
+        return Err(e);
+    }
+    if let Err(e) = crate::update_apply::publish_handoff(&root, &plan) {
+        data.runtime.lock().resume();
+        crate::windows::mark_update_busy(false);
+        let _ = crate::update_apply::cancel_handoff(&root, &plan, &e);
+        return Err(e);
+    }
+    app.exit(0);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn official_update_apply(window: tauri::WebviewWindow, app: AppHandle, data: State<'_, Shared>, defer: Option<bool>) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
+    let root = crate::official_update::root();
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).ok_or("无法确定当前程序目录")?;
+    crate::update_apply::prepare_plan(&root, &exe, env!("CARGO_PKG_VERSION"), defer.unwrap_or(false))?;
+    if defer == Some(true) { return Ok(serde_json::json!({"deferred":true})); }
+    let plan = crate::official_update::read_state(&root)?.reboot.ok_or("更新计划未落盘")?;
+    if let Err(e) = crate::update_apply::spawn_helper(&exe.join("efto.exe"), &root, false, true) {
+        let _ = crate::update_apply::cancel_handoff(&root, &plan, &e);
+        return Err(e);
+    }
+    let data2 = data.inner().clone();
+    std::thread::spawn(move || {
+        if let Err(e) = drain_and_exit_for_update(&app, &data2, root, plan) {
+            tracing::warn!("更新退出已取消: {e}");
+            let _ = app.emit("official-update:changed", serde_json::json!({"error": e}));
+        }
+    });
+    Ok(serde_json::json!({"queued":true}))
+}
+
+#[tauri::command]
+pub fn official_update_rollback(window: tauri::WebviewWindow, app: AppHandle, data: State<'_, Shared>) -> Result<serde_json::Value, String> {
+    require_host_window(&window)?;
+    let root = crate::official_update::root();
+    let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).ok_or("无法确定当前程序目录")?;
+    crate::update_apply::prepare_rollback(&root, &exe, env!("CARGO_PKG_VERSION"), None)?;
+    let plan = crate::official_update::read_state(&root)?.reboot.ok_or("恢复计划未落盘")?;
+    if let Err(e) = crate::update_apply::spawn_helper(&exe.join("efto.exe"), &root, true, true) {
+        let _ = crate::update_apply::cancel_handoff(&root, &plan, &e);
+        return Err(e);
+    }
+    let data2 = data.inner().clone();
+    std::thread::spawn(move || {
+        if let Err(e) = drain_and_exit_for_update(&app, &data2, root, plan) {
+            tracing::warn!("回退退出已取消: {e}");
+            let _ = app.emit("official-update:changed", serde_json::json!({"error": e}));
+        }
+    });
+    Ok(serde_json::json!({"queued":true}))
+}
+
 /// 导入插件包（目录或 `.zip`，包内可有多个插件），导入后立即重建注册表。
 #[tauri::command]
 pub fn import_plugin(
@@ -1158,6 +1270,10 @@ pub fn import_plugin(
             &p.target,
             path.trim(),
         );
+    }
+    if !report.imported.is_empty() {
+        let visible: Vec<_> = { data.registry.read().plugins().iter().map(|p| (p.id(), p.manifest.version.clone(), p.root.clone(), p.manifest.permissions.iter().map(|p| p.as_str().to_string()).collect())).collect() };
+        let _ = crate::official_update::refresh_receipts(&crate::official_update::Service::new(env!("CARGO_PKG_VERSION")), &visible);
     }
     data.rebuild();
     Ok(report)
@@ -4091,6 +4207,7 @@ pub fn platform_info() -> serde_json::Value {
     .collect();
     serde_json::json!({
         "version": env!("CARGO_PKG_VERSION"),
+        "official_update": crate::official_update::availability(),
         "platform": if cfg!(windows) {
             "windows"
         } else if cfg!(target_os = "macos") {
@@ -4172,6 +4289,8 @@ pub fn ui_language(data: State<'_, Shared>) -> Value {
 
 #[derive(Debug, Deserialize)]
 pub struct SettingsPatch {
+    #[serde(default)]
+    pub official_update_check: Option<bool>,
     #[serde(default)]
     pub hotkey: Option<String>,
     #[serde(default)]
@@ -4300,6 +4419,10 @@ pub struct SettingsPatch {
 pub fn set_settings(patch: SettingsPatch, app: AppHandle, data: State<'_, Shared>) -> Result<String, String> {
     let (hotkey_changed, theme_changed, language_changed, appearance_changed) = {
         let mut s = data.settings.lock();
+        if let Some(v) = patch.official_update_check {
+            let svc = crate::official_update::Service::new(env!("CARGO_PKG_VERSION"));
+            crate::official_update::set_schedule(&svc, v, env!("CARGO_PKG_VERSION"))?;
+        }
         let before = s.hotkey.clone();
         let before_theme = s.theme;
         let before_appearance = s.appearance.clone();
@@ -4786,6 +4909,63 @@ mod tests {
         assert!(require_host_label(crate::plugin_view::VIEW_LABEL).is_err());
         let e = require_host_label("plugin-ui-demo").unwrap_err();
         assert!(e.contains("不能调用宿主设置命令"), "{e}");
+    }
+
+    /// 权限页需要区分「随附身份」与「此刻真的默认开放」：已有旧摘要记录的随附 ai-chat
+    /// 必须显示为待确认，提供确认入口，而不是仅显示“默认开放 + 撤销授权”。
+    #[test]
+    fn grants_view_marks_bundled_plugin_with_stale_record_pending_and_reopenable() {
+        use efto_core::plugins::grants::{GrantsFile, Permission};
+        use efto_core::plugins::PluginRegistry;
+
+        struct NullHost;
+        impl efto_jsrt::Host for NullHost {
+            fn call(&self, _: &str, _: &str, _: &str, _: &[serde_json::Value]) -> Result<serde_json::Value, String> {
+                Ok(serde_json::Value::Null)
+            }
+            fn send_to_ui(&self, _: &str, _: &str, _: &serde_json::Value) {}
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("ai-chat");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("efto-plugin.json"),
+            r#"{"name":"ai-chat","version":"0.0.1","main":"main.js","permissions":["network","file","clipboard"]}"#,
+        )
+        .unwrap();
+        let data: Shared = std::sync::Arc::new(crate::state::AppData::new(std::sync::Arc::new(NullHost)));
+        *data.registry.write() = PluginRegistry::discover(&[tmp.path().to_path_buf()]);
+        data.set_bundled_ids_for_test(&["ai-chat"]);
+        *data.plugin_grants.lock() = GrantsFile::default();
+        let digest = data.grant_digest("ai-chat", &root);
+        let declared = vec![Permission::Network, Permission::File, Permission::Clipboard];
+        let view = || plugin_grants_view(&data).into_iter().find(|v| v.plugin == "ai-chat").unwrap();
+
+        // 从未留下记录：实际默认开放，不需要确认。
+        let v = view();
+        assert!(v.default_granted && v.default_open && !v.pending_review);
+        assert_eq!(v.granted.len(), 3);
+
+        // 有旧摘要记录：仍具随附身份，但不再实际默认开放，也不能继续显示全部已授权。
+        data.plugin_grants.lock().approve("ai-chat", "old-digest", &declared, 1).unwrap();
+        let v = view();
+        assert!(v.default_granted && !v.default_open && v.pending_review && !v.revoked);
+        assert!(v.reason.contains("重新确认"), "{}", v.reason);
+        assert!(v.granted.is_empty());
+
+        // 以当前摘要确认后：按确认记录生效，页面回到非待审，仍可撤销。
+        data.plugin_grants.lock().approve("ai-chat", &digest, &declared, 2).unwrap();
+        let v = view();
+        assert!(v.default_granted && !v.default_open && !v.pending_review);
+        assert_eq!(v.granted.len(), 3);
+
+        // 撤销后：保留待审原因与重新确认入口。
+        data.plugin_grants.lock().revoke("ai-chat");
+        let v = view();
+        assert!(v.default_granted && !v.default_open && v.pending_review && v.revoked);
+        assert!(v.reason.contains("已撤销"), "{}", v.reason);
+        assert!(v.granted.is_empty());
     }
 
     /// 结果偏好按稳定 ID 还原目标：四类可绑定目标（应用 / 插件 / 动作 / 片段）都要认，

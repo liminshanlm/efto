@@ -314,6 +314,7 @@ pub fn apply_update(data: &Shared, plugin_id: &str) -> Result<Value, String> {
     if let Err(e) = save_ledger(&ledger) {
         tracing::warn!("安装记录落盘失败: {e}");
     }
+    crate::update_apply::drop_managed_receipt(id);
     data.reload_plugins();
     Ok(json!({
         "ok": true,

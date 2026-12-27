@@ -181,6 +181,21 @@ pub enum Verdict {
     DigestChanged(Permission),
 }
 
+/// 权限页 / CLI 的待审分类；与 [`GrantsFile::verdict_with_default`] 使用同一套记录规则。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantReview {
+    /// 按当前记录或随附默认开放直接生效，不需要确认。
+    None,
+    /// 清单没写 `permissions`。
+    Undeclared,
+    /// 用户显式撤销过。
+    Revoked,
+    /// 只有旧摘要的授权记录，当前内容必须重新确认。
+    DigestChanged,
+    /// 第三方插件已声明但尚未确认。
+    NotGranted,
+}
+
 impl Verdict {
     pub fn is_allowed(&self) -> bool {
         matches!(self, Verdict::Allowed)
@@ -219,6 +234,18 @@ pub fn parse_declared(raw: &[String]) -> Result<Vec<Permission>, CoreError> {
         }
     }
     out.sort();
+    Ok(out)
+}
+
+/// 在保留既有服务范围的前提下提交新版授权；仅显式确认的新增项可以放开。
+/// 已撤销的插件不会因更新恢复；返回空集合时调用方不得写入默认开放记录。
+pub fn grant_after_update(revoked: bool, previous: &[Permission], declared: &[Permission], confirmed: &[Permission]) -> Result<Vec<Permission>, String> {
+    if revoked { return if confirmed.is_empty() { Ok(Vec::new()) } else { Err("已撤销的插件不能经更新恢复授权".into()) }; }
+    let kept = previous.iter().copied().filter(|p| declared.contains(p)).collect::<Vec<_>>();
+    let missing = declared.iter().copied().filter(|p| !kept.contains(p)).collect::<Vec<_>>();
+    let mut approvals = confirmed.to_vec(); approvals.sort(); approvals.dedup();
+    if approvals.iter().any(|p| !missing.contains(p)) { return Err("只能确认新版新增且未获授权的范围".into()); }
+    let mut out = kept; out.extend(approvals); out.sort(); out.dedup();
     Ok(out)
 }
 
@@ -277,6 +304,16 @@ impl GrantsFile {
             .unwrap_or_default()
     }
 
+    /// Read-modify-write paths must not mistake a damaged authorization file for an empty
+    /// one: doing so would erase revocations and other users' decisions on the next save.
+    pub fn load_checked(path: &std::path::Path) -> Result<Self, String> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("授权记录损坏，未修改: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("无法读取授权记录: {e}")),
+        }
+    }
+
     /// 落盘（原子替换）。
     pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
@@ -307,6 +344,40 @@ impl GrantsFile {
         self.revoked.iter().any(|p| p == plugin)
     }
 
+    /// 该插件此刻是否正按「随附默认开放」放行，而不只是具有随附身份。
+    ///
+    /// 仅当随附插件从未留下任何授权/撤销记录时生效；已有记录（含旧摘要）后回到
+    /// 按摘要确认的原有规则。撤销、待重新确认或用户确认过的随附插件都不算默认开放。
+    pub fn uses_default_grant(&self, plugin: &str, default_open: bool) -> bool {
+        default_open
+            && !self.is_revoked(plugin)
+            && !self.grants.iter().any(|g| g.plugin == plugin)
+    }
+
+    /// 展示与判定共用的待审分类。撤销优先于摘要变化；随附插件只有在从未留下记录时免确认。
+    pub fn review(
+        &self,
+        plugin: &str,
+        digest: &str,
+        declared_present: bool,
+        declared: &[Permission],
+        default_open: bool,
+    ) -> GrantReview {
+        if !declared_present {
+            GrantReview::Undeclared
+        } else if self.is_revoked(plugin) {
+            GrantReview::Revoked
+        } else if self.uses_default_grant(plugin, default_open) || self.find(plugin, digest).is_some() {
+            GrantReview::None
+        } else if self.has_stale(plugin, digest) {
+            GrantReview::DigestChanged
+        } else if !declared.is_empty() {
+            GrantReview::NotGranted
+        } else {
+            GrantReview::None
+        }
+    }
+
     /// 判定某个权限是否可用。
     pub fn verdict(
         &self,
@@ -320,8 +391,9 @@ impl GrantsFile {
 
     /// 判定某个权限是否可用，`default_open=true` 表示该插件随 efto 附带、默认开放其声明范围。
     ///
-    /// 默认开放只补「没有任何可用记录」那一种情形：用户显式撤销过（`revoked`）仍然拒绝，
-    /// 当前摘要下有记录时一律按记录（可以只开放子集）。
+    /// 默认开放只补「该 id 从未留下授权记录」那一种情形。用户确认或撤销过（`revoked`）
+    /// 后回到原有规则：当前摘要下有记录时按记录（可以只开放子集），
+    /// 只有旧摘要的记录时要求重新确认（`DigestChanged`），不能回退到默认开放。
     pub fn verdict_with_default(
         &self,
         plugin: &str,
@@ -342,7 +414,7 @@ impl GrantsFile {
                 }
             }
             None => {
-                if default_open && !self.is_revoked(plugin) {
+                if self.uses_default_grant(plugin, default_open) {
                     Verdict::Allowed
                 } else if self.has_stale(plugin, digest) {
                     Verdict::DigestChanged(perm)
@@ -351,6 +423,48 @@ impl GrantsFile {
                 }
             }
         }
+    }
+    /// Gate an official-managed installed copy. Receipt authorization is only a migration
+    /// baseline when no user record exists; an explicit narrower approval or revocation always
+    /// wins. A pending new digest is not usable until the new binary confirms its startup.
+    pub fn verdict_for_official(
+        &self,
+        plugin: &str,
+        digest: &str,
+        declared: &[Permission],
+        perm: Permission,
+        pending: Option<(&str, &[Permission])>,
+        confirmed: Option<(&str, &[Permission], &[Permission])>,
+        default_open: bool,
+    ) -> Verdict {
+        if self.is_revoked(plugin) { return Verdict::NotGranted(perm); }
+        if let Some((new_digest, new_declared)) = pending {
+            if digest == new_digest {
+                return if !new_declared.contains(&perm) { Verdict::Undeclared(perm) } else { Verdict::DigestChanged(perm) };
+            }
+        }
+        if !declared.contains(&perm) { return Verdict::Undeclared(perm); }
+        // An explicit record for these bytes is a user decision. An explicitly empty or
+        // narrower approval must not fall back to a broader migration baseline.
+        if let Some(record) = self.find(plugin, digest) {
+            return if record.granted.contains(&perm) { Verdict::Allowed } else { Verdict::NotGranted(perm) };
+        }
+        let Some((old_digest, old_declared, old_receipt)) = confirmed else {
+            return Verdict::DigestChanged(perm);
+        };
+        if digest != old_digest { return Verdict::DigestChanged(perm); }
+        if !old_declared.contains(&perm) { return Verdict::Undeclared(perm); }
+        // A record for the transaction's pending new digest may exist after an interrupted
+        // confirmation. It must not disable the old version before startup is confirmed.
+        // Any other explicit digest, or any stale record without a pending digest, wins.
+        let pending_record = pending.is_some_and(|(new_digest, _)| new_digest != digest
+            && self.find(plugin, new_digest).is_some());
+        if self.has_stale(plugin, digest) && !pending_record { return Verdict::DigestChanged(perm); }
+        // Only the confirmed old receipt may supply the migration baseline. This does not
+        // bypass default_open=false or an explicit user record, and pending grants never apply.
+        if old_receipt.contains(&perm) { Verdict::Allowed }
+        else if default_open && self.uses_default_grant(plugin, true) { Verdict::Allowed }
+        else { Verdict::NotGranted(perm) }
     }
 
     /// 记录一次授权（覆盖同 id 的旧记录：换内容就换摘要，旧授权自动失效）。
@@ -409,8 +523,8 @@ impl GrantsFile {
             .unwrap_or_default()
     }
 
-    /// 展示与判定用的有效范围：有匹配记录按记录；否则随附插件默认开放声明范围；
-    /// 被撤销或第三方插件为未授权（空）。当前摘要下没有记录时，不再区分过期旧记录。
+    /// 展示与判定用的有效范围：有匹配记录按记录；无任何记录且未被撤销的随附插件
+    /// 默认开放声明范围；被撤销、需要重新确认或第三方插件无有效记录时为空。
     pub fn effective_granted(
         &self,
         plugin: &str,
@@ -421,7 +535,7 @@ impl GrantsFile {
         self.find(plugin, digest)
             .map(|g| g.granted.clone())
             .unwrap_or_else(|| {
-                if default_open && !self.is_revoked(plugin) {
+                if self.uses_default_grant(plugin, default_open) {
                     declared.to_vec()
                 } else {
                     Vec::new()
@@ -634,5 +748,81 @@ mod tests {
         );
         assert!(empty.effective_granted("third", "d1", &decl, false).is_empty());
         assert!(g.effective_granted("markdown", "d2", &decl, true) == perms(&["clipboard"]));
+    }
+
+    #[test]
+    fn bundled_plugin_stale_user_grant_requires_reconfirmation_instead_of_default_open() {
+        let decl = perms(&["clipboard", "file"]);
+        let mut g = GrantsFile::default();
+        // 用户确认过的随附插件：升级后旧摘要不再生效，也不能回退到默认开放。
+        g.approve("markdown", "d1", &decl, 1).unwrap();
+        for perm in &decl {
+            assert_eq!(
+                g.verdict_with_default("markdown", "d2", &decl, *perm, true),
+                Verdict::DigestChanged(*perm)
+            );
+        }
+        assert!(g.effective_granted("markdown", "d2", &decl, true).is_empty());
+        // 第三方插件保持原有规则。
+        assert_eq!(
+            g.verdict_with_default("markdown", "d2", &decl, Permission::File, false),
+            Verdict::DigestChanged(Permission::File)
+        );
+        // 用户以新摘要重新确认后，仍按确认的子集执行，不由默认开放补齐。
+        g.approve("markdown", "d2", &perms(&["clipboard"]), 2).unwrap();
+        assert_eq!(
+            g.verdict_with_default("markdown", "d2", &decl, Permission::Clipboard, true),
+            Verdict::Allowed
+        );
+        assert_eq!(
+            g.verdict_with_default("markdown", "d2", &decl, Permission::File, true),
+            Verdict::NotGranted(Permission::File)
+        );
+        // 撤销后换内容也保持拒绝，不能借默认开放重新放行。
+        g.revoke("markdown");
+        assert_eq!(
+            g.verdict_with_default("markdown", "d3", &decl, Permission::Clipboard, true),
+            Verdict::NotGranted(Permission::Clipboard)
+        );
+        assert!(g.effective_granted("markdown", "d3", &decl, true).is_empty());
+        // 从未留下记录的随附插件仍直接开放。
+        assert_eq!(
+            GrantsFile::default().verdict_with_default("markdown", "d1", &decl, Permission::File, true),
+            Verdict::Allowed
+        );
+    }
+    #[test]
+    fn pending_switch_is_bound_to_both_exact_digests() {
+        let old = perms(&["clipboard", "file"]);
+        let new = perms(&["clipboard", "network"]);
+        let mut g = GrantsFile::default();
+        g.approve("p", "new-digest", &perms(&["clipboard"]), 2).unwrap();
+        let gate = |file: &GrantsFile, d: &str, decl: &[Permission], perm, pending, confirmed| file.verdict_for_official("p", d, decl, perm, pending, confirmed, false);
+        let pd = Some(("new-digest", new.as_slice()));
+        let old_receipt = Some(("old-digest", old.as_slice(), old.as_slice()));
+        assert_eq!(gate(&g, "new-digest", &new, Permission::Clipboard, pd, old_receipt), Verdict::DigestChanged(Permission::Clipboard));
+        assert_eq!(gate(&g, "new-digest", &new, Permission::Exec, pd, old_receipt), Verdict::Undeclared(Permission::Exec));
+        // 新版确认前，磁盘上的旧版摘要仍可使用既有范围。
+        assert!(gate(&g, "old-digest", &old, Permission::File, pd, old_receipt).is_allowed());
+        assert_eq!(gate(&g, "old-digest", &old, Permission::Context, pd, old_receipt), Verdict::Undeclared(Permission::Context));
+        // 既不是待确认的新版也不是确认的旧版：不借用默认或其它摘要的授权。
+        assert_eq!(gate(&g, "edited", &new, Permission::Clipboard, pd, old_receipt), Verdict::DigestChanged(Permission::Clipboard));
+        // 确认之后旧版不能继续用已经不再授予的 file。
+        let new_receipt = Some(("new-digest", new.as_slice(), &[Permission::Clipboard][..]));
+        assert_eq!(gate(&g, "old-digest", &old, Permission::File, None, new_receipt), Verdict::DigestChanged(Permission::File));
+        // 收据仅是迁移基线：明确的空记录不能被它扩大；撤销后也不能。
+        g.approve("p", "old-digest", &[], 3).unwrap();
+        assert_eq!(gate(&g, "old-digest", &old, Permission::File, None, old_receipt), Verdict::NotGranted(Permission::File));
+        g.revoke("p");
+        assert_eq!(gate(&g, "old-digest", &old, Permission::File, None, old_receipt), Verdict::NotGranted(Permission::File));
+    }
+    #[test] fn update_grant_preserved_subset_and_new_capability_confirmation() {
+        let old = perms(&["clipboard", "file"]);
+        let new = perms(&["clipboard", "network"]);
+        assert_eq!(grant_after_update(false, &old, &new, &[]).unwrap(), perms(&["clipboard"]));
+        assert_eq!(grant_after_update(false, &old, &new, &perms(&["network"])).unwrap(), perms(&["network", "clipboard"]));
+        assert!(grant_after_update(false, &old, &new, &perms(&["file"])).is_err());
+        assert!(grant_after_update(true, &old, &new, &perms(&["network"])).is_err());
+        assert!(grant_after_update(true, &old, &new, &[]).unwrap().is_empty());
     }
 }

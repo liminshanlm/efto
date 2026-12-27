@@ -174,6 +174,8 @@
 
   function applyPlatformCaps(info) {
     platformCaps = info || {};
+    if ($('officialUpdateGroup')) $('officialUpdateGroup').hidden = !(platformCaps.official_update && platformCaps.official_update.supported);
+    if (window.eftoOfficialUpdate) window.eftoOfficialUpdate.caps = platformCaps.official_update || { supported: false, notes: [] };
     var version = $('aboutVersion');
     if (version && platformCaps.version) version.textContent = platformCaps.version;
     var tools = platformCaps.tools || [];
@@ -1227,7 +1229,7 @@
   }
 
   // 权限区块：展示声明范围、待确认提示，并给出"授权 / 撤销"按钮。
-  // 随附插件（default_granted）没有用户记录时默认开放声明范围，不算待审，但仍可撤销。
+  // 随附插件只有在从未留下记录时实际默认开放（default_open）；仍有「撤销授权」按钮。
   function grantsBlock(p) {
     var g = grantRows[p.id];
     if (!g) return '';
@@ -1243,7 +1245,7 @@
     }).join('');
     var review = g.pending_review
       ? '<div class="hint warn grant-review">' + esc(g.reason || '') + '</div>'
-      : (g.default_granted
+      : (g.default_open
         ? '<div class="hint grant-review">' +
           esc(T('settings.plugins.grantDefaultOpen', '随附插件：默认开放它声明的全部能力，无需手动确认；仍可撤销。')) +
           '</div>'
@@ -1261,7 +1263,7 @@
       esc(T('settings.plugins.grants', '权限')) +
       (g.pending_review
         ? ' · ' + esc(T('settings.plugins.grantPending', '待确认'))
-        : (g.default_granted ? ' · ' + esc(T('settings.plugins.grantDefaultOpenTag', '默认开放')) : '')) +
+        : (g.default_open ? ' · ' + esc(T('settings.plugins.grantDefaultOpenTag', '默认开放')) : '')) +
       '</summary>' +
       review +
       (declaredEmpty
@@ -2893,6 +2895,7 @@
         applyPlatformCaps({ tools: Object.keys(BUILTIN_TOOLS), shells: [], features: {} });
       })
       .then(function () {
+        if (window.eftoOfficialUpdate) window.eftoOfficialUpdate.init();
         loadSettings();
         loadIndex();
         loadFileSearch();

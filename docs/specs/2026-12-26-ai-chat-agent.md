@@ -1,5 +1,7 @@
 # AI 对话单终端 Agent
 
+> 2026-12-27 修订：默认模式改为 Agent，手动切回普通聊天只在当前窗口有效；逐命令确认和其余边界不变，见[默认 Agent 与异步等待](2026-12-27-ai-chat-default-agent-and-cap-watchdog.md)。
+
 - **Date**: 2026-12-26
 - **Status**: approved
 - **优先级**: P2

@@ -39,6 +39,7 @@ pub struct StartRequest {
 pub struct PluginRuntime {
     host: Arc<dyn Host>,
     handles: HashMap<String, Arc<PluginHandle>>,
+    draining: bool,
     tx: Sender<RuntimeEvent>,
     rx: Receiver<RuntimeEvent>,
 }
@@ -50,6 +51,7 @@ impl PluginRuntime {
         Self {
             host,
             handles: HashMap::new(),
+            draining: false,
             tx,
             rx,
         }
@@ -85,6 +87,9 @@ impl PluginRuntime {
     /// 启动插件后端。已在运行的插件直接返回 Ok（幂等，重复唤起只发 enter 事件）。
     pub fn start(&mut self, req: StartRequest) -> JsResult<()> {
         let id = req.ctx.plugin_id.clone();
+        if self.draining {
+            return Err(JsError::HostCall { module: "runtime".into(), method: "start".into(), message: "程序正在更新或退出，请重新打开后再试".into() });
+        }
         if let Some(h) = self.handles.get(&id) {
             if h.is_running() {
                 return Ok(());
@@ -124,6 +129,28 @@ impl PluginRuntime {
         for id in ids {
             self.stop(&id);
         }
+    }
+
+    /// Drain all known plugin isolates before live files are replaced. Unlike best-effort
+    /// stop_all, a timed-out JS thread is reported; none of its handles remain in the registry.
+    pub fn stop_all_checked(&mut self, timeout: Duration) -> Vec<String> {
+        self.draining = true;
+        let ids: Vec<String> = self.handles.keys().cloned().collect();
+        let mut pending = Vec::new();
+        for id in ids {
+            let finished = self.handles.get(&id).is_some_and(|handle| handle.stop(timeout));
+            if finished {
+                self.handles.remove(&id);
+            } else {
+                pending.push(id);
+            }
+        }
+        pending
+    }
+
+    /// Only when an update was cancelled before its helper was started.
+    pub fn resume(&mut self) {
+        self.draining = false;
     }
 
     /// 唤起插件。
@@ -968,6 +995,11 @@ exports.onPluginEnter = function () {
             texts.iter().filter(|t| t.starts_with("rejected")).count(),
             1,
             "只失败一次：{texts:?}"
+        );
+        let reason = texts.iter().find(|t| t.starts_with("rejected")).unwrap();
+        assert!(
+            reason.contains("2120ms"),
+            "拒绝原因应报告本请求实际采用的期限（120ms + 2000ms 余量），不能套用默认值或另一项执行上限：{reason}"
         );
         let _ = rt.stop("unit");
     }

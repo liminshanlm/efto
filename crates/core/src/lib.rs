@@ -40,6 +40,7 @@ pub mod system;
 pub mod sysstat;
 pub mod usage;
 pub mod websearch;
+pub mod updates;
 
 pub use error::{CoreError, Result};
 

@@ -99,16 +99,19 @@ impl PluginHandle {
             Ok(g) => g,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let Some(t) = guard.take() else {
+        let Some(t) = guard.as_ref() else {
             return true;
         };
         let deadline = Instant::now() + wait;
         loop {
             if t.is_finished() {
+                guard.take();
                 return true;
             }
             if Instant::now() >= deadline {
                 tracing::warn!("插件 {} 线程未在 {wait:?} 内退出", self.plugin_id);
+                // Keep the join handle while the isolate is alive. Dropping it would detach
+                // the thread and let callers treat an unfinished drain as complete.
                 return false;
             }
             std::thread::sleep(Duration::from_millis(10));

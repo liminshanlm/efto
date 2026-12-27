@@ -239,8 +239,9 @@ if ($code -eq 0 -and $text -match 'page:translation' -and $text -match 'language
 }
 Check 'plugin-run: unknown plugin must fail loudly' @('plugin-run', 'nope', 'x', 'y') $true
 
-# Watchdog: an infinite loop must be terminated by the 3s execution budget and
-# reported as a distinct exit code (4), not as a generic failure (1).
+# Watchdog: an infinite loop must be terminated by the 3s default execution
+# budget (not the unrelated two-minute async capability limit) and reported
+# as a distinct exit code (4), not as a generic failure (1).
 $loopDir = Join-Path $work 'loop-plugin'
 New-Item -ItemType Directory -Force -Path $loopDir | Out-Null
 [System.IO.File]::WriteAllText(
@@ -256,7 +257,7 @@ Write-Host '==> watchdog: infinite loop exits 4 with exec_timeout'
 $f = Join-Path $work 'loop.txt'
 $code = Run @('plugin-run', 'verify-loop', 'go', 'x', '--wait-ms', '4500', '--json') $f
 $text = ReadOut $f
-if ($code -eq 4 -and $text -match '"exec_timeout":true' -and $text -match 'exec') {
+if ($code -eq 4 -and $text -match '"exec_timeout":true' -and $text -match '3000ms' -and $text -match '"capability_timeout":false') {
   Write-Host '  OK (execution timeout reported distinctly)' -ForegroundColor Green
 } else {
   $fail++

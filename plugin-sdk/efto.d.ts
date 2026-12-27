@@ -428,8 +428,8 @@ interface Efto {
   /** 仅 GUI ai-chat 主线程可用。每次 run 都须在宿主窗口单独确认。 */
   terminal: {
     begin(): { localAttachments: true; id: string; platform: string; shell: 'pwsh' | 'bash'; node: string | null; python: string | null };
-    /** attachments 为本地绝对路径，最多 7 项，按顺序绑定到 EFTO_ATTACHMENT_1 等子进程环境变量。批准后输出自动回传。 */
-    run(opts: { id: string; command: string; purpose: string; attachments?: string[] }): Promise<{
+    /** attachments 为本地绝对路径，最多 7 项，按顺序绑定到 EFTO_ATTACHMENT_1 等子进程环境变量。批准后输出自动回传。5 秒后 onProgress 收到累计秒数与两路输出快照（各最多 8000 字符），每 30 分钟由宿主确认续时。 */
+    run(opts: { id: string; command: string; purpose: string; attachments?: string[] }, onProgress?: (progress: { elapsed: number; stdout: string; stderr: string; truncated: boolean }) => void): Promise<{
       code: number; stdout: string; stderr: string; truncated: boolean;
     }>;
     stop(id: string): void;

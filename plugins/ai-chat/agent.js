@@ -125,7 +125,18 @@ async function run(api, data, turn) {
     if (n === LIMIT) throw Error('已达到 12 次终端执行上限');
     if (a.summary) replacePrefix(a.summary);
     emit('等待确认 · ' + a.purpose);
-    const result = await api.terminal.run({id, command:a.command, purpose:a.purpose, attachments:files});
+    const result = await api.terminal.run({id, command:a.command, purpose:a.purpose, attachments:files}, progress => {
+      if (turn.stopped) return;
+      const seconds = progress.elapsed;
+      const time = Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
+      const status = (seconds >= 60 ? '后台运行中' : '执行中') + ' · ' + time + ' · ' + a.purpose;
+      const live = [
+        progress.stdout && '标准输出\n' + progress.stdout,
+        progress.stderr && '错误输出\n' + progress.stderr,
+        progress.truncated && '输出已截断'
+      ].filter(Boolean).join('\n');
+      api.ipcMessage('delta', {id: data.id, status, live});
+    });
     check();
     emit('正在分析执行结果…', '$ ' + a.command + '\n' + result.stdout +
       (result.stderr ? '\n' + result.stderr : '') + '\n退出码 ' + result.code + (result.truncated ? ' · 输出已截断' : '') + '\n');

@@ -485,6 +485,7 @@ impl Host for TauriHost {
         let outcome: Result<Value, String> = match (module, method) {
             ("ai", "terminal") if plugin == "ai-chat" => {
                 if let Err(e) = self.terminal_guard() {
+                    crate::agent::stop(None);
                     let _ = reply.send(reply_event(id, Err(e)));
                     return;
                 }
@@ -631,17 +632,7 @@ impl TauriHost {
             .ok_or_else(|| "AI 对话插件未安装或已停用，Agent 终端不可用".to_string())?;
         let digest = data.grant_digest("ai-chat", &root);
         let g = data.plugin_grants.lock();
-        if g.is_revoked("ai-chat") {
-            return Err(
-                "AI 对话的授权已被撤销，Agent 终端不可用：请在 设置 → 插件 → 权限 重新确认".into(),
-            );
-        }
-        if g.has_stale("ai-chat", &digest) {
-            return Err(
-                "AI 对话插件内容已变化，Agent 终端需重新确认授权：设置 → 插件 → 权限".into(),
-            );
-        }
-        Ok(())
+        terminal_grant_check(&g, &digest)
     }
 
     /// 能力 → 权限边界检查（spec 2026-12-26-plugin-grants）。
@@ -692,6 +683,21 @@ impl TauriHost {
         let height = options.get("height").and_then(|v| v.as_f64()).unwrap_or(480.0);
         windows::open_plugin_ui(&self.app, plugin, &rel, &title, width, height, true)
     }
+}
+
+/// Agent 终端随 ai-chat 的授权记录复核；已撤销或摘要已过期都必须重新确认。
+fn terminal_grant_check(g: &efto_core::plugins::GrantsFile, digest: &str) -> Result<(), String> {
+    if g.is_revoked("ai-chat") {
+        return Err(
+            "AI 对话的授权已被撤销，Agent 终端不可用：请在 设置 → 插件 → 权限 重新确认".into(),
+        );
+    }
+    if g.has_stale("ai-chat", digest) {
+        return Err(
+            "AI 对话插件内容已变化，Agent 终端需重新确认授权：设置 → 插件 → 权限".into(),
+        );
+    }
+    Ok(())
 }
 
 // ------------------------------------------------------------------
@@ -1084,5 +1090,36 @@ mod tests {
         // 重新确认后恢复
         g.approve("markdown", "d2", &declared, 1).unwrap();
         assert!(permission_verdict("markdown", "d2", &declared, &g, "file", "read", true).is_ok());
+    }
+
+    /// 旧的随附授权在内容变化后失效；普通能力、终端附加闸门与页面待审状态不能各说各话。
+    #[test]
+    fn bundled_terminal_and_capabilities_both_wait_for_reconfirmation_after_content_change() {
+        use efto_core::plugins::grants::{GrantReview, GrantsFile, Permission};
+        let declared = vec![Permission::Network, Permission::File, Permission::Clipboard];
+        let mut g = GrantsFile::default();
+        // 从未留下记录的随附 ai-chat：默认开放，终端没有额外确认要求。
+        assert!(terminal_grant_check(&g, "d1").is_ok());
+        assert!(permission_verdict("ai-chat", "d1", &declared, &g, "ai", "models", true).is_ok());
+
+        g.approve("ai-chat", "d1", &declared, 1).unwrap();
+        assert!(terminal_grant_check(&g, "d1").is_ok());
+        // 已有用户记录：升级 / 替换后的新摘要在重新确认前不能借默认开放继续使用。
+        for perm in &declared {
+            assert_eq!(g.effective_granted("ai-chat", "d2", &declared, true).contains(perm), false);
+        }
+        let e = terminal_grant_check(&g, "d2").unwrap_err();
+        assert!(e.contains("重新确认"), "{e}");
+        let e = permission_verdict("ai-chat", "d2", &declared, &g, "ai", "models", true).unwrap_err();
+        assert!(e.contains("重新确认"), "{e}");
+        assert_eq!(g.review("ai-chat", "d2", true, &declared, true), GrantReview::DigestChanged);
+
+        g.approve("ai-chat", "d2", &declared, 2).unwrap();
+        assert!(terminal_grant_check(&g, "d2").is_ok());
+        assert!(permission_verdict("ai-chat", "d2", &declared, &g, "ai", "models", true).is_ok());
+        g.revoke("ai-chat");
+        assert!(terminal_grant_check(&g, "d2").unwrap_err().contains("已被撤销"));
+        assert!(permission_verdict("ai-chat", "d2", &declared, &g, "ai", "models", true).is_err());
+        assert_eq!(g.review("ai-chat", "d2", true, &declared, true), GrantReview::Revoked);
     }
 }

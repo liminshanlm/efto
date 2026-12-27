@@ -29,6 +29,16 @@ path = "src/main.rs"
 name = "efto-cli"
 path = "src/bin/efto-cli.rs"
 
+[[bin]]
+name = "efto-official-update"
+path = "src/bin/efto-official-update.rs"
+required-features = ["official-update"]
+
+[features]
+# Release-only restart switching; development builds stay lean and report it unavailable.
+default = []
+official-update = []
+
 [dependencies]
 efto-core.workspace = true
 efto-jsrt.workspace = true

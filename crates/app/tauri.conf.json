@@ -187,10 +187,17 @@
       "minimumSystemVersion": "12.0",
       "entitlements": "entitlements.plist"
     },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser",
+        "installerHooks": "windows/install-hooks.nsi"
+      }
+    },
     "resources": {
       "../../plugins": "plugins",
       "../../LICENSE": "LICENSE",
       "../../THIRD_PARTY_LICENSES.md": "THIRD_PARTY_LICENSES.md",
+      "../../scripts/write-install-receipt.ps1": "write-install-receipt.ps1",
       "../../licenses": "licenses"
     }
   },

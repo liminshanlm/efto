@@ -1285,7 +1285,7 @@ fn cmd_plugin_run(settings: &Settings, f: &CliFlags) -> i32 {
                 events.len()
             );
             if exec_timeout {
-                println!("原因: 连续执行超时（看门狗，默认 3 秒）");
+                println!("原因: 连续执行超时（看门狗，默认 {} 秒）", efto_jsrt::DEFAULT_EXEC_TIMEOUT_MS / 1000);
             }
         }
     }
@@ -1468,24 +1468,27 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
                 let pid = d.id();
                 let digest = efto_core::plugins::grants::content_digest(&d.root);
                 let default_granted = bundled.iter().any(|b| *b == pid.to_ascii_lowercase());
+                let default_open = grants.uses_default_grant(&pid, default_granted);
                 let granted = grants.effective_granted(
                     &pid,
                     &digest,
                     &d.manifest.permissions,
                     default_granted,
                 );
-                let pending_review = !d.manifest.permissions_declared
-                    || grants.is_revoked(&pid)
-                    || (!default_granted
-                        && (grants.has_stale(&pid, &digest)
-                            || (!d.manifest.permissions.is_empty()
-                                && grants.find(&pid, &digest).is_none())));
+                let pending_review = grants.review(
+                    &pid,
+                    &digest,
+                    d.manifest.permissions_declared,
+                    &d.manifest.permissions,
+                    default_granted,
+                ) != efto_core::plugins::grants::GrantReview::None;
                 json!({
                     "plugin": pid,
                     "declared": d.manifest.permissions.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
                     "declared_present": d.manifest.permissions_declared,
                     "granted": granted.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
                     "default_granted": default_granted,
+                    "default_open": default_open,
                     "revoked": grants.is_revoked(&pid),
                     "pending_review": pending_review,
                 })
@@ -1504,7 +1507,7 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
                         "已撤销"
                     } else if r["pending_review"].as_bool().unwrap_or(false) {
                         "待确认"
-                    } else if r["default_granted"].as_bool().unwrap_or(false) {
+                    } else if r["default_open"].as_bool().unwrap_or(false) {
                         "随附默认开放"
                     } else {
                         "已确认"

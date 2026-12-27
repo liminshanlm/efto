@@ -39,6 +39,8 @@ mod preview;
 mod screenshot;
 mod scroll;
 mod source;
+pub mod update_apply;
+pub mod official_update;
 mod state;
 mod system;
 mod sysstat;
@@ -55,7 +57,7 @@ mod winsource;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_global_shortcut::Builder as ShortcutBuilder;
 
 use crate::host::TauriHost;
@@ -185,6 +187,13 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
                 }
             }
             let host = Arc::new(TauriHost::new(handle.clone()));
+            let root = crate::official_update::root();
+            let app_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+            let app_managed = efto_core::fsutil::data_root().join("plugins").is_dir() || root.exists() || efto_core::config::Settings::bundled_plugin_dir().is_some();
+            if app_managed && crate::update_apply::recover_on_startup(&root, true, &app_dir.clone().unwrap_or_default().join("efto.exe"), efto_core::config::Settings::bundled_plugin_dir().as_deref()) {
+                handle.exit(0);
+                return Ok(());
+            }
             let boot_started = crate::perf::process_start();
             // 把已经补好运行时路径的设置直接交给 AppData，避免再读一遍 settings.json
             let data: Shared = Arc::new(AppData::with_settings(host, settings));
@@ -196,6 +205,19 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
                 probe.record(&session, "cache_to_searchable", boot_ms, true);
             }
             app.manage(data.clone());
+            // Local-only startup reconciliation. Confirmation is written only after windows/runtime/pump exist.
+            let sync = crate::official_update::Service::new(env!("CARGO_PKG_VERSION"));
+            let visible = {
+                let enabled = data.settings.lock().disabled_plugins.clone();
+                let reg = data.registry.read();
+                reg.plugins().iter().filter(|p| p.enabled || enabled.iter().any(|id| id.eq_ignore_ascii_case(&p.id()))).map(|p| (p.id(), p.manifest.version.clone(), p.root.clone(), p.manifest.permissions.iter().map(|p| p.as_str().to_string()).collect())).collect::<Vec<_>>()
+            };
+            if let Err(e) = crate::official_update::refresh_receipts(&sync, &visible) {
+                tracing::warn!("官方插件来源核对失败: {e}");
+            }
+            if !data.registry.read().plugins().iter().any(|p| p.enabled && efto_core::fsutil::data_root().join("plugins").starts_with(&p.root)) {
+                // No managed plugins: record an empty available official set, not an inherited trust claim.
+            }
 
             // 开机启动已开启时把 Run 值校准到当前 exe：换目录/重建 debug 版之后
             // 开机还是指向旧路径，这里修掉。未开启时不做任何事（不替用户打开）。
@@ -230,10 +252,35 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             })?;
             tray::build(app)?;
             pump::start(&handle);
+            let confirmed = crate::official_update::acknowledge_started(&root, env!("CARGO_PKG_VERSION"));
+            if confirmed {
+                if let Err(e) = data.reload_grants_from_disk() {
+                    tracing::error!("更新已确认，但权限表重载失败；保留旧的内存授权直到重启: {e}");
+                }
+            }
             clipwatch::start(handle.clone());
             spawn_refresher(handle.clone(), data.clone());
             spawn_index_watch(data.clone());
             spawn_pipeline_gc(data.clone());
+            // Optional one-shot startup notice. Check after the UI is usable, never on the render path.
+            let schedule = crate::official_update::read_state(&crate::official_update::root()).map(|s| s.check_enabled).unwrap_or(false);
+            if schedule && cfg!(all(windows, target_arch = "x86_64")) {
+                const NOTICE_DELAY_SECS: u64 = if cfg!(test) { 0 } else { 20 };
+                let notice_app = handle.clone();
+                let _ = std::thread::Builder::new().name("official-update-notice".into()).spawn(move || {
+                    std::thread::sleep(Duration::from_secs(NOTICE_DELAY_SECS));
+                    let service = crate::official_update::Service::new(env!("CARGO_PKG_VERSION"));
+                    let checked = crate::official_update::check(&service, env!("CARGO_PKG_VERSION"), true);
+                    if let Ok(snapshot) = checked {
+                        let Some(v) = snapshot["available"]["version"].as_str() else { return; };
+                        use tauri_plugin_notification::NotificationExt;
+                        let _ = notice_app.notification().builder().title("efto").body("发现应用或官方插件更新，请在设置 → 关于中查看").show();
+                        if notice_app.get_webview_window("settings").is_some() {
+                            let _ = notice_app.emit_to(tauri::EventTarget::webview_window("settings"), "official-update:changed", serde_json::json!({"available": v, "checked": true}));
+                        }
+                    }
+                });
+            }
             // Windows 上预热预览窗口很便宜（WebView2 初始化快）；macOS 上建一个
             // WKWebView 要占用主线程 1~3 秒，正好会和"唤起启动器后立刻点截图"撞上
             // ——hide_main 的投递排队、启动器被拍进底图、甚至截图界面起不来。
@@ -295,6 +342,13 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
             commands::register_file_assoc,
             commands::unregister_file_assoc,
             commands::open_settings,
+            commands::open_update_center,
+            commands::official_update_state,
+            commands::official_update_check,
+            commands::official_update_download,
+            commands::official_update_discard,
+            commands::official_update_apply,
+            commands::official_update_rollback,
             commands::import_plugin,
             commands::pick_plugin_source,
             commands::pick_index_dir,
@@ -552,6 +606,7 @@ fn run_app(initial_file: Option<(String, Option<String>)>) {
         .unwrap_or_else(|e| panic!("构建 efto 失败: {e}"))
         .run(|app, event| match event {
             tauri::RunEvent::ExitRequested { .. } => {
+                agent::stop(None);
                 windows::mark_quitting();
                 let data = app.state::<Shared>();
                 data.flush_stores();

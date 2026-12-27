@@ -2,6 +2,18 @@
 
 这份文件记录**实际跑过并看到输出**的内容，以及没跑过的部分。目的是让"能编译"和"能工作"不被混为一谈。
 
+## 官方更新（2026-12-27，本轮复验，仍未完成交付）
+
+[官方更新规格](specs/2026-12-27-official-update.md) 保持 approved。以下为本机 Windows 的修复后复验。Rust 命令均通过 `scripts/cargo.ps1 -Cmd` 执行。
+
+- `test -p efto-core --offline updates::` 5 项通过。验证稳定版本、签名与轮换、来源、重复项、大小、路径越界、Deflate 和加密标志拒绝。
+- `test -p efto-core --offline plugins::grants::tests::` 11 项通过。
+- `test -p efto-app --offline --features official-update --lib` 235 项通过，2 项默认忽略。初跑 3 个工作流用例未获 context 授权。使用实际随附目录并统一比较注册表规范路径后通过。
+- 设置 `EFTO_TEST_MAKENSIS` 指向本机 NSIS 3.13 的 makensis.exe，运行 `test -p efto-app --lib --offline --features official-update update_apply:: -- --include-ignored`，8 项通过（包含上述库测试中的 7 项）。用临时 Ed25519 密钥、压缩包、真实文件和子进程覆盖独立升级、合并暂存、权限未确认拒绝、新增文件回退、备份损坏或缺失、占用、父进程等待、确认前退出和延迟计划只领取一次。NSIS 用例编译并运行当前用户测试安装器，在含空格的临时路径切换并恢复。程序文件是文本夹具，未运行真实新版 GUI。
+- `check -p efto-app --offline --features official-update --bins` 通过，有编译告警。`node --check frontend/official-update.js`、`node scripts/check-frontend.js`、`node scripts/check-i18n.js` 通过，832 键、两种语言。
+
+未验证正式 Tauri NSIS 安装及其钩子、提权取消、真实 GUI 重启及延迟交接、断电与多实例竞态、正式签名、GitHub Actions 和公网 Release、macOS。上述临时安装不代表正式发布验收。
+
 ## 单元测试：203 通过 / 0 失败（编译告警 0 条）
 
 ```
@@ -4225,3 +4237,8 @@ CLI 实跑（macOS）：
 
 - 发布提交的 [CI run 52062864109](https://github.com/liminshanlm/efto/actions/runs/52062864109) 中 Windows gate 成功，macOS 单测通过但 `verify` 对翻译空输入仍期待旧 `hello world` 内联提示而失败（实际已输出 `[ui→page:translation]` 与 `languages`）。`scripts/verify.sh` 的该检查与提示对齐既有 Windows 端和统一翻译窗口规格，独立提交 `a763eab`；不移动 `v0.1.5` 标签或重发 Release，不改运行时代码。
 - 修正后的 [CI run 52064986859](https://github.com/liminshanlm/efto/actions/runs/52064986859) 最终 `completed/success`：`gate (macos-latest)` 与 `gate (windows-latest)` 均为 `completed/success`，无失败步骤。此前 Windows 的 shell 语法与真实 CLI 输出交叉校验只作本地补充，不代替这次远端 macOS 复跑。真实 GUI 交互、macOS 人工验收及发布包原生推理仍未由本轮自动化验证。
+
+## Agent 长时终端（2026-12-27）
+
+Windows 运行 `& ./scripts/cargo.ps1 -Cmd "test -p efto-core -p efto-app --lib agent -- --include-ignored"`，宿主 3 项、核心 4 项通过。包含 62 秒真实 PowerShell 命令、子进程标记、超量输出、非零退出、V8 轮询及模拟续时。常规测试跳过耗时探针。
+`node --test --test-isolation=none plugins/ai-chat/tests/agent.test.js` 26 项通过。真实 GUI 最小化、关窗、30 分钟弹窗和远端模型未实测。详见[验收记录](specs/2026-12-27-ai-chat-long-running-terminal.md)。

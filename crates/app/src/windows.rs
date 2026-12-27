@@ -61,6 +61,10 @@ pub fn app_quitting() -> bool {
     QUITTING.load(Ordering::SeqCst)
 }
 
+static BUSY_UPDATE: AtomicBool = AtomicBool::new(false);
+pub fn mark_update_busy(busy: bool) { BUSY_UPDATE.store(busy, Ordering::SeqCst); }
+pub fn update_busy() -> bool { BUSY_UPDATE.load(Ordering::SeqCst) }
+
 /// 预览窗口的尺寸（逻辑像素）。
 const PREVIEW_W: f64 = 640.0;
 const PREVIEW_H: f64 = 520.0;
@@ -234,6 +238,7 @@ fn restore_after_park(w: &tauri::WebviewWindow) {
 }
 
 pub fn show_main(app: &AppHandle) {
+    if update_busy() { return; }
     // 截图/取色会话期间不弹搜索框：单实例转发、插件输出等任何来源都不该
     // 在覆盖层打开时把主窗口拉起来（实测会打断截图，还触发窗口约束重算）
     if screenshot_session_active(app) || color_picker_overlay_open(app) {

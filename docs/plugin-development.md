@@ -146,6 +146,8 @@ const got = await efto.pipeline.take(Number(info.payload));   // → { type: 'te
 - **随附插件默认开放**（spec 2026-12-26-bundled-plugin-default-grants）：随 efto 一起分发的
   插件（安装包内置目录里的插件 id）不需要用户手动确认 —— 没有授权记录时直接放行清单声明的
   全部能力。未声明的能力仍然拒绝。判定按 **插件 id**，与根目录无关。
+  用户确认或撤销过后就按下面的摘要 / 撤销规则处理：只有旧摘要记录时要求重新确认，
+  不能回退到默认开放；以新摘要只确认子集时也不会自动补齐其余能力。
 - 授权按 **插件 id + 内容摘要** 保存（`~/.efto/plugin-grants.json`）。**同 id 但内容变了绝不继承旧授权** ——
   升级/被替换后必须重新确认。摘要是清单与源文件的 sha256（跳过隐藏文件与 `node_modules`）。
 - 旧插件（清单里**没写** `permissions` 字段）进入待审状态，设置页给出迁移说明
@@ -156,8 +158,9 @@ const got = await efto.pipeline.take(Number(info.payload));   // → { type: 'te
 - **非交互 CLI 不弹窗、不挂起**：无授权直接返回明确错误并提示去设置页确认或用
   `efto-cli plugin-grant <id> --permissions a,b` 批准。
 - 授权管理：设置 → 插件 的「权限」区块逐项勾选后「确认授权所选范围」/「撤销授权」；
-  CLI 为 `plugin-grant`（无参数列出全部，含 `default_granted` / `revoked` 字段；
-  `--permissions` 批准，`--revoke` 撤销）。随附插件在设置页显示「默认开放」，仍可撤销。
+  CLI 为 `plugin-grant`（无参数列出全部，含 `default_granted` 随附身份、`default_open`
+  此刻实际默认开放、`pending_review` / `revoked` 字段；`--permissions` 批准，`--revoke` 撤销）。
+  随附插件只在从未留下记录时显示「默认开放」，仍可撤销；待审时提供确认入口。
 - 不受控的通道（明确列出）：DB / KV、`efto.output`、`notify`、`ui.showUI` / `ipcMessage` /
   `postMessage`、`module.resolve`、`search.setItems`、`broadcast`、`getPath` 等 —— 这些默认放行，
   其中的原生能力（exec / node / python / hosts / 文件读写 / AI）**已经**按上表受控。
@@ -688,6 +691,10 @@ $env:EFTO_PLUGIN_DIRS = "D:\my-plugins"
 `plugin-run` 会启动插件后端、投递一次 `onPluginEnter`、等待 400ms 收集事件，然后打印能力调用回显
 （`[notify]` / `[copy]` / `[ui-msg:xxx]`）与错误，非零退出码表示有 `Error` 事件——可直接接进 CI。
 
+异步能力没有显式期限时，看门狗默认等待上限为两分钟（`DEFAULT_CAP_TIMEOUT_MS = 120_000`）；请求自带
+`timeoutMs` / `timeout_ms` / `timeoutSecs` / `timeout_secs` 时沿用其期限与既有余量。该默认值与 CLI 的
+`--wait-ms`（收集总时长）及 `--timeout-ms` 无关。连续执行 JS 的默认上限仍是三秒，空闲等待不计入。
+
 - 异步链路（`efto.node.run` / `efto.ai.chat`）默认等不到结果，用 `--wait-ms N` 放大预算；
   `--json` 输出 `{ok, running, events, logs, lines, errors, stopped, enter_error, flush_error}`，
   适合脚本断言。插件 `console.*` 走事件通道，`--json` 里落在 `logs`（顺带在 `events` 里）；
@@ -758,11 +765,11 @@ powershell -ExecutionPolicy Bypass -File scripts/package-plugins.ps1 -Only times
 
 ### AI 对话中的 Agent
 
-在 AI 对话输入框旁开启 **Agent**。默认关闭，切换模式前请先发送或移除已有附件。可输入「列出下载目录里的 CSV 文件，用 Python 统计每个文件的行数」。每次执行前核对宿主窗口中的目的、工作目录、解释器和完整命令。只读命令也需确认。拒绝会结束本次任务。
+AI 对话每次新窗口默认进入 **Agent**。输入框旁的切换只影响当前窗口，不保存偏好；重开窗口、刷新或恢复旧历史都从 Agent 开始。切回普通聊天前请先发送或移除已有附件。可输入「列出下载目录里的 CSV 文件，用 Python 统计每个文件的行数」。每次执行前核对宿主窗口中的目的、工作目录、解释器和完整命令。只读命令也需确认。拒绝会结束本次任务。
 
 模型只有 `terminal` 一个工具，Windows 使用 PowerShell 7 的 pwsh，macOS/Linux 使用 bash。每次从主目录重新启动。可用现有解释器执行内联脚本，配置的 Node/Python 路径会作为环境信息发送给模型。终端命令仍可访问网络。批准后，命令以当前用户权限运行，标准输出和错误会发送给模型。请勿批准可能泄露隐私或超出预期范围的命令。
 
-仅 GUI 的 ai-chat 主脚本可用 `efto.terminal`。同步 `begin()` 返回任务 id、平台、shell、本地附件支持标记 localAttachments 和已配置的解释器路径，替换旧任务。`run({id,command,purpose,attachments?})` 每次独立确认，返回 Promise，结果含 code、stdout、stderr、truncated。`stop(id)` 取消对应任务。命令最多 24,000 字节，等待确认最多 120 秒，执行最多 60 秒，两个输出流各回传最多 8,000 字符，每次提问最多 12 条命令。模型单轮最多 300 秒，需能遵循 JSON 格式。终端记录可在回答中展开查看，重新加载后清除。
+仅 GUI 的 ai-chat 主脚本可用 `efto.terminal`。同步 `begin()` 返回任务 id、平台、shell、本地附件支持标记 localAttachments 和已配置的解释器路径，替换旧任务。`run({id,command,purpose,attachments?}, onProgress?)` 每次独立确认，返回 Promise，结果含 code、stdout、stderr、truncated。`stop(id)` 取消对应任务。命令最多 24,000 字节，等待确认最多 120 秒，每 30 分钟请求续时，两个输出流各回传最多 8,000 字符，每次提问最多 12 条命令。模型单轮最多 300 秒，需能遵循 JSON 格式。执行满 5 秒后，`onProgress` 约每秒收到 `{elapsed,stdout,stderr,truncated}`，elapsed 单位为秒，两路输出为累计快照。60 秒后继续执行。续时等待期间命令仍运行，120 秒未批准即停止。终端记录可在回答中展开查看，重新加载后清除。
 
 在启动器输入 `ai 你的问题` 并回车，AI 对话会沿用当前会话、模型和模式，直接发送问题。只输入 `ai` 时打开窗口。划词动作仍只预填。正在回复、输入框有草稿或已附加文件时，问题会单独列出，可选择「单独发送」或「取消」。未配置模型时保留问题并提示配置。
 
@@ -772,7 +779,7 @@ Agent 可直接展示模型返回的 Markdown，包括从普通聊天切换后�
 
 ### Agent 本地附件
 
-先开启 **Agent**，再选择或拖入图片和文档，也可以粘贴剪贴板位图。每条最多 4 张图片和 3 份文档。标有「本地」的附件只保留文件引用，不送到云端 OCR 或视觉接口。只发送附件时，模型会先收到询问用途的提示，附件保留在输入区供下一条指令使用。临时图片或原文件被移动或删除后需重新添加。
+默认 Agent 下直接选择或拖入图片和文档，也可以粘贴剪贴板位图。每条最多 4 张图片和 3 份文档。标有「本地」的附件只保留文件引用，不送到云端 OCR 或视觉接口。只发送附件时，模型会先收到询问用途的提示，附件保留在输入区供下一条指令使用。临时图片或原文件被移动或删除后需重新添加。要使用普通读图或云端 OCR，先移除本地附件并手动切回普通聊天。
 
 模型根据附件编号、类型、扩展名和任务选择本机工具或内联脚本。例如添加 PDF 后输入「统计每页字数，只输出页码和字数」。本地路径通过子进程环境变量传递，如 bash 中的 `"$EFTO_ATTACHMENT_1"` 或 pwsh 中的 `$env:EFTO_ATTACHMENT_1`。确认窗口会列出本次绑定的所有路径和完整命令。每次批准仅对本次命令有效。
 
@@ -797,3 +804,7 @@ Agent 可直接展示模型返回的 Markdown，包括从普通聊天切换后�
 ### 输出行与一次性引用
 
 将本次 offer 返回的 id 作为 copy 行的 offerId。用户主动请求下一步时可给首行加 openNext: true，自动打开菜单。普通行不带引用，按 Tab 不参与传递。过期或来源不符时重新提交。翻译通过专用窗口确认，普通输入不会触发授权。
+
+### 官方插件版本
+
+已纳管插件按自己的稳定版本号判断升级。修改插件内容或权限后应提升插件版本，并保证压缩包根目录包含 `efto-plugin.json`。主程序版本相同也可单独升级。宿主在暂存时核对兼容性、声明权限和内容摘要。新增权限必须确认，撤销状态不会因更新恢复。自定义源仍走原有插件来源流程，SDK 接口不变。

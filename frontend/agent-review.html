@@ -36,7 +36,13 @@
   }
   get('deny').onclick = () => decide(false);
   document.onkeydown = e => { if (e.key === 'Escape') decide(false); };
-  review(null).then(({purpose, plan}) => {
+  review(null).then(({purpose, plan, renew}) => {
+    if (renew) {
+      document.querySelector('h1').textContent = '终端命令仍在运行，是否继续？';
+      document.querySelector('body > div').textContent = '等待期间命令继续执行。120 秒未确认或关闭此窗口将停止进程，已完成的操作不会撤销。';
+      get('allow').textContent = '继续 30 分钟';
+      get('deny').textContent = '停止命令';
+    }
     get('purpose').textContent = purpose;
     get('location').textContent = plan.program + ' · 工作目录 ' + plan.cwd;
     if (plan.attachments && plan.attachments.length) {

@@ -84,6 +84,8 @@ pub struct AppData {
     /// 随 efto 附带的插件 id 集合（默认开放其声明范围，见 spec 2026-12-26-bundled-plugin-default-grants）。
     /// 进程内缓存：内置目录随安装包走，不随运行变化（`None` 表示还没扫过）。
     bundled_ids: Mutex<Option<Vec<String>>>,
+    #[cfg(test)]
+    pub test_bundled_dir: Mutex<Option<std::path::PathBuf>>,
     /// 跨插件显式传递的待领取引用（一次性，60 秒有效）。
     pub pipeline: Mutex<efto_core::plugins::pipeline::OfferBoard>,
     /// 挂起的 `efto.pipeline.take`（等用户选定接收方）。
@@ -214,6 +216,8 @@ impl AppData {
             plugin_grants: Mutex::new(grants),
             grant_digests: Mutex::new(std::collections::HashMap::new()),
             bundled_ids: Mutex::new(None),
+            #[cfg(test)]
+            test_bundled_dir: Mutex::new(None),
             pipeline: Mutex::new(efto_core::plugins::pipeline::OfferBoard::new()),
             pipeline_take: Mutex::new(None),
             result_prefs: Mutex::new(efto_core::result_prefs::ResultPrefs::load(
@@ -480,9 +484,31 @@ impl AppData {
             }
         };
         let digest = self.grant_digest(plugin, &root);
-        let default_open = self.is_bundled_plugin(plugin);
+        let bundled = efto_core::config::Settings::bundled_plugin_dir();
+        #[cfg(test)]
+        let bundled = self.test_bundled_dir.lock().clone().or(bundled);
+        let default_open = self.is_bundled_plugin(plugin)
+            && bundled.is_some_and(|dir| {
+                let installed = dir.join(plugin);
+                !crate::update_apply::is_link(&dir) && !crate::update_apply::is_link(&installed)
+                    && installed.canonicalize().is_ok_and(|p| p == root)
+            });
+        // One receipt snapshot for both gates. Do not hold the grants lock during disk I/O.
+        let state = crate::official_update::read_state(&crate::official_update::root())?;
+        let receipt = state.receipts.iter().find(|r| r.id.eq_ignore_ascii_case(plugin)
+            && !crate::update_apply::is_link(std::path::Path::new(&r.installed_path))
+            && std::path::Path::new(&r.installed_path).canonicalize().is_ok_and(|p| p == root));
+        let pending = receipt.and_then(|r| r.pending_grant.as_ref().filter(|g| g.digest != r.digest));
+        let confirmed = receipt.and_then(|r| r.approved.as_ref().filter(|g| g.digest == r.digest));
+        let enum_strings = |xs: &[String]| xs.iter().filter_map(|p| efto_core::plugins::Permission::parse(p).ok()).collect::<Vec<_>>();
+        let pending_raw = pending.as_ref().map(|g| (g.digest.clone(), enum_strings(&g.declared)));
+        let confirmed_raw = confirmed.as_ref().map(|g| (g.digest.clone(), enum_strings(&g.declared), enum_strings(&g.granted)));
+        let pending_view = pending_raw.as_ref().map(|(d,p)| (d.as_str(), p.as_slice()));
+        let confirmed_view = confirmed_raw.as_ref().map(|(d,p,g)| (d.as_str(), p.as_slice(), g.as_slice()));
         let grants = self.plugin_grants.lock();
-        let v = grants.verdict_with_default(plugin, &digest, &declared, perm, default_open);
+        let v = if receipt.is_some() {
+            grants.verdict_for_official(plugin, &digest, &declared, perm, pending_view, confirmed_view, default_open)
+        } else { grants.verdict_with_default(plugin, &digest, &declared, perm, default_open) };
         if v.is_allowed() {
             Ok(())
         } else {
@@ -726,9 +752,22 @@ impl AppData {
 
     /// 把脏的插件数据落盘（pump 与退出时都会调用）。
     pub fn flush_stores(&self) {
-        if let Err(e) = self.stores.lock().flush_all() {
+        if let Err(e) = self.flush_stores_checked() {
             tracing::error!("插件数据落盘失败: {e}");
         }
+    }
+
+    pub fn flush_stores_checked(&self) -> Result<(), String> {
+        self.stores.lock().flush_all().map_err(|e| e.to_string())
+    }
+
+    /// Reload authorization after a confirmed update committed its file. Until this happens
+    /// the old in-memory snapshot stays fail-closed against new capabilities.
+    pub(crate) fn reload_grants_from_disk(&self) -> Result<(), String> {
+        let disk = efto_core::plugins::grants::GrantsFile::load_checked(&Self::grants_path())?;
+        *self.plugin_grants.lock() = disk;
+        self.invalidate_grant_digest(None);
+        Ok(())
     }
 }
 

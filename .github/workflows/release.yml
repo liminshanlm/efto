@@ -26,6 +26,8 @@ permissions:
 jobs:
   windows-x64:
     runs-on: windows-latest
+    env:
+      EFTO_UPDATE_PUBLIC_KEYS: ${{ vars.EFTO_UPDATE_PUBLIC_KEYS }}
     steps:
       - uses: actions/checkout@v4
 
@@ -100,7 +102,15 @@ jobs:
       - name: Build exe + NSIS installer
         shell: pwsh
         working-directory: crates/app
-        run: npx -y "@tauri-apps/cli@2" build --bundles nsis
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ steps.ver.outputs.v }}'
+          $cliArgs = @('build', '--features', 'official-update', '--bundles', 'nsis')
+          # Without a trusted public key no release can accept updates, including this installer's
+          # unsigned manifest. Do not embed an installer hook into an unsigned fallback artifact.
+          if (-not $env:EFTO_UPDATE_PUBLIC_KEYS) { $cliArgs += '--config', '{"bundle":{"windows":{"nsis":{"installerHooks":null}}}}' }
+          npx -y "@tauri-apps/cli@2" @cliArgs
+          if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed' }
 
       - name: Package portable zip
         shell: pwsh
@@ -120,6 +130,7 @@ jobs:
           if (-not $cli) { throw 'efto-cli.exe not found under target/release (build it before tauri build)' }
           Copy-Item -LiteralPath $cli -Destination $stage
           Copy-Item -Path 'plugins/*' -Destination "$stage/plugins" -Recurse -Force
+          Copy-Item -LiteralPath 'scripts/write-install-receipt.ps1' -Destination $stage
           Copy-Item -LiteralPath 'LICENSE' -Destination $stage
           if (Test-Path 'THIRD_PARTY_LICENSES.md') {
             Copy-Item -LiteralPath 'THIRD_PARTY_LICENSES.md' -Destination $stage
@@ -127,22 +138,62 @@ jobs:
           if (Test-Path 'licenses') {
             Copy-Item -LiteralPath 'licenses' -Destination $stage -Recurse -Force
           }
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist/efto-$v-windows-x64-portable.zip"
 
       - name: Package plugin zips
         shell: pwsh
         run: powershell -ExecutionPolicy Bypass -File scripts/package-plugins.ps1 -OutDir dist/plugins
 
+      - name: Check official update packaging inputs
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $v = '${{ steps.ver.outputs.v }}'
+          $stage = "dist/efto-$v"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts/write-install-receipt.ps1 -Root $stage -Format portable-zip -Scope portable -Version $v
+          if ($LASTEXITCODE -ne 0) { throw 'portable provenance receipt failed' }
+          $archive = "dist/efto-$v-windows-x64-portable.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $archive -Force
+          if (-not $env:EFTO_UPDATE_PUBLIC_KEYS) {
+            # The CI build still produces ordinary artifacts; it cannot verify installs until
+            # maintainers publish a signed opt-in build with the public key compiled in.
+            Write-Host 'No EFTO_UPDATE_PUBLIC_KEYS configured; official update installation stays disabled.'
+          }
       - name: Collect installer
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $setup = Get-ChildItem -Path 'target/release/bundle/nsis/*.exe', 'crates/app/target/release/bundle/nsis/*.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $setup) { throw 'NSIS installer not found under target/release/bundle/nsis' }
-          Copy-Item -LiteralPath $setup.FullName -Destination 'dist'
+          $v = '${{ steps.ver.outputs.v }}'
+          Copy-Item -LiteralPath $setup.FullName -Destination "dist/efto_${v}_x64-setup.exe"
           Get-ChildItem -Path 'dist' -Recurse -File | ForEach-Object {
             Write-Host ("{0}  {1:N1} MB" -f $_.FullName, ($_.Length / 1MB))
           }
+
+      - name: Generate unsigned update manifest (does not publish)
+        if: ${{ vars.EFTO_UPDATE_PUBLIC_KEYS != '' }}
+        env:
+          EFTO_UPDATE_PUBLIC_KEYS: ${{ vars.EFTO_UPDATE_PUBLIC_KEYS }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifest = Get-Content crates/app/tauri.conf.json -Raw | ConvertFrom-Json
+          $tag = "v$($manifest.version)"
+          if (-not $env:EFTO_UPDATE_PUBLIC_KEYS) { throw 'Update public keys are required' }
+          if ($env:EFTO_UPDATE_PRIVATE_KEY) { throw 'Production signing keys are forbidden in GitHub jobs' }
+          $notes = @'
+          See the release notes on GitHub for changes and upgrade notes.
+          '@
+          # Use a clean staging directory for the exact assets indexed by this dry-run manifest.
+          $out = 'dist/official-update-manifest'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item -LiteralPath "dist/efto_$($manifest.version)_x64-setup.exe" -Destination "$out/efto_$($manifest.version)_x64-setup.exe"
+          Copy-Item "dist/efto-$($manifest.version)-windows-x64-portable.zip" "$out/efto-$($manifest.version)-windows-x64-portable.zip"
+          cargo build --release -p efto-app --offline --features official-update --bin efto-official-update
+          if ($LASTEXITCODE -ne 0) { throw 'update tool build failed' }
+          & target/release/efto-official-update.exe manifest --dist $out --plugin-dirs dist/plugins --version $manifest.version --notes-text $notes
+          if ($LASTEXITCODE -ne 0) { throw 'update manifest generation failed' }
+          Write-Host 'Manifest is unsigned and not an install authorization; maintainer must review and sign offline.'
 
       - uses: actions/upload-artifact@v4
         with:
@@ -239,9 +290,12 @@ jobs:
         with:
           tag_name: v${{ steps.ver.outputs.v }}
           name: efto v${{ steps.ver.outputs.v }}
+          # A signed channel must stay in draft until the maintainer adds the offline signature.
+          draft: ${{ vars.EFTO_UPDATE_PUBLIC_KEYS != '' }}
           generate_release_notes: true
           files: |
             dist/*.zip
             dist/plugins/*.zip
             dist/*.exe
             dist/*.dmg
+            dist/official-update-manifest/efto-update.json

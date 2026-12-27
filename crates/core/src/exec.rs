@@ -555,6 +555,13 @@ impl AgentTerminal {
     }
 
     pub fn execute(self, cancel: &AtomicBool) -> Result<RunOk, ExecError> {
+        self.execute_live(cancel, AgentOutput::default())
+    }
+    pub fn execute_live(
+        self,
+        cancel: &AtomicBool,
+        output: AgentOutput,
+    ) -> Result<RunOk, ExecError> {
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(self.cwd);
         for i in 1..=7 {
@@ -576,13 +583,68 @@ impl AgentTerminal {
         if cancel.load(Ordering::Acquire) {
             return Err(ExecError::Cancelled);
         }
-        collect_process(cmd, Duration::from_secs(60), Some(cancel), 0, true)
+        collect_inner(cmd, None, Some(cancel), 0, true, Some(output))
     }
 }
 
 #[cfg(test)]
 mod terminal_tests {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn agent_stop_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"& pwsh -NoProfile -Command 'Set-Content ready yes; Start-Sleep 2; Set-Content late yes'"#;
+        let plan = AgentTerminal::prepare(script, dir.path().to_owned()).unwrap();
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| plan.execute(&stop));
+            let start = Instant::now();
+            while !dir.path().join("ready").exists() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            stop.store(true, Ordering::Release);
+            assert!(dir.path().join("ready").exists());
+            assert!(matches!(worker.join().unwrap(), Err(ExecError::Cancelled)));
+        });
+        std::thread::sleep(Duration::from_millis(2200));
+        assert!(!dir.path().join("late").exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn agent_large_output_and_exit() {
+        let script = "[Console]::Write(('x' * 1100000)); [Console]::Error.Write('problem'); exit 3";
+        let result = AgentTerminal::prepare(script, std::env::temp_dir())
+            .unwrap()
+            .execute(&AtomicBool::new(false))
+            .unwrap();
+        assert!(result.truncated);
+        assert_eq!(result.stdout.len(), MAX_OUTPUT);
+        assert_eq!(result.code, 3);
+        assert_eq!(result.stderr, "problem");
+    }
+
+    #[test]
+    #[ignore = "real 62 second terminal probe"]
+    fn agent_long_output() {
+        let out = AgentOutput::default();
+        let preview = out.clone();
+        let script = if cfg!(windows) {
+            "echo start; Start-Sleep 62; echo end"
+        } else {
+            "echo start; sleep 62; echo end"
+        };
+        let plan = AgentTerminal::prepare(script, std::env::temp_dir()).unwrap();
+        let worker =
+            std::thread::spawn(move || plan.execute_live(&AtomicBool::new(false), out).unwrap());
+        std::thread::sleep(Duration::from_secs(6));
+        assert!(preview.snapshot()[0].contains("start"));
+        let result = worker.join().unwrap();
+        assert_eq!(result.code, 0);
+        assert_eq!(result.stdout.matches("end").count(), 1);
+    }
+
     #[cfg(unix)]
     #[test]
     fn agent_attachment_paths_are_data_not_shell_code() {
@@ -591,15 +653,26 @@ mod terminal_tests {
         let image = dir.path().join("图片 1.png");
         std::fs::write(&doc, "hello").unwrap();
         std::fs::write(&image, b"\x89PNG\r\n\x1a\n").unwrap();
-        let prepare = || AgentTerminal::prepare(
-            r#"cat "$EFTO_ATTACHMENT_1"; wc -c < "$EFTO_ATTACHMENT_2""#, dir.path().into()
-        ).unwrap();
-        let plan = prepare().with_attachments(vec![doc.clone(), image]).unwrap();
+        let prepare = || {
+            AgentTerminal::prepare(
+                r#"cat "$EFTO_ATTACHMENT_1"; wc -c < "$EFTO_ATTACHMENT_2""#,
+                dir.path().into(),
+            )
+            .unwrap()
+        };
+        let plan = prepare()
+            .with_attachments(vec![doc.clone(), image])
+            .unwrap();
         assert_eq!(plan.preview()["attachments"][0], doc.to_str().unwrap());
         let result = plan.execute(&AtomicBool::new(false)).unwrap();
         assert_eq!(result.code, 0);
-        assert_eq!(result.stdout.split_whitespace().collect::<String>(), "hello8");
-        assert!(prepare().with_attachments(vec![dir.path().join("missing")]).is_err());
+        assert_eq!(
+            result.stdout.split_whitespace().collect::<String>(),
+            "hello8"
+        );
+        assert!(prepare()
+            .with_attachments(vec![dir.path().join("missing")])
+            .is_err());
         assert!(prepare().with_attachments(vec![doc; 8]).is_err());
     }
 
@@ -636,21 +709,28 @@ mod terminal_tests {
             cmd
         };
         let timeout = Duration::from_millis(50);
-        assert!(matches!(collect_process(sleep(), timeout, None, 0, true), Err(ExecError::Timeout(_))));
+        assert!(matches!(
+            collect_process(sleep(), timeout, None, 0, true),
+            Err(ExecError::Timeout(_))
+        ));
         let cancel = AtomicBool::new(false);
         std::thread::scope(|s| {
             s.spawn(|| {
                 std::thread::sleep(timeout);
                 cancel.store(true, Ordering::Release);
             });
-            assert!(matches!(collect_process(sleep(), Duration::from_secs(2), Some(&cancel), 0, true), Err(ExecError::Cancelled)));
+            assert!(matches!(
+                collect_process(sleep(), Duration::from_secs(2), Some(&cancel), 0, true),
+                Err(ExecError::Cancelled)
+            ));
         });
         let r = AgentTerminal::prepare("head -c 1100000 /dev/zero", std::env::temp_dir())
-            .unwrap().execute(&AtomicBool::new(false)).unwrap();
+            .unwrap()
+            .execute(&AtomicBool::new(false))
+            .unwrap();
         assert!(r.truncated);
         assert_eq!(r.stdout.len(), MAX_OUTPUT);
     }
-
 }
 
 /// 启动子进程并收集输出：stdin 关闭、stdout/stderr 各截断到 [`MAX_OUTPUT`]、
@@ -667,12 +747,83 @@ fn spawn_and_collect(
     collect_process(cmd, timeout, cancel, max_lines, false)
 }
 
+#[derive(Clone, Default)]
+pub struct AgentOutput(std::sync::Arc<std::sync::Mutex<[Vec<u8>; 2]>>);
+impl AgentOutput {
+    pub fn snapshot(&self) -> [String; 2] {
+        let bytes = self.0.lock().unwrap().clone();
+        bytes.map(|b| decode_os_bytes(&b))
+    }
+    fn drain(&self, mut pipe: impl Read, index: usize) -> (Vec<u8>, bool) {
+        let mut bytes = Vec::new();
+        let mut buf = [0; 8192];
+        let mut cut = false;
+        loop {
+            match pipe.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let save = n.min(MAX_OUTPUT - bytes.len());
+                    cut |= save < n;
+                    // Enough UTF-8 for the 8000-character preview and one truncation sentinel.
+                    let show = n.min((8001usize * 4).saturating_sub(bytes.len()));
+                    if show > 0 {
+                        self.0.lock().unwrap()[index].extend_from_slice(&buf[..show]);
+                    }
+                    bytes.extend_from_slice(&buf[..save]);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    cut = true;
+                    break;
+                }
+            }
+        }
+        (bytes, cut)
+    }
+}
+
+#[cfg(windows)]
+fn agent_job(child: &std::process::Child) -> std::io::Result<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::JobObjects::*;
+    unsafe {
+        let h = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if h.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let job = OwnedHandle::from_raw_handle(h);
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if SetInformationJobObject(
+            h,
+            JobObjectExtendedLimitInformation,
+            std::ptr::addr_of!(info).cast(),
+            std::mem::size_of_val(&info) as u32,
+        ) == 0
+            || AssignProcessToJobObject(h, child.as_raw_handle()) == 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(job)
+    }
+}
+
 fn collect_process(
-    mut cmd: Command,
+    cmd: Command,
     timeout: Duration,
     cancel: Option<&AtomicBool>,
     max_lines: usize,
     agent: bool,
+) -> Result<RunOk, ExecError> {
+    collect_inner(cmd, Some(timeout), cancel, max_lines, agent, None)
+}
+fn collect_inner(
+    mut cmd: Command,
+    timeout: Option<Duration>,
+    cancel: Option<&AtomicBool>,
+    max_lines: usize,
+    agent: bool,
+    live: Option<AgentOutput>,
 ) -> Result<RunOk, ExecError> {
     #[cfg(unix)]
     if agent {
@@ -714,18 +865,36 @@ fn collect_process(
         let _ = child.kill();
         let _ = child.wait();
     };
+    #[cfg(windows)]
+    let _job = if agent {
+        Some(agent_job(&child).map_err(|e| {
+            terminate(&mut child);
+            ExecError::Spawn(e.to_string())
+        })?)
+    } else {
+        None
+    };
     let mut so = child.stdout.take().expect("stdout piped");
     let mut se = child.stderr.take().expect("stderr piped");
     let reached = std::sync::Arc::new(AtomicBool::new(false));
-    let t1 = {
-        let reached = reached.clone();
-        std::thread::spawn(move || read_capped_lines(&mut so, MAX_OUTPUT, max_lines, &reached))
-    };
-    let t2 = std::thread::spawn(move || read_capped(&mut se, MAX_OUTPUT));
+    let (t1, t2) = if let Some(out) = live {
+        let err = out.clone();
+        (
+            std::thread::spawn(move || out.drain(so, 0)),
+            std::thread::spawn(move || err.drain(se, 1)),
+        )
+    } else {
+        let t1 = {
+            let reached = reached.clone();
+            std::thread::spawn(move || read_capped_lines(&mut so, MAX_OUTPUT, max_lines, &reached))
+        };
+        let t2 = std::thread::spawn(move || read_capped(&mut se, MAX_OUTPUT));
 
-    let deadline = Instant::now() + timeout;
+        (t1, t2)
+    };
+    let started = Instant::now();
     let mut code: Option<i32> = None;
-    while Instant::now() < deadline {
+    while timeout.is_none_or(|limit| started.elapsed() < limit) {
         if let Some(c) = cancel {
             if c.load(Ordering::Relaxed) {
                 terminate(&mut child);
@@ -759,7 +928,7 @@ fn collect_process(
                 code = Some(st.code().unwrap_or(-1));
                 break;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(if agent { 40 } else { 5 })),
             Err(e) => return Err(ExecError::Spawn(e.to_string())),
         }
     }
@@ -772,7 +941,7 @@ fn collect_process(
                 let _ = t1.join();
                 let _ = t2.join();
             }
-            return Err(ExecError::Timeout(timeout));
+            return Err(ExecError::Timeout(timeout.unwrap()));
         }
     };
 
@@ -781,10 +950,10 @@ fn collect_process(
             if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
                 return Err(ExecError::Cancelled);
             }
-            if Instant::now() >= deadline {
-                return Err(ExecError::Timeout(timeout));
+            if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+                return Err(ExecError::Timeout(timeout.unwrap()));
             }
-            std::thread::sleep(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(if agent { 40 } else { 5 }));
         }
     }
     let (out_bytes, out_cut) = t1

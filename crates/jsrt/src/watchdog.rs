@@ -6,7 +6,7 @@
 //!   等待事件（空闲 UI、等用户输入）不在执行里，不计时。
 //! - **旧计时器不得终止下一次调用**：计时器醒来先比对"当前代次是否仍是自己领的那个"，
 //!   不是就什么也不做。
-//! - 能力请求（异步能力调用）独立限时：默认 30 秒；请求里带了明确期限
+//! - 能力请求（异步能力调用）独立限时：默认 2 分钟；请求里带了明确期限
 //!   （`timeoutMs` / `timeoutSecs` / `timeout_ms`）就沿用它的期限。超时后向插件回
 //!   `Reply{ok:false}` 拒绝请求，并把该 id 记入作废集合，**迟到结果按 id 丢弃**
 //!   （不宣称撤销外部副作用）。
@@ -23,8 +23,8 @@ use serde_json::Value;
 
 /// 默认连续执行超时（毫秒）。
 pub const DEFAULT_EXEC_TIMEOUT_MS: u64 = 3000;
-/// 默认能力请求超时（毫秒）。
-pub const DEFAULT_CAP_TIMEOUT_MS: u64 = 30_000;
+/// 默认异步能力请求等待上限（毫秒）：两分钟。与连续执行上限独立。
+pub const DEFAULT_CAP_TIMEOUT_MS: u64 = 120_000;
 /// 调度线程一次最长睡眠（毫秒）：保证新任务能被及时接上。
 const TICK_MS: u64 = 50;
 
@@ -55,6 +55,7 @@ enum Job {
     },
     Cap {
         deadline: Instant,
+        wait_ms: u64,
         plugin: String,
         id: u64,
         shared: Arc<crate::bridge::PluginShared>,
@@ -134,7 +135,7 @@ static SCHEDULER: Lazy<Sender<Job>> = Lazy::new(|| {
             shared.terminate_execution();
         }
         Job::Cap {
-            plugin, id, shared, ..
+            plugin, id, shared, wait_ms, ..
         } => {
             if shared.expire_capability_call(id) {
                 tracing::warn!("插件 {plugin} 能力调用 #{id} 等待超时，已拒绝并丢弃迟到结果");
@@ -144,10 +145,7 @@ static SCHEDULER: Lazy<Sender<Job>> = Lazy::new(|| {
                 let _ = shared.inbound.send(crate::ipc::HostEvent::Reply {
                     id,
                     ok: false,
-                    result: Value::String(format!(
-                        "能力调用等待超时（看门狗：{}ms）",
-                        DEFAULT_CAP_TIMEOUT_MS
-                    )),
+                    result: Value::String(capability_timeout_message(wait_ms)),
                 });
             }
         }
@@ -182,8 +180,10 @@ pub fn finish_exec(shared: &Arc<crate::bridge::PluginShared>) -> ExecOutcome {
 pub fn arm_capability(shared: &Arc<crate::bridge::PluginShared>, id: u64, timeout: Duration) {
     shared.track_capability(id);
     let deadline = Instant::now() + timeout;
+    let wait_ms = timeout.as_millis().min(u128::from(u64::MAX)) as u64;
     let _ = SCHEDULER.send(Job::Cap {
         deadline,
+        wait_ms,
         plugin: shared.plugin_id.clone(),
         id,
         shared: shared.clone(),
@@ -193,7 +193,7 @@ pub fn arm_capability(shared: &Arc<crate::bridge::PluginShared>, id: u64, timeou
 /// 从请求参数里取明确期限（`timeoutMs` / `timeout_ms` / `timeoutSecs`），没有就用默认值。
 ///
 /// 约定：带明确期限的请求沿用它的期限（再留 2 秒余量让宿主自己先报错）；
-/// 否则用默认 30 秒。上限 10 分钟，避免一个坏参数把请求无限期挂住。
+/// 否则用默认 2 分钟。上限 10 分钟，避免一个坏参数把请求无限期挂住。
 pub fn capability_timeout(args: &[Value]) -> Duration {
     let ms = args.first().and_then(|v| v.as_object()).and_then(|o| {
         // 毫秒字段优先（efto.exec 的 timeoutMs）；秒字段允许小数（efto.ai.chat 的 timeoutSecs）
@@ -211,6 +211,11 @@ pub fn capability_timeout(args: &[Value]) -> Duration {
         Some(ms) if ms > 0 => Duration::from_millis(ms.saturating_add(2000).min(600_000)),
         _ => Duration::from_millis(DEFAULT_CAP_TIMEOUT_MS),
     }
+}
+
+/// 超时拒绝文案使用该请求实际采用的期限，不是另一项连续执行的上限。
+fn capability_timeout_message(wait_ms: u64) -> String {
+    format!("能力调用等待超时（看门狗：{wait_ms}ms）")
 }
 
 /// 一个插件实例的看门狗状态（随 `PluginShared` 一起存活）。
@@ -236,7 +241,7 @@ pub struct WatchdogState {
 }
 
 impl WatchdogState {
-    /// 新建看门狗状态：默认连续执行 3 秒、能力请求 30 秒。
+    /// 新建看门狗状态：默认连续执行 3 秒、异步能力等待 2 分钟。
     pub fn new() -> Self {
         let s = Self::default();
         s.exec_timeout_ms
@@ -363,6 +368,8 @@ mod tests {
 
     #[test]
     fn capability_timeout_uses_default_or_explicit() {
+        assert_eq!(DEFAULT_EXEC_TIMEOUT_MS, 3000);
+        assert_eq!(DEFAULT_CAP_TIMEOUT_MS, 120_000);
         assert_eq!(
             capability_timeout(&[]),
             Duration::from_millis(DEFAULT_CAP_TIMEOUT_MS)
@@ -392,6 +399,24 @@ mod tests {
             capability_timeout(&[serde_json::json!({"timeoutMs": 9_999_999})]),
             Duration::from_millis(600_000)
         );
+        // 默认只补没有有效期限的请求；显式短期限、下划线别名和负秒不被改写。
+        assert_eq!(
+            capability_timeout(&[serde_json::json!({"timeout_ms": 250})]),
+            Duration::from_millis(2250)
+        );
+        assert_eq!(
+            capability_timeout(&[serde_json::json!({"timeout_secs": 0.25})]),
+            Duration::from_millis(2250)
+        );
+        assert_eq!(
+            capability_timeout(&[serde_json::json!({"timeoutSecs": -1})]),
+            Duration::from_millis(DEFAULT_CAP_TIMEOUT_MS)
+        );
+        // 拒绝原因描述本次请求的等待上限，而不是默认连续执行上限。
+        assert!(capability_timeout_message(DEFAULT_CAP_TIMEOUT_MS).contains("120000ms"));
+        assert!(capability_timeout_message(2250).contains("2250ms"));
+        let w = WatchdogState::new();
+        assert_eq!(w.exec_timeout().as_millis(), 3000);
     }
 
     #[test]

@@ -28,6 +28,13 @@ fn allow_foreground() {}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some(efto_app::update_apply::ROLLBACK_ARG) {
+        std::process::exit(efto_app::update_apply::apply_main(args.get(2).map(String::as_str).unwrap_or(""), true, args.iter().any(|a| a == efto_app::update_apply::LAUNCH_ARG), args.iter().any(|a| a == efto_app::update_apply::RECOVER_ARG)));
+    }
+    // Update helpers do not start a GUI and never acquire elevated rights themselves.
+    if args.get(1).map(String::as_str) == Some(efto_app::update_apply::APPLY_ARG) {
+        std::process::exit(efto_app::update_apply::apply_main(args.get(2).map(String::as_str).unwrap_or(""), false, args.iter().any(|a| a == efto_app::update_apply::LAUNCH_ARG), args.iter().any(|a| a == efto_app::update_apply::RECOVER_ARG)));
+    }
     // 旧的 `efto.exe cli ...` 已随控制台通道迁到 efto-cli.exe：这里明确失败，
     // 不能"忽略参数直接起 GUI"——脚本会既不报错也拿不到输出，比报错更难查。
     // GUI 子系统没有 stdout，所以提示往 stderr 写，退出码用 2（用法错误）。

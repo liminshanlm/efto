@@ -483,7 +483,7 @@ fn host_call_async_inner(
     let inbound = shared.inbound.clone();
     let plugin = shared.plugin_id.clone();
     crate::pool::bump();
-    // 能力请求独立限时：默认 30 秒，请求带明确期限（timeoutMs/timeoutSecs）就沿用它的期限。
+    // 能力请求独立限时：默认 2 分钟，请求带明确期限（timeoutMs/timeoutSecs）就沿用它的期限。
     // 到点后由看门狗作废该 id 并回拒绝；之后到达的结果按 id 丢弃。
     crate::watchdog::arm_capability(&shared, id, crate::watchdog::capability_timeout(&params));
     let queued = crate::pool::submit(move || {

@@ -185,6 +185,7 @@ test('both readiness orders, active conversation and no web parameters',()=>{
     assert.equal(f.state.streaming.convId,'active');
     const ask=f.events[1].data;
     assert.equal(ask.messages.map(m=>m.content).join(','),'previous,hello');
+    assert.equal(ask.agent,true,'新窗口未手动切换时，搜索直发也应由默认 Agent 发起');
     assert.ok(!('webSearch' in ask) && !('readUrl' in ask));
   }
   assert.doesNotMatch(read('../index.html'),/联网|id="web"/);
@@ -407,4 +408,165 @@ test('models permission failure reaches the UI instead of an empty model list',(
   assert.equal(f.el.modelState.textContent,'模型不可用');
   assert.match(f.el.modelState.title,/尚未授权/);
   assert.match(f.el.hint.textContent,/尚未授权/);
+});
+
+function freshWindow(saved) {
+  const els=Object.create(null), events=[], listeners={};
+  const makeNode=()=>{
+    const classes=new Set(), attrs={}, handlers={};
+    let html='';
+    return {value:'',hidden:false,disabled:false,textContent:'',style:{},children:[],dataset:{},
+      get innerHTML(){return html;},set innerHTML(value){html=String(value);if(!html)this.children=[];},
+      classList:{toggle(name,on){if(on===undefined) on=!classes.has(name);if(on) classes.add(name);else classes.delete(name);},
+        contains(name){return classes.has(name);}},
+      addEventListener(name,fn){handlers[name]=fn;},click(){if(handlers.click)handlers.click({target:this,stopPropagation(){},preventDefault(){}});},
+      setAttribute(name,value){attrs[name]=String(value);},getAttribute(name){return attrs[name];},
+      focus(){},append(...items){this.children.push(...items);},appendChild(item){this.children.push(item);},remove(){},
+      get childElementCount(){return this.children.length;}};
+  };
+  const doc={getElementById:id=>els[id] ||= makeNode(),createElement:makeNode,createDocumentFragment:makeNode,documentElement:{dataset:{}}};
+  const api={document:doc,window:{confirm:()=>{throw Error('不应弹出浏览器原生确认');}},
+    setTimeout(fn){fn();return 0;},clearTimeout(){},
+    efto:{isDarkMode:()=>false,
+      kv:{get:key=>saved.get(key),set:(key,value)=>{saved.set(key,value);return Promise.resolve();}},
+      ipcMessage:(name,data)=>events.push({name,data}),onFileDrag(){},onFileDrop(){},
+      onMessage(name,fn){(listeners[name] ||= []).push(fn);},
+      pickFiles:()=>Promise.reject(Error('不应打开文件对话框')),ai:{models:()=>({models:[{id:'model'}],default:'model'})}}};
+  const source=read('../ui.js'), marker='})();', at=source.lastIndexOf(marker);
+  assert.ok(at>0);
+  vm.runInNewContext(source.slice(0,at)+'globalThis.__windowTest={state,el,addPaths,persistable,saveSoon,send};'+source.slice(at),api);
+  return {ui:api.__windowTest,els,events,listeners};
+}
+
+const flush=()=>new Promise(resolve=>setImmediate(resolve));
+const asks=f=>f.events.filter(e=>e.name==='ask');
+const finish=(f,data)=>f.listeners.done.forEach(fn=>fn(data));
+
+test('a new window starts in Agent without sending or OCR; the choice lasts only for that window',async()=>{
+  const firstScreen=read('../index.html').replace(/<script\b[\s\S]*?<\/script>/gi,'');
+  const button=(id,pattern)=>new RegExp('<button\\b[^>]*\\bid="'+id+'"[^>]*>').exec(firstScreen)?.[0];
+  const agent=button('agent');
+  assert.ok(agent && /\bclass="[^"]*\bon\b[^"]*"/.test(agent) && /\baria-pressed="true"/.test(agent),agent);
+  const pick=button('pick-file');
+  assert.ok(pick && /\btitle="添加本地文档，不上传原文件"/.test(pick),pick);
+  const saved=new Map([['ai-chat.v1',{conversations:[{id:'old',title:'旧会话',messages:[user('旧问题'),{role:'assistant',content:'旧回答'}]}],currentId:'old',model:'model'}]]);
+  // 加载真实 UI 脚本与事件绑定；历史里没有模式字段，不调用模型/终端。
+  const first=freshWindow(saved);
+  await flush();
+  first.listeners.models.forEach(fn=>fn({models:[{id:'model'}],default:'model'}));
+  assert.equal(first.ui.state.agent,true);
+  assert.equal(first.els.agent.getAttribute('aria-pressed'),'true');
+  assert.equal(first.els.agent.classList.contains('on'),true);
+  assert.equal(first.els['pick-file'].title,'添加本地文档，不上传原文件');
+  assert.deepEqual(first.events.map(e=>e.name),['init','takeSearch']);
+  assert.equal(first.ui.state.conversations[0].id,'old');
+  assert.equal(first.ui.state.conversations[0].messages[1].content,'旧回答');
+
+  // 窗口内主动切到普通聊天；保存正文与模型，不保存模式。
+  first.els.agent.click();
+  assert.equal(first.ui.state.agent,false);
+  assert.equal(first.els.agent.getAttribute('aria-pressed'),'false');
+  assert.equal(first.els.agent.classList.contains('on'),false);
+  assert.equal(first.els['pick-file'].title,'识别 PDF / Word / PPT / 图片中的文字');
+  first.ui.saveSoon();
+  assert.equal(saved.get('ai-chat.v1').conversations[0].messages[1].content,'旧回答');
+  assert.equal(saved.get('ai-chat.v1').model,'model');
+  assert.ok(!Object.hasOwn(saved.get('ai-chat.v1'),'agent'));
+  assert.ok(first.events.every(e=>!['ask','ocr','preview','terminal'].includes(e.name)));
+
+  const again=freshWindow(saved);
+  await flush();
+  assert.equal(again.ui.state.agent,true);
+  assert.equal(again.els.agent.getAttribute('aria-pressed'),'true');
+  assert.equal(again.els['pick-file'].title,'添加本地文档，不上传原文件');
+  assert.equal(again.ui.state.conversations[0].messages[1].content,'旧回答');
+  assert.ok(again.events.every(e=>!['ask','ocr','preview','terminal'].includes(e.name)));
+});
+
+test('default Agent keeps ordinary chat available after an explicit switch',async()=>{
+  const f=freshWindow(new Map());
+  await flush();
+  f.listeners.models.forEach(fn=>fn({models:[{id:'model'}],default:'model'}));
+  assert.equal(f.ui.state.agent,true);
+  f.els.input.value='hello';
+  f.ui.send();
+  const first=asks(f).at(-1).data;
+  assert.equal(first.agent,true);
+  assert.equal(first.localFiles.length,0);
+  assert.equal(first.messages.at(-1).content,'hello');
+  finish(f,{id:first.id,content:'streamed'});
+  assert.equal(f.ui.state.conversations[0].messages.at(-1).content,'streamed');
+
+  // 手动切回普通聊天后，沿用流式链路和正文历史。
+  f.els.agent.click();
+  assert.equal(f.ui.state.agent,false);
+  f.els.input.value='ordinary';
+  f.ui.send();
+  const second=asks(f).at(-1).data;
+  assert.equal(second.agent,false);
+  assert.match(JSON.stringify(second.messages.at(-2)),/streamed/);
+  finish(f,{id:second.id,content:'普通回答'});
+  f.listeners.questions.forEach(fn=>fn(['ordinary search']));
+  const searched=asks(f).at(-1).data;
+  assert.equal(searched.agent,false,'手动切回普通聊天后，当前窗口的搜索直发沿用普通模式');
+  assert.equal(searched.messages.at(-1).content,'ordinary search');
+  finish(f,{id:searched.id,content:'搜索结果回答'});
+
+  // 普通模式仍通过原路径预览图片；待发普通图片阻止切回 Agent，不会被误传。
+  f.ui.addPaths(['/private/normal.png']);
+  const preview=f.events.at(-1);
+  assert.equal(preview.name,'preview');
+  f.listeners.previews.forEach(fn=>fn({id:preview.data.id,items:[{path:'/private/normal.png',preview:'data:image/png;base64,AA'}]}));
+  assert.equal(f.ui.state.attachments.length,1);
+  f.els.agent.click();
+  assert.equal(f.ui.state.agent,false);
+  assert.match(f.els.hint.textContent,/请先移除附件/);
+  assert.equal(asks(f).length,3);
+  f.els.input.value='use ordinary image';
+  f.ui.send();
+  const third=asks(f).at(-1).data;
+  assert.equal(third.agent,false);
+  assert.match(JSON.stringify(third.messages.at(-1)),/normal\.png/);
+  assert.equal(third.localFiles.length,0);
+});
+
+test('long command streams without model calls and resumes once', async () => {
+  const f = fixture([command, answer]);
+  let runs = 0;
+  f.api.terminal.run = async (_, progress) => {
+    runs++;
+    progress({elapsed:5,stdout:'',stderr:''});
+    assert.equal(f.events.at(-1).live,'');
+    progress({elapsed:61,stdout:'<data>',stderr:'warning',truncated:true});
+    assert.match(f.events.at(-1).status,/后台运行中 · 1:01/);
+    assert.match(f.events.at(-1).live,/<data>[\s\S]*warning[\s\S]*截断/);
+    assert.equal(f.calls.length,1);
+    return {stdout:'finished',stderr:'',code:0,truncated:false};
+  };
+  assert.equal(await f.start(),'完成');
+  assert.equal(runs,1);
+  assert.equal(f.calls.length,2);
+  assert.match(f.calls[1].at(-1).content,/finished/);
+});
+
+test('renewal only extends the current command on explicit approval', async () => {
+  for (const choice of ['allow', 'deny']) {
+    const nodes = {}, decisions = [];
+    const element = key => nodes[key] ||= {};
+    const page = read('../../../frontend/agent-review.html');
+    vm.runInNewContext(page.split('<script>')[1].split('</script>')[0], {
+      document: {getElementById:element, querySelector:element},
+      window: {__TAURI_INTERNALS__: {invoke: async (_, {decision}) => {
+        decisions.push(decision);
+        return {renew:true, purpose:'测试', plan:{command:'echo test'}};
+      }}}
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(decisions,[null]);
+    assert.match(nodes.allow.textContent,/继续 30 分钟/);
+    assert.match(nodes['body > div'].textContent,/120 秒/);
+    assert.equal(nodes.deny.textContent,'停止命令');
+    nodes[choice].onclick();
+    assert.deepEqual(decisions,[null,choice === 'allow']);
+  }
 });

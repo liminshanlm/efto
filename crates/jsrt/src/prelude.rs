@@ -587,7 +587,17 @@ pub const PRELUDE: &str = r#"(function () {
     // efto 扩展能力
     terminal: {
       begin: function () { return call('ai', 'beginTerminal', []); },
-      run: function (opts) { return callAsync('ai', 'terminal', [opts]); },
+      run: async function (opts, onProgress) {
+        var result = await callAsync('ai', 'terminal', [opts]);
+        while (result.running) {
+          if (result.elapsed >= 5 && typeof onProgress === 'function') {
+            onProgress({elapsed: result.elapsed, stdout: result.stdout, stderr: result.stderr, truncated: result.truncated});
+          }
+          await new Promise(function (resolve) { setTimeout(resolve, result.elapsed < 5 ? 250 : 1000); });
+          result = await callAsync('ai', 'terminal', [{id: opts.id, poll: result.running}]);
+        }
+        return result;
+      },
       stop: function (id) { return call('ai', 'stopTerminal', [id]); }
     },
     exec: ext.exec,

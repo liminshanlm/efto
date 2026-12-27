@@ -160,8 +160,11 @@ The default panel (empty input) contains "Recent" and "Favorite tools":
   are stored per plugin id plus a content digest, so **replacing the content under the same id
   never inherits the old grant** - you must re-confirm. Older plugins without a `permissions`
   field enter pending review with migration guidance and all their controlled capabilities are
-  refused (nothing is silently allowed). A bundled plugin is labelled "Open by default" and can
-  still be revoked; once revoked it stays revoked across restarts until you confirm it again.
+  refused (nothing is silently allowed). A bundled plugin is labelled "Open by default" only
+  while it has no grant record and can still be revoked; once revoked it stays revoked across
+  restarts until you confirm it again. A bundled plugin that was previously approved must be
+  re-confirmed after its content changes; the Permissions section then offers approval instead
+  of only revocation.
 - **Plugin sources and updates**: plugins never touch the network by default. After you configure an
   HTTPS source in Settings -> Plugins -> Sources and updates and press "Check updates" it goes
   online; the source index is Ed25519-signed and verified with a pinned public key. Each available
@@ -249,6 +252,8 @@ Settings has nine pages:
   output or reason; the result is copyable, the cancel button stops only that run and later steps
   never execute; leaving the page with an unsaved draft prompts first.
 - **Plugins**: import plugins, list installed plugins, disable / re-enable each one (disabled plugins drop out of search and can't be triggered; their files stay), open the plugin folder.
+- **AI chat and plugin watchdog**: AI chat opens in Agent mode by default, with local tasks and attachments handled by the agent but every terminal command still confirmed individually. Toggle Agent next to the composer to switch back to ordinary chat (image input, document OCR, streaming answers); the choice lasts only in that window and reopening returns to Agent. The plugin watchdog terminates continuous JS execution after 3 seconds by default. Asynchronous capability requests without an explicit deadline wait up to 2 minutes by default; on expiry only that request is rejected and late results are dropped, without undoing external side effects.
+- **Long Agent commands** show elapsed time after 5 seconds. Expand the terminal log to see output. After 60 seconds the command continues in the background and keeps the chat busy. You can minimize the window. Agent resumes automatically when the command finishes. Every 30 minutes you have 120 seconds to approve more time while execution continues. Closing the window, stopping the command or letting approval expire ends the task. Changes already made remain in place.
 - **Runtimes**: Node.js and Python interpreter paths, with a check button. When left empty, efto auto-detects them from the system PATH at startup; you can still edit them. If a runtime is missing or fails the check, the card shows install guidance and a download link (Node.js LTS; for Python, tick "Add python.exe to PATH" during setup).
 - **Models**: OpenAI-compatible model list and default model for `efto.ai.chat`.
 - **About**: shows the current version; the Performance probe switch below it is off by default
@@ -377,3 +382,11 @@ efto-cli run-command "ipconfig" --dry-run
 ### Translation window
 
 Use fy, translate or 翻译 to open the editor. Commands with text and selected text translate immediately. OCR waits for confirmation. Choose automatic source detection or one of nine languages. Ctrl+Enter translates, Enter inserts a line break, and Copy translation requires clipboard permission.
+
+## Application and official plugin updates
+
+Windows x64 releases with a built-in update key offer **Settings → About → Check for updates**. Startup checks are optional and only notify you. Each managed plugin can update independently of the app. Modified copies, custom sources and revoked plugins are excluded.
+
+Confirm each download and review any new permissions. Downloads accumulate across checks while their signed metadata and hashes still match. Restart now, apply on next launch or discard staged files. Portable and current-user NSIS installations keep their original format.
+
+After confirmation, the same page offers rollback of the last transaction, including its plugins. Settings, history and plugin data are preserved. A missing or damaged backup blocks restoration.

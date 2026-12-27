@@ -37,7 +37,7 @@
     model: '',
     attachments: [],
     docs: [],
-    agent: false,
+    agent: true,
     historyReady: false,
     modelsReady: false,
     streaming: null,
@@ -107,6 +107,26 @@
 
   function clearHint() {
     showHint('');
+  }
+
+  // 新窗口始终从 Agent 开始；手动切换只保留到当前窗口关闭，不写入历史。
+  function syncAgentUI() {
+    el.agent.classList.toggle('on', state.agent);
+    el.agent.setAttribute('aria-pressed', String(state.agent));
+    el.pickFile.title = state.agent ? '添加本地文档，不上传原文件' : '识别 PDF / Word / PPT / 图片中的文字';
+  }
+
+  function toggleAgent() {
+    if (state.pendingFiles || Object.keys(state.previewPaths).some(id => !id.startsWith('hist-'))) {
+      return showHint('请等待附件处理完成');
+    }
+    if (state.attachments.length || state.docs.length) {
+      showHint('请先移除附件');
+      return;
+    }
+    state.agent = !state.agent;
+    syncAgentUI();
+    showHint(state.agent ? '附件留在本机。批准命令后，输出会自动发送给模型。' : '');
   }
 
   // ---------------- 持久化 ----------------
@@ -553,14 +573,14 @@
     var bubble = document.createElement('div');
     bubble.className = 'bubble';
 
-    if (msg.trace) {
+    if (msg.trace || msg.live) {
       var log = document.createElement('details');
       log.className = 'reasoning';
       var label = document.createElement('summary');
       label.textContent = '终端记录（仅本次打开可见）';
       var output = document.createElement('pre');
       output.className = 'terminal-log';
-      output.textContent = msg.trace;
+      output.textContent = (msg.trace || '') + (msg.live || '');
       log.append(label, output);
       bubble.appendChild(log);
     }
@@ -582,6 +602,13 @@
       var tool = document.createElement('div');
       tool.className = 'msg-tool-status';
       tool.textContent = msg.toolStatus;
+      if (msg.live !== undefined && msg.pending) {
+        var stop = document.createElement('button');
+        stop.className = 'terminal-stop';
+        stop.textContent = '停止命令';
+        stop.onclick = stopStreaming;
+        tool.appendChild(stop);
+      }
       bubble.appendChild(tool);
     }
 
@@ -729,7 +756,12 @@
     }
     var old = node.querySelector('.bubble');
     var next = assistantBubble(msg);
+    var previousLog = old.querySelector('.terminal-log');
+    var nextLog = next.querySelector('.terminal-log');
+    if (previousLog && nextLog) nextLog.parentElement.open = previousLog.parentElement.open;
+    var logTop = previousLog && previousLog.scrollTop;
     old.replaceWith(next);
+    if (previousLog && nextLog) nextLog.scrollTop = logTop;
     scrollToBottom(false);
   }
 
@@ -1043,6 +1075,14 @@
     startRequest(conv);
   }
 
+  function finishTool(msg) {
+    if (msg.live !== undefined) {
+      msg.trace = (msg.trace || '') + (msg.live || msg.toolStatus) + '\n';
+      delete msg.live;
+    }
+    msg.toolStatus = '';
+  }
+
   function stopStreaming() {
     var s = state.streaming;
     if (!s) return;
@@ -1053,7 +1093,7 @@
       var msg = conv.messages[s.index];
       if (msg) {
         msg.pending = false;
-        msg.toolStatus = '';
+        finishTool(msg);
         if (msg.trace) msg.error = '已停止';
         if (!msg.trace && !msg.content && !msg.reasoning) conv.messages.splice(s.index, 1);
       }
@@ -1112,6 +1152,7 @@
     } catch (e) {
       document.documentElement.dataset.theme = 'dark';
     }
+    syncAgentUI();
 
     el.send.addEventListener('click', function () {
       if (state.streaming) stopStreaming();
@@ -1196,20 +1237,7 @@
       }
     });
 
-    el.agent.addEventListener('click', function () {
-      if (state.pendingFiles || Object.keys(state.previewPaths).some(id => !id.startsWith('hist-'))) {
-        return showHint('请等待附件处理完成');
-      }
-      if (state.attachments.length || state.docs.length) {
-        showHint('请先移除附件');
-        return;
-      }
-      state.agent = !state.agent;
-      el.agent.classList.toggle('on', state.agent);
-      el.agent.setAttribute('aria-pressed', String(state.agent));
-      el.pickFile.title = state.agent ? '添加本地文档，不上传原文件' : '识别 PDF / Word / PPT / 图片中的文字';
-      showHint(state.agent ? '附件留在本机。批准命令后，输出会自动发送给模型。' : '');
-    });
+    el.agent.addEventListener('click', toggleAgent);
 
     try {
       efto.onFileDrag(function (inside) {
@@ -1271,6 +1299,8 @@
       var msg = conv.messages[s.index];
       if (!msg) return;
       if (data.status) msg.toolStatus = data.status;
+      if (typeof data.live === 'string') msg.live = data.live;
+      if (data.trace) delete msg.live;
       if (data.trace) msg.trace = (msg.trace || '') + data.trace;
       if (data.text) msg.content += data.text;
       if (data.reasoning) msg.reasoning += data.reasoning;
@@ -1291,7 +1321,7 @@
         if (data.reasoning) msg.reasoning = data.reasoning;
         msg.sources = collectSources(data);
         msg.error = '';
-        msg.toolStatus = '';
+        finishTool(msg);
         msg.ts = now();
       }
       conv.updatedAt = now();
@@ -1314,7 +1344,7 @@
       if (msg) {
         msg.pending = false;
         msg.error = data.message || '请求失败';
-        msg.toolStatus = '';
+        finishTool(msg);
         msg.ts = now();
       }
       conv.updatedAt = now();

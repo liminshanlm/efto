@@ -70,12 +70,12 @@
       <div id="empty" class="empty">
         <div class="empty-logo" aria-hidden="true">AI</div>
         <h2>问点什么？</h2>
-        <p>使用 <b>设置 → 模型</b> 里配置的模型。普通聊天支持读图和文档 OCR，Agent 可在本机处理附件。</p>
+        <p>使用 <b>设置 → 模型</b> 里配置的模型。默认 Agent 在本机处理任务与附件，每条命令需确认；切回普通聊天可使用读图和文档 OCR。</p>
         <div class="empty-tips">
           <span><kbd>Enter</kbd> 发送</span>
           <span><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
           <span><kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴图片</span>
-          <span>拖入文档自动识别</span>
+          <span>拖入文档按当前模式处理</span>
         </div>
       </div>
 
@@ -97,7 +97,7 @@
               </svg>
               图片
             </button>
-            <button id="pick-file" class="ghost" type="button" title="识别 PDF / Word / PPT / 图片中的文字">
+            <button id="pick-file" class="ghost" type="button" title="添加本地文档，不上传原文件">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"
                 stroke-linejoin="round" aria-hidden="true">
                 <path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" />
@@ -105,7 +105,7 @@
               </svg>
               文档
             </button>
-            <button id="agent" class="ghost toggle" type="button" aria-pressed="false"
+            <button id="agent" class="ghost toggle on" type="button" aria-pressed="true"
               title="仅文本，每条终端命令都需要确认">Agent</button>
             <span id="model-state" class="muted small"></span>
           </div>

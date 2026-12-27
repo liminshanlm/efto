@@ -1,5 +1,5 @@
 //! Only the one-shot, host-owned review window can approve its own plan.
-use efto_core::exec::AgentTerminal;
+use efto_core::exec::{AgentOutput, AgentTerminal};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::{
@@ -14,7 +14,14 @@ struct Review {
     preview: Value,
     decision: mpsc::Sender<bool>,
 }
+struct Running {
+    key: String,
+    started: Instant,
+    output: AgentOutput,
+    result: mpsc::Receiver<Result<Value, String>>,
+}
 struct Turn {
+    running: Option<Running>,
     id: String,
     cancelled: Arc<AtomicBool>,
     review: Option<Review>,
@@ -29,6 +36,7 @@ pub fn begin() -> String {
         old.cancelled.store(true, Ordering::Release);
     }
     *active = Some(Turn {
+        running: None,
         id: id.clone(),
         cancelled: Arc::default(),
         review: None,
@@ -72,6 +80,9 @@ pub fn agent_review(webview: WebviewWindow, decision: Option<bool>) -> Result<Va
 
 pub fn run(app: &AppHandle, opts: &Value) -> Result<Value, String> {
     let id = opts["id"].as_str().ok_or("缺少任务编号")?;
+    if let Some(key) = opts["poll"].as_str() {
+        return poll(id, key);
+    }
     let purpose = opts["purpose"]
         .as_str()
         .filter(|s| !s.trim().is_empty() && s.len() <= 1000)
@@ -83,18 +94,145 @@ pub fn run(app: &AppHandle, opts: &Value) -> Result<Value, String> {
     let plan = AgentTerminal::prepare(
         opts["command"].as_str().ok_or("缺少命令")?,
         dirs::home_dir().ok_or("无法获取主目录")?,
-    )?.with_attachments(attachments)?;
+    )?
+    .with_attachments(attachments)?;
+    let preview = json!({"purpose":purpose,"plan":plan.preview()});
+    approve(app, id, preview.clone(), false, &AtomicBool::new(false))?;
+    let mut active = ACTIVE.lock();
+    let turn = active
+        .as_mut()
+        .filter(|t| t.id == id && t.running.is_none())
+        .ok_or("任务已停止或忙碌")?;
+    let cancel = turn.cancelled.clone();
+    let key = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
+    let (tx, result) = mpsc::channel();
+    let output = AgentOutput::default();
+    let worker_output = output.clone();
+    let app = app.clone();
+    let owner = id.to_owned();
+    let started = Instant::now();
+    std::thread::Builder::new()
+        .name("agent-monitor".into())
+        .spawn(move || {
+            let outcome = monitor(
+                &cancel,
+                |finished| {
+                    let mut request = preview.clone();
+                    request["renew"] = json!(true);
+                    approve(&app, &owner, request, true, finished)
+                },
+                Duration::from_secs(1800),
+                move |stop| {
+                    let r = plan
+                        .execute_live(stop, worker_output)
+                        .map_err(|e| e.to_string())?;
+                    Ok(report(&r.stdout, &r.stderr, r.code, r.truncated))
+                },
+            );
+            let _ = tx.send(outcome);
+        })
+        .map_err(|e| e.to_string())?;
+    turn.running = Some(Running {
+        key: key.clone(),
+        started,
+        output,
+        result,
+    });
+    Ok(json!({"running":key,"elapsed":0}))
+}
+
+fn monitor(
+    cancel: &AtomicBool,
+    mut renew: impl FnMut(&AtomicBool) -> Result<(), String>,
+    interval: Duration,
+    execute: impl FnOnce(&AtomicBool) -> Result<Value, String> + Send,
+) -> Result<Value, String> {
+    let finished = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let (tx, rx) = mpsc::channel();
+        let done = &finished;
+        scope.spawn(move || {
+            let outcome = execute(cancel);
+            done.store(true, Ordering::Release);
+            let _ = tx.send(outcome);
+        });
+        loop {
+            match rx.recv_timeout(interval) {
+                Ok(r) => return r,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("终端线程异常退出".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if let Err(e) = renew(&finished) {
+                        if finished.load(Ordering::Acquire) {
+                            continue;
+                        }
+                        cancel.store(true, Ordering::Release);
+                        return Err(format!("命令已停止，续时确认失败：{e}"));
+                    }
+                }
+            }
+        }
+    })
+}
+
+fn poll(id: &str, key: &str) -> Result<Value, String> {
+    let mut active = ACTIVE.lock();
+    let turn = active.as_mut().filter(|t| t.id == id).ok_or("任务已停止")?;
+    let run = turn
+        .running
+        .as_ref()
+        .filter(|r| r.key == key)
+        .ok_or("命令已结束")?;
+    match run.result.try_recv() {
+        Ok(result) => {
+            turn.running = None;
+            result
+        }
+        Err(mpsc::TryRecvError::Disconnected) => {
+            turn.running = None;
+            Err("终端通信中断".into())
+        }
+        Err(mpsc::TryRecvError::Empty) => {
+            let elapsed = run.started.elapsed().as_secs();
+            let output = run.output.clone();
+            drop(active);
+            let mut v = if elapsed >= 5 {
+                let [out, err] = output.snapshot();
+                report(&out, &err, 0, false)
+            } else {
+                json!({})
+            };
+            v["running"] = json!(key);
+            v["elapsed"] = json!(elapsed);
+            Ok(v)
+        }
+    }
+}
+
+fn report(out: &str, err: &str, code: i32, truncated: bool) -> Value {
+    let cap = |s: &str| s.chars().take(8000).collect::<String>();
+    let stdout = cap(out);
+    let stderr = cap(err);
+    json!({"code":code,"stdout":stdout,"stderr":stderr,"truncated":truncated || stdout.len()!=out.len() || stderr.len()!=err.len()})
+}
+
+fn approve(
+    app: &AppHandle,
+    id: &str,
+    preview: Value,
+    renew: bool,
+    finished: &AtomicBool,
+) -> Result<(), String> {
     let label = format!("terminal-review-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     let (tx, rx) = mpsc::channel();
     let cancelled = {
         let mut active = ACTIVE.lock();
         let t = active.as_mut().filter(|t| t.id == id).ok_or("任务已停止")?;
-        if t.review.is_some() {
+        if t.review.is_some() || (!renew && t.running.is_some()) {
             return Err("已有命令等待确认".into());
         }
         t.review = Some(Review {
             label: label.clone(),
-            preview: json!({"purpose":purpose,"plan":plan.preview()}),
+            preview,
             decision: tx,
         });
         t.cancelled.clone()
@@ -126,7 +264,8 @@ pub fn run(app: &AppHandle, opts: &Value) -> Result<Value, String> {
             if Instant::now() >= deadline {
                 break Err("等待确认超时".into());
             }
-            if cancelled.load(Ordering::Acquire)
+            if finished.load(Ordering::Acquire)
+                || cancelled.load(Ordering::Acquire)
                 || !visible()
                 || app.get_webview_window(&label).is_none()
             {
@@ -148,21 +287,79 @@ pub fn run(app: &AppHandle, opts: &Value) -> Result<Value, String> {
         result
     })();
     let _ = review(&label, Some(false));
-    approved?;
-    let r = plan.execute(&cancelled).map_err(|e| e.to_string())?;
-    let cap = |s: &str| s.chars().take(8000).collect::<String>();
-    let stdout = cap(&r.stdout);
-    let stderr = cap(&r.stderr);
-    Ok(
-        json!({"code":r.code,"stdout":stdout,"stderr":stderr,"truncated":r.truncated || stdout.len()!=r.stdout.len() || stderr.len()!=r.stderr.len()}),
-    )
+    approved
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
+    fn agent_renewal() {
+        for reason in ["拒绝", "等待确认超时"] {
+            let cancel = AtomicBool::new(false);
+            let mut rounds = 0;
+            let result = monitor(
+                &cancel,
+                |_| {
+                    rounds += 1;
+                    if rounds == 1 {
+                        Ok(())
+                    } else {
+                        Err(reason.to_string())
+                    }
+                },
+                Duration::from_millis(10),
+                |stop| {
+                    while !stop.load(Ordering::Acquire) {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    Err("cancelled".into())
+                },
+            );
+            assert!(result.unwrap_err().contains(reason));
+            assert_eq!(rounds, 2);
+        }
+        let (tx, rx) = mpsc::channel();
+        let result = monitor(
+            &AtomicBool::new(false),
+            |done| {
+                tx.send(()).unwrap();
+                while !done.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                Err("已结束".into())
+            },
+            Duration::from_millis(10),
+            move |_| {
+                rx.recv_timeout(Duration::from_secs(3)).unwrap();
+                Ok(report(&"x".repeat(9000), "error", 3, false))
+            },
+        )
+        .unwrap();
+        assert_eq!(result["code"], 3);
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["stderr"], "error");
+    }
+    #[test]
     fn agent_review_is_single_use_and_bound_to_window() {
+        // Both window destruction and host exit call stop(None).
+        begin();
+        let signal = ACTIVE.lock().as_ref().unwrap().cancelled.clone();
+        stop(None);
+        assert!(signal.load(Ordering::Acquire));
+        let old = begin();
+        let (tx, result) = mpsc::channel();
+        ACTIVE.lock().as_mut().unwrap().running = Some(Running {
+            key: "one".into(),
+            started: Instant::now(),
+            output: AgentOutput::default(),
+            result,
+        });
+        assert!(poll(&old, "wrong").is_err());
+        assert_eq!(poll(&old, "one").unwrap()["running"], "one");
+        tx.send(Ok(json!({"code":0}))).unwrap();
+        assert_eq!(poll(&old, "one").unwrap()["code"], 0);
+        assert!(poll(&old, "one").is_err());
         let id = begin();
         for allow in [false, true] {
             let (tx, rx) = mpsc::channel();
@@ -191,11 +388,18 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod integration {
     use super::*;
     use efto_jsrt::{Host, PluginContext, PluginRuntime, StartRequest};
     use std::path::PathBuf;
+    #[cfg(windows)]
+    const COMMANDS: [&str; 3] = [
+        "Get-ChildItem -Name",
+        "Get-Content sample.txt",
+        "(Get-Content sample.txt).ToUpper()",
+    ];
+    #[cfg(unix)]
     const COMMANDS: [&str; 3] = [
         "ls",
         "grep needle sample.txt",
@@ -237,7 +441,16 @@ mod integration {
                     Ok(json!({"content":action.to_string()}))
                 }
                 ("ai", "terminal") => {
-                    let command = args[0]["command"].as_str().ok_or("missing command")?;
+                    if args[0]["command"] == COMMANDS[0] {
+                        return Ok(
+                            json!({"running":"first","elapsed":61,"stdout":"preview","stderr":"","truncated":false}),
+                        );
+                    }
+                    let command = if args[0]["poll"] == "first" {
+                        COMMANDS[0]
+                    } else {
+                        args[0]["command"].as_str().ok_or("missing command")?
+                    };
                     if !COMMANDS.contains(&command) || args[0]["id"] != "test" {
                         return Err("unexpected command".into());
                     }

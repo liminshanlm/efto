@@ -10,6 +10,13 @@ use crate::error::{CoreError, Result};
 /// 不再使用 `%APPDATA%\efto`。
 /// 旧目录里的数据不会自动搬过来；需要保留时请手动复制到 `~/.efto`。
 pub fn data_root() -> PathBuf {
+    // 仅调试构建的隔离验证入口；发布构建固定使用用户目录。
+    if cfg!(debug_assertions) {
+        if let Ok(raw) = std::env::var("EFTO_UPDATE_TEST_DATA_ROOT") {
+            let p = PathBuf::from(raw);
+            if p.is_absolute() { return p; }
+        }
+    }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".efto")
