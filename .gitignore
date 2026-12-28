@@ -36,3 +36,6 @@ plugins/ocr/vendor/
 /.trae/
 /.trae-html-share-packages/
 .DS_Store
+
+# Agent 临时草稿目录（调试日志、探针输出、一次性脚本与测试夹具，不入库）
+/.agent-tmp/
