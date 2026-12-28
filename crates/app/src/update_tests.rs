@@ -268,8 +268,8 @@ fn plugin_only_switch_and_rollback() {
     assert!(st.offers.iter().any(|o| o.eligible), "offers={:?}, receipts={:?}, error={:?}",st.offers,st.receipts,st.last_error);
     store::select_updates(&mut st,m,"1.0.0","portable-zip");
     store::save_state(&root,&st).unwrap();
-    assert!(store::approve_asset(&service,"demo.zip",None).is_err());
-    store::approve_asset(&service,"demo.zip",Some(&a.permissions)).unwrap();
+    store::approve_asset(&service,"demo.zip",None).unwrap();
+    assert_eq!(store::read_state(&root).unwrap().permissions["demo"].granted,a.permissions);
     store::stage(&service,&[a.name],&Default::default()).unwrap();
     let dir = root.join("install");
     prepare_plan(&root,&dir,"1.0.0",false).unwrap();
@@ -277,7 +277,16 @@ fn plugin_only_switch_and_rollback() {
     let plan = st.reboot.clone().unwrap();
     execute_transaction(&root,&mut st,&plan).unwrap();
     assert_eq!(actual_version(&target).as_deref(),Some("1.1.0"));
+    let pending=store::read_state(&root).unwrap();
+    let pending_digest=&pending.receipts[0].pending_grant.as_ref().unwrap().digest;
+    let scope=[efto_core::plugins::Permission::Network];
+    let decision=crate::plugin_trust::resolve("demo",&target,pending_digest,&scope,true,&Default::default()).unwrap();
+    assert!(decision.granted.is_empty());
     assert!(store::acknowledge_started(&root,"1.0.0"));
+    let current=store::read_state(&root).unwrap();
+    assert_eq!(current.verified_trees["demo"],crate::plugin_tree::checksum(&target).unwrap());
+    let grants=efto_core::plugins::GrantsFile::load(&data.join("plugin-grants.json"));
+    assert!(crate::plugin_trust::resolve("demo",&target,pending_digest,&scope,true,&grants).unwrap().check(&scope,scope[0]).is_ok());
     prepare_rollback(&root,&dir,"1.0.0",None).unwrap();
     let mut st = store::read_state(&root).unwrap();
     let ready = st.rollback_ready.clone().unwrap();

@@ -179,19 +179,13 @@ fn switch_plugin(root: &Path, data_root: &Path, state: &mut store::UpdateState,
     if is_newer(&a.version, &rec.version) != Some(true) { return Err("新版版本不高于已安装版本；保留旧版".into()); }
     let grants = efto_core::plugins::grants::GrantsFile::load_checked(&data_root.join("plugin-grants.json"))?;
     if grants.is_revoked(&a.id) { return Err("插件授权已撤销；保留旧版".into()); }
-    let old = rec.approved.as_ref().ok_or("旧版没有已确认授权；保留旧版")?.granted.clone();
-    let declared: Vec<String> = a.permissions.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect();
-    let approved = state.permissions.get(&a.id).ok_or("权限差异尚未确认；保留旧版")?;
-    if approved.digest != a.content_sha256 { return Err("授权确认与当前清单不一致；保留旧版".into()); }
-    let parse_all = |v: &[String]| -> Result<Vec<efto_core::plugins::Permission>, String> { v.iter().map(|p| efto_core::plugins::Permission::parse(p)).collect() };
-    let old_perms = parse_all(&old)?; let new_perms = parse_all(&a.permissions)?; let mut approved_perms = parse_all(&approved.granted)?;
-    approved_perms.sort();
-    let added: Vec<_> = approved_perms.iter().copied().filter(|p| !old_perms.contains(p)).collect();
-    let final_perms = efto_core::plugins::grants::grant_after_update(offer.revoked, &old_perms, &new_perms, &added)?;
-    let final_granted: Vec<String> = final_perms.iter().map(|p| p.as_str().to_string()).collect();
-    if final_perms != approved_perms || !new_perms.iter().all(|p| final_perms.contains(p)) { return Err("确认范围和差异不符；保留旧版".into()); }
+    store::validate_selection(state,a)?;
+    let approved = state.permissions.get(&a.id).ok_or("缺少已核验的权限范围")?;
+    let declared=approved.declared.clone();
+    let final_granted=approved.granted.clone();
     let unpack = dir.join("unpack").join(&a.id);
     let files = unpack_plugin(Path::new(&s.path), &unpack, a)?;
+    let verified_tree=crate::plugin_tree::checksum(&unpack).map_err(|e|e.to_string())?;
     let known_inventory = !rec.files.is_empty();
     let old_files = if known_inventory { rec.files.clone() } else { list_files(&target)? };
     let changed: Vec<String> = files.iter().filter(|rel| {
@@ -210,7 +204,11 @@ fn switch_plugin(root: &Path, data_root: &Path, state: &mut store::UpdateState,
         originals.insert(rel.clone(), if saved { Some(sha256_file(&backup.join(rel))?) } else { None });
         if exists && !saved { return Err(format!("无法备份旧文件: {rel}")); }
     }
-    let before = rec.approved.clone().ok_or("旧授权缺失")?;
+    let mut before = rec.approved.clone().ok_or("旧授权缺失")?;
+    if let Some(record)=grants.find(&a.id,&rec.digest) {
+        before.granted=record.granted.iter().map(|p|p.as_str().to_string()).collect();
+        before.approved_at=record.approved_at;
+    }
     let after = store::PluginGrant { digest: a.content_sha256.clone(), declared, granted: final_granted, approved_at: store::now() };
     let item = store::AppliedPlugin { originals, id: a.id.clone(), version: a.version.clone(), before_version: rec.version.clone(),
         target: target.clone(), backup: backup.clone(), owned, created: false, files: files.clone(), before_files: rec.files.clone(),
@@ -230,6 +228,7 @@ fn switch_plugin(root: &Path, data_root: &Path, state: &mut store::UpdateState,
         return Err(match restored { Ok(()) => format!("{e}；已恢复该插件旧版"), Err(restore) => format!("{e}；旧文件恢复失败: {restore}") });
     }
     if live {
+        state.staged_trees.insert(a.id.clone(),verified_tree);
         journal.items[index].status = "switched".into();
         if let Some(receipt) = state.receipts.iter_mut().find(|r| r.id == a.id && r.installed_path == rec.installed_path) { receipt.pending_grant = Some(after); }
         if let Err(e) = save_journal(root, state, journal) { return Err(format!("切换已写入但日志保存失败；下次启动恢复: {e}")); }
@@ -338,11 +337,10 @@ fn restore_grant(id: &str, before: Option<&store::PluginGrant>, after: Option<&s
     });
     // A later explicit user decision belongs to the user, not to this transaction.
     if !unchanged { return Ok(()); }
-    g.grants.retain(|x| x.plugin != id);
-    if let Some(b) = before.filter(|b| !b.granted.is_empty()) {
+    if let Some(b) = before {
         let perms = b.granted.iter().map(|s| efto_core::plugins::Permission::parse(s)).collect::<Result<Vec<_>,_>>()?;
-        g.grants.push(efto_core::plugins::grants::Grant { plugin: id.to_string(), digest: b.digest.clone(), granted: perms, approved_at: b.approved_at });
-    }
+        g.approve_scope(id,&b.digest,&b.declared_enums(),&perms,b.approved_at)?;
+    } else { g.grants.retain(|x| x.plugin != id); }
     store::write_atomic(&path, &serde_json::to_vec_pretty(&g).map_err(|e| e.to_string())?)
 }
 /// A user-directed import/source swap ends app-managed eligibility without deleting data.
@@ -350,6 +348,7 @@ pub fn drop_managed_receipt(id: &str) {
     let root = store::root();
     let Ok(_guard) = store::update_lock(&root) else { return; };
     let Ok(mut st) = store::read_state(&root) else { return; };
+    st.verified_trees.remove(id);
     st.receipts.retain(|r| !r.id.eq_ignore_ascii_case(id));
     st.offers.retain(|o| !o.id.eq_ignore_ascii_case(id));
     st.permissions.remove(id);
@@ -404,7 +403,7 @@ pub fn prepare_plan(root: &Path, exe: &Path, current: &str, defer: bool) -> Resu
         if a.kind == "plugin" {
             let rec = st.receipts.iter().find(|r| r.id == a.id).ok_or("未确认的官方来源，不能替换")?;
             if !st.offers.iter().any(|o| o.id == a.id && o.eligible && o.digest == rec.digest) { return Err(format!("{} 来源已变化，请重新检查", a.id)); }
-            if !a.permissions.iter().all(|p| st.permissions.get(&a.id).is_some_and(|g| g.digest == a.content_sha256 && g.granted.contains(p))) { return Err(format!("{} 的权限范围尚未确认", a.id)); }
+            store::validate_selection(&st,a)?;
         }
         count += 1;
     }
@@ -584,6 +583,7 @@ fn finish_rollback(root: &Path, st: &mut store::UpdateState, ready: &store::Rebo
         r.version = p.before_version.clone(); r.digest = before.digest.clone(); r.approved = Some(before.clone()); r.pending_grant = None;
         r.owned = p.before_owned.clone(); r.files = p.before_files.clone();
     }
+    st.verified_trees = std::mem::take(&mut st.previous_trees);
     st.installed_mode = ready.mode.clone(); st.installed_version = ready.parent_version.clone();
     st.last_commit = None; st.rollback_ready = None; st.reboot = None; st.backup_complete = false;
     st.last_result = Some("已恢复上一版程序与插件；用户数据、设置和历史未回滚".into()); st.last_error = None;

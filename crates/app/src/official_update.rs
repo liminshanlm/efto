@@ -76,6 +76,9 @@ pub struct UpdateState {
     #[serde(default)] pub staged: Vec<StagedAsset>,
     #[serde(default)] pub approved_assets: Vec<String>,
     #[serde(default)] pub permissions: BTreeMap<String, PluginGrant>,
+    #[serde(default)] pub previous_trees: BTreeMap<String,String>,
+    #[serde(default)] pub staged_trees: BTreeMap<String,String>,
+    #[serde(default)] pub verified_trees: BTreeMap<String,String>,
     #[serde(default)] pub receipts: Vec<PluginReceipt>,
     #[serde(default)] pub offers: Vec<Offer>,
     #[serde(default)] pub skipped: Vec<String>,
@@ -139,7 +142,7 @@ pub fn deletion_allowed(root: &Path, path: &Path) -> bool {
     })
 }
 fn sorted(mut v: Vec<String>) -> Vec<String> { v.sort(); v.dedup(); v }
-fn sorted_enum(mut v: Vec<efto_core::plugins::Permission>) -> Vec<efto_core::plugins::Permission> { v.sort(); v.dedup(); v }
+
 
 /// Verify staged inputs again immediately before the helper switches live files.
 pub fn check_approved(state: &UpdateState) -> Result<(), String> {
@@ -371,7 +374,26 @@ fn find_asset<'a>(st: &'a UpdateState, name: &str) -> Result<(&'a Manifest, &'a 
     Ok((m, a))
 }
 
-/// Explicit confirmation. For an installed official plugin, approve only retained + newly confirmed capabilities.
+/// Only genuinely new declarations get the default. A previously excluded capability
+/// stays excluded, even if an intermediate version removed the declaration.
+fn upgrade_scope(offer:&Offer, declared:&[String], grants:&efto_core::plugins::GrantsFile)->Result<Vec<String>,String>{
+    if offer.revoked || grants.is_revoked(&offer.id){return Err("授权已撤销，保留旧版".into());}
+    let record=grants.grants.iter().find(|g|g.plugin==offer.id);
+    if record.is_some_and(|g|g.digest!=offer.digest && g.denied.is_none() && !offer.declared.iter().all(|p|g.granted.iter().any(|v|v.as_str()==p))){
+        return Err("旧授权范围无法核对，请先复核插件权限".into());
+    }
+    let mut scope=Vec::new();
+    for raw in declared{
+        let p=efto_core::plugins::Permission::parse(raw)?;
+        let allowed=if let Some(g)=record{
+            !g.denied.as_ref().is_some_and(|v|v.contains(&p))
+                && (g.denied.is_some()||!offer.declared.contains(raw)||g.granted.contains(&p))
+        }else{!offer.declared.contains(raw)||offer.granted.contains(raw)};
+        if allowed{scope.push(raw.clone());}
+    }
+    Ok(sorted(scope))
+}
+
 pub fn approve_asset(service: &Service, name: &str, permissions: Option<&[String]>) -> Result<Value, String> {
     let _guard = service.enter()?;
     let mut st = read_state(&service.root)?;
@@ -381,25 +403,12 @@ pub fn approve_asset(service: &Service, name: &str, permissions: Option<&[String
         let rec = st.receipts.iter().find(|r| r.id == a.id).ok_or_else(|| format!("{} 不是已确认的官方受管插件，只可下载核验", a.id))?;
         let offer = st.offers.iter().find(|o| o.id == a.id).ok_or("缺少当前插件来源记录")?;
         if !offer.eligible || Path::new(&rec.installed_path) != offer.installed_path || rec.digest != offer.digest || is_newer(&a.version, &rec.version) != Some(true) { return Err("当前官方插件记录不匹配，请重新打开设置或检查更新".into()); }
-        let previous = offer.granted.clone();
         let declared = sorted(a.permissions.clone());
-        let missing: Vec<String> = declared.iter().filter(|p| !previous.contains(p)).cloned().collect();
-        if offer.revoked && !missing.is_empty() { return Err(format!("{} 的授权已撤销，需先在权限设置中重新确认，更新不会恢复", a.id)); }
-        // Parsing rejects unknown values. Only new capabilities absent from the effective old
-        // scope may be confirmed here; a client cannot silently expand unrelated older grants.
-        let mut added = Vec::new();
-        for raw in permissions.unwrap_or(&[]) {
-            let p = efto_core::plugins::Permission::parse(raw)?;
-            if !declared.contains(&p.as_str().to_string()) { return Err("新版未声明该权限".into()); }
-            if missing.contains(&p.as_str().to_string()) { added.push(p); }
+        if permissions.unwrap_or_default().iter().any(|p| !declared.contains(p)) {
+            return Err("新版未声明该权限".into());
         }
-        if missing.iter().any(|p| !added.iter().any(|a| a.as_str() == p)) {
-            return Err("未确认全部新增权限，保留旧版".into());
-        }
-        let old: Vec<efto_core::plugins::Permission> = previous.iter().map_while(|p| efto_core::plugins::Permission::parse(p).ok()).collect();
-        let declared_enum: Vec<efto_core::plugins::Permission> = declared.iter().map_while(|p| efto_core::plugins::Permission::parse(p).ok()).collect();
-        let final_permissions = efto_core::plugins::grants::grant_after_update(offer.revoked, &old, &declared_enum, &added)?;
-        let final_granted = sorted(final_permissions.iter().map(|p| p.as_str().to_string()).collect());
+        let grants=efto_core::plugins::GrantsFile::load_checked(&efto_core::fsutil::data_root().join("plugin-grants.json"))?;
+        let final_granted=upgrade_scope(offer,&declared,&grants)?;
         let plugin_id = a.id.clone();
         let digest = a.content_sha256.clone();
         st.permissions.insert(plugin_id, PluginGrant { digest, declared, granted: final_granted, approved_at: now() });
@@ -409,7 +418,7 @@ pub fn approve_asset(service: &Service, name: &str, permissions: Option<&[String
     snapshot(&service.root, &service.current)
 }
 
-fn validate_selection(st: &UpdateState, a: &Asset) -> Result<(), String> {
+pub(super) fn validate_selection(st: &UpdateState, a: &Asset) -> Result<(), String> {
     if a.kind != "plugin" { return Ok(()); }
     let rec = st.receipts.iter().find(|r| r.id == a.id).ok_or("不是受管官方插件")?;
     let offer = st.offers.iter().find(|o| o.id == a.id).ok_or("当前来源未确认")?;
@@ -417,11 +426,10 @@ fn validate_selection(st: &UpdateState, a: &Asset) -> Result<(), String> {
     if is_newer(&a.version, &rec.version) != Some(true) { return Err("更新包版本不高于已安装版本".into()); }
     let approved = st.permissions.get(&a.id).ok_or("尚未确认此插件的授权范围")?;
     if approved.digest != a.content_sha256 { return Err("确认记录与本次验签清单不一致，请重新确认".into()); }
-    let old: Vec<efto_core::plugins::Permission> = offer.granted.iter().map_while(|p| efto_core::plugins::Permission::parse(p).ok()).collect();
-    let declared: Vec<efto_core::plugins::Permission> = a.permissions.iter().map_while(|p| efto_core::plugins::Permission::parse(p).ok()).collect();
-    let approved_enum: Vec<efto_core::plugins::Permission> = approved.granted.iter().map_while(|p| efto_core::plugins::Permission::parse(p).ok()).collect();
-    let confirmed: Vec<efto_core::plugins::Permission> = approved_enum.iter().copied().filter(|p| !old.contains(p)).collect();
-    if efto_core::plugins::grants::grant_after_update(offer.revoked, &old, &declared, &confirmed)? != sorted_enum(approved_enum) { return Err("授权确认范围与版本差异不符".into()); }
+    let grants=efto_core::plugins::GrantsFile::load_checked(&efto_core::fsutil::data_root().join("plugin-grants.json"))?;
+    if approved.declared!=sorted(a.permissions.clone()) || approved.granted!=upgrade_scope(offer,&a.permissions,&grants)?{
+        return Err("授权范围已变化，请重新检查更新".into());
+    }
     Ok(())
 }
 
@@ -474,7 +482,7 @@ pub fn seed_official_plugins(root: &Path, bundled: Option<&Path>, data_root: &Pa
     if registry.plugins().is_empty() { return Ok(()); }
     let origin = crate::source::load_ledger();
     let user_root = data_root.join("plugins");
-    let grants = efto_core::plugins::grants::GrantsFile::load(&data_root.join("plugin-grants.json"));
+    let grants = efto_core::plugins::grants::GrantsFile::load_checked(&data_root.join("plugin-grants.json"))?;
     for p in registry.plugins() {
         let id = p.id();
         // Only the set that was bundled at onboarding can become an installed offer.
@@ -538,7 +546,7 @@ pub fn refresh_receipts(service: &Service, installed: &[(String, String, PathBuf
     let catalog = efto_core::config::Settings::bundled_plugin_dir().map(|p| efto_core::plugins::PluginRegistry::discover(&[p]));
     let user_root = efto_core::fsutil::data_root().join("plugins");
     let origin = crate::source::load_ledger();
-    let grant_file = efto_core::plugins::grants::GrantsFile::load(&efto_core::fsutil::data_root().join("plugin-grants.json"));
+    let grant_file = efto_core::plugins::grants::GrantsFile::load_checked(&efto_core::fsutil::data_root().join("plugin-grants.json"))?;
     let mut next = Vec::new(); let mut offers = Vec::new();
     for (id, version, path, perms) in installed {
         let official = catalog.as_ref().and_then(|r| r.get(id));
@@ -563,7 +571,10 @@ pub fn refresh_receipts(service: &Service, installed: &[(String, String, PathBuf
         let declared_enums: Vec<efto_core::plugins::Permission> = perms.iter().map_while(|p| efto_core::plugins::Permission::parse(p).ok()).collect();
         let effective = sorted(grant_file.effective_granted(id, &digest, &declared_enums, true).iter().map(|p| p.as_str().to_string()).collect());
         // Use the actual installed declarations, not the updated catalog (catalog may be overwritten by installer).
-        let active = existing_grant.unwrap_or(PluginGrant { digest: digest.clone(), declared: declared.clone(), granted: if revoked { vec![] } else { effective }, approved_at: 0 });
+        let mut active = existing_grant.unwrap_or(PluginGrant { digest: digest.clone(), declared: declared.clone(), granted: if revoked { vec![] } else { effective }, approved_at: 0 });
+        if revoked || grant_file.find(id,&digest).is_some(){
+            active.granted=sorted(grant_file.effective_granted(id,&digest,&declared_enums,false).iter().map(|p|p.as_str().to_string()).collect());
+        }
         let reason = if eligible { String::new() } else if separate { "由用户单独安装；应用更新不接管".into() } else if !under_user { "实际加载的不是受管用户目录中的插件；仅提示".into() } else { "内容或来源与官方记录不一致".into() };
         offers.push(Offer { id: id.clone(), version: version.clone(), digest: digest.clone(), installed_path: path.clone(),
             catalog_path: official.map(|d| d.root.clone()).unwrap_or_else(|| prev.map(|r| PathBuf::from(&r.catalog_path)).unwrap_or_else(|| path.clone())), managed: exact_prev, eligible, reason, granted: active.granted.clone(), declared: declared.clone(), revoked });
@@ -629,13 +640,15 @@ pub fn confirm_started(root: &Path, current: &str) -> bool {
     let mut final_items = plan.items.clone();
     let mut checked = Vec::new();
     for (index, p) in plan.items.iter().enumerate() {
-        let (Some(before), Some(after)) = (&p.before, &p.after) else { return fail(&mut st, format!("{} 缺少确认所需的授权记录", p.id)); };
+        let (Some(_before), Some(after)) = (&p.before, &p.after) else { return fail(&mut st, format!("{} 缺少确认所需的授权记录", p.id)); };
         let meta = fs::symlink_metadata(&p.target);
         let descriptor = efto_core::plugins::load_descriptor(&p.target).ok();
         let digest = efto_core::plugins::grants::content_digest(&p.target);
         let mut declared: Vec<String> = descriptor.as_ref().map(|d| d.manifest.permissions.iter().map(|p| p.as_str().to_string()).collect()).unwrap_or_default();
         declared.sort(); declared.dedup();
-        let exact = meta.as_ref().map(|m| m.is_dir() && !m.is_symlink()).unwrap_or(false) && digest == after.digest
+        let tree_matches=st.staged_trees.get(&p.id).is_some_and(|expected|
+            crate::plugin_tree::checksum(&p.target).is_ok_and(|actual|&actual==expected));
+        let exact = tree_matches && meta.as_ref().map(|m| m.is_dir() && !m.is_symlink()).unwrap_or(false) && digest == after.digest
             && declared == after.declared && p.target == data_root.join("plugins").join(&p.id)
             && descriptor.as_ref().is_some_and(|d| d.problems.is_empty() && !d.host_incompatible && d.manifest.name == p.id && d.manifest.version == p.version);
         if !exact {
@@ -677,7 +690,7 @@ pub fn confirm_started(root: &Path, current: &str) -> bool {
                 after.granted.iter().filter_map(|raw| efto_core::plugins::Permission::parse(raw).ok()).collect()
             };
             granted = normalize_granted(&final_perms.iter().map(|p| p.as_str().to_string()).collect::<Vec<_>>());
-            if let Err(e) = grants.approve(&p.id, &after.digest, &final_perms, approved_at) {
+            if let Err(e) = grants.approve_scope(&p.id, &after.digest, &after.declared_enums(), &final_perms, approved_at) {
                 return fail(&mut st, format!("{} 授权记录无效: {e}", p.id));
             }
             changed_grant = true;
@@ -688,6 +701,7 @@ pub fn confirm_started(root: &Path, current: &str) -> bool {
         let encoded = match serde_json::to_vec_pretty(&grants) { Ok(v) => v, Err(e) => return fail(&mut st, format!("授权记录编码失败: {e}")) };
         if let Err(e) = write_atomic(&grant_path, &encoded) { return fail(&mut st, format!("授权记录保存失败，下次启动重试确认: {e}")); }
     }
+    st.previous_trees = st.verified_trees.clone();
     for p in &final_items {
         let (Some(after), Some(before)) = (&p.after, &p.before) else { continue; };
         let Some(receipt) = st.receipts.iter_mut().find(|r| r.id == p.id && Path::new(&r.installed_path) == p.target) else {
@@ -696,6 +710,7 @@ pub fn confirm_started(root: &Path, current: &str) -> bool {
         if receipt.digest != before.digest && receipt.digest != after.digest {
             return fail(&mut st, format!("{} 的安装收据摘要与事务不一致", p.id));
         }
+        if let Some(tree)=st.staged_trees.remove(&p.id) { st.verified_trees.insert(p.id.clone(),tree); }
         receipt.version = p.version.clone(); receipt.digest = after.digest.clone(); receipt.approved = Some(after.clone());
         receipt.pending_grant = None; receipt.owned = p.owned.clone(); receipt.files = p.files.clone();
     }
@@ -764,7 +779,7 @@ pub fn snapshot(root: &Path, current: &str) -> Result<Value, String> {
     let preview: Vec<Value> = st.offers.iter().map(|o| {
         let mut added = Vec::new();
         if let Some(a) = st.available.as_ref().and_then(|m| m.assets.iter().find(|a| a.kind == "plugin" && a.id == o.id && is_newer(&a.version, &o.version) == Some(true))) {
-            added = a.permissions.iter().filter(|p| !o.granted.contains(p)).cloned().collect();
+            added = a.permissions.iter().filter(|p| !o.declared.contains(p)).cloned().collect();
         }
         let eligible = o.eligible && st.receipts.iter().any(|r| r.id == o.id && r.digest == o.digest && st.available.as_ref().and_then(|m| m.assets.iter().find(|a| a.kind == "plugin" && a.id == o.id)).is_some_and(|a| is_newer(&a.version, &o.version) == Some(true)));
         json!({"id":o.id,"version":o.version,"digest":o.digest,"installed_path":o.installed_path,"eligible":eligible,"reason":o.reason,"receipt_confirmed":active.contains(&o.id.to_lowercase()),"declared":o.declared,"granted":o.granted,"new_permissions":added,"revoked":o.revoked,"source":"official-release"})

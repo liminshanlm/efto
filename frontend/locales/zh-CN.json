@@ -823,7 +823,7 @@
   "settings.update.noReceipt": "未确认来源；仅展示，不自动替换",
   "settings.update.grantOld": "当前有效授权",
   "settings.update.grantNew": "新版声明",
-  "settings.update.newPerm": "需要新确认",
+  "settings.update.newPerm": "新增声明（默认开放，保留用户限制）",
   "settings.update.confirmDownloadShort": "确认下载",
   "settings.update.downloadOnly": "仅下载核验",
   "settings.update.nextStart": "下次启动时更新",

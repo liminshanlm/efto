@@ -148,6 +148,9 @@ pub struct Grant {
     pub digest: String,
     /// 已批准的能力
     pub granted: Vec<Permission>,
+    /// Explicit exclusions survive trusted upgrades. None denotes a legacy decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub denied: Option<Vec<Permission>>,
     /// 最近一次确认时间（Unix 秒，仅供展示；不参与判定）
     #[serde(default)]
     pub approved_at: u64,
@@ -485,8 +488,22 @@ impl GrantsFile {
             plugin: plugin.to_string(),
             digest: digest.to_string(),
             granted: list,
+            denied: None,
             approved_at: now,
         });
+        Ok(())
+    }
+
+    pub fn approve_scope(&mut self, plugin: &str, digest: &str, declared: &[Permission],
+                         granted: &[Permission], now: u64) -> Result<(), String> {
+        let mut denied = self.grants.iter().find(|g| g.plugin == plugin)
+            .and_then(|g| g.denied.clone()).unwrap_or_default();
+        denied.extend(declared.iter().copied().filter(|p| !granted.contains(p)));
+        denied.retain(|p| !granted.contains(p));
+        denied.sort();
+        denied.dedup();
+        self.approve(plugin, digest, granted, now)?;
+        self.grants.last_mut().unwrap().denied = Some(denied);
         Ok(())
     }
 
@@ -509,6 +526,7 @@ impl GrantsFile {
         let mut changed = false;
         for g in self.grants.iter_mut() {
             if g.plugin == plugin && g.granted.contains(&perm) {
+                if let Some(denied) = &mut g.denied { denied.push(perm); }
                 g.granted.retain(|p| *p != perm);
                 changed = true;
             }

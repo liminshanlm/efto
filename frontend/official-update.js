@@ -52,7 +52,7 @@
         if (!preview || !preview.eligible || preview.revoked) { parts.push(' · <em>' + esc(tr('settings.update.noReceipt', '未确认来源；仅展示，不自动替换')) + '</em></div>'); return; }
         else {
           parts.push('<div>' + esc(tr('settings.update.grantOld', '当前有效授权')) + ': ' + esc((preview.granted || []).join(', ') || '—') + ' · ' + esc(tr('settings.update.grantNew', '新版声明')) + ': ' + esc(x.permissions.join(', ') || '—') + '</div>');
-          if (preview.new_permissions && preview.new_permissions.length) parts.push('<div>' + esc(tr('settings.update.newPerm', '需要新确认')) + ': ' + esc(preview.new_permissions.join(', ')) + '</div>');
+          if (preview.new_permissions && preview.new_permissions.length) parts.push('<div>' + esc(tr('settings.update.newPerm', '新增声明（默认开放，保留用户限制）')) + ': ' + esc(preview.new_permissions.join(', ')) + '</div>');
         }
         parts.push('<button class="btn ghost" data-ou-plugin="' + esc(x.name) + '"' + (staged ? ' disabled' : '') + '>' + esc(staged ? tr('settings.update.staged', '已暂存') : preview ? tr('settings.update.confirmDownloadShort', '确认下载') : tr('settings.update.downloadOnly', '仅下载核验')) + '</button></div>');
       }
@@ -97,12 +97,11 @@
         var a = (st.available.assets || []).filter(function (x) { return x.name === name; })[0];
         if (!a) return;
         var preview = (st.plugins || []).filter(function (q) { return q.id === a.id; })[0];
-        // Explicit confirmation of the shown new scope overrides prior narrow grants for this new digest.
-        // It never applies to an unrelated installed copy. Cancel rejects immediately.
-        var perms = null;
-        if (preview && window.confirm(tr('settings.update.confirmPermissions', '请确认只把新版本声明的以下权限授予该插件（不会提升管理员或放宽操作系统权限）：\n') + (a.permissions.join(', ') || '—'))) perms = a.permissions;
-        else { toast(tr('settings.update.cancelPermissions', '未确认权限，已保留旧版本。'), true); api.busy = false; load(); return; }
-        call('official_update_download', { name: name, permissions: perms }).then(function () { toast(tr('settings.update.stagedOk', '已核验并暂存，尚未安装。')); load(); })
+        if (!preview || !preview.eligible || preview.revoked) {
+          toast(tr('settings.update.cancelPermissions', '来源未确认或已撤销授权，保留旧版本。'), true);
+          api.busy = false; load(); return;
+        }
+        call('official_update_download', { name: name, permissions: null }).then(function () { toast(tr('settings.update.stagedOk', '已核验并暂存，尚未安装。')); load(); })
           .catch(function (e) { toast(String(e), true); }).then(function () { api.busy = false; load(); }); return;
       }
       var action = cmd.getAttribute('data-ou-cmd');

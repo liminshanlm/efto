@@ -40,6 +40,7 @@ default = []
 official-update = []
 
 [dependencies]
+sha2 = "0.10"
 efto-core.workspace = true
 efto-jsrt.workspace = true
 
@@ -129,6 +130,7 @@ objc2-core-foundation = { version = "0.3", features = ["CFArray", "CFDictionary"
 objc2-core-graphics = { version = "0.3", features = ["CGWindow", "CGEvent", "CGEventSource", "CGEventTypes", "CGRemoteOperation"] }
 
 [build-dependencies]
+sha2 = "0.10"
 tauri-build = { version = "2", features = [] }
 
 [dev-dependencies]

@@ -79,13 +79,13 @@ pub struct AppData {
     pub index_watch: Mutex<IndexWatchState>,
     /// 插件权限授权表（按插件 id + 内容摘要保存，见 `core::plugins::grants`）。
     pub plugin_grants: Mutex<efto_core::plugins::GrantsFile>,
+    grant_load_error: Option<String>,
+    /// Verify large plugin trees once per activation. Reload and update invalidate both caches.
+    verified_trees: Mutex<std::collections::HashMap<String,(std::path::PathBuf,String)>>,
     /// 内容摘要缓存：插件 id → (根目录, 摘要)。根目录变了要重算。
     grant_digests: Mutex<std::collections::HashMap<String, (String, String)>>,
-    /// 随 efto 附带的插件 id 集合（默认开放其声明范围，见 spec 2026-12-26-bundled-plugin-default-grants）。
-    /// 进程内缓存：内置目录随安装包走，不随运行变化（`None` 表示还没扫过）。
-    bundled_ids: Mutex<Option<Vec<String>>>,
     #[cfg(test)]
-    pub test_bundled_dir: Mutex<Option<std::path::PathBuf>>,
+    bundled_ids: Mutex<Option<Vec<String>>>,
     /// 跨插件显式传递的待领取引用（一次性，60 秒有效）。
     pub pipeline: Mutex<efto_core::plugins::pipeline::OfferBoard>,
     /// 挂起的 `efto.pipeline.take`（等用户选定接收方）。
@@ -183,7 +183,7 @@ impl AppData {
         } else {
             efto_core::query_learning::QueryLearning::default()
         };
-        let grants = efto_core::plugins::GrantsFile::load(&Self::grants_path());
+        let grants = efto_core::plugins::GrantsFile::load_checked(&Self::grants_path());
         Self {
             settings: Mutex::new(settings),
             index: RwLock::new(index),
@@ -213,11 +213,13 @@ impl AppData {
             query_learning: Mutex::new(learning),
             index_generation: Mutex::new(efto_core::apps::watch::GenerationBoard::new()),
             index_watch: Mutex::new(IndexWatchState::default()),
-            plugin_grants: Mutex::new(grants),
+            grant_load_error: grants.as_ref().err().cloned(),
+            plugin_grants: Mutex::new(grants.unwrap_or_default()),
+            verified_trees: Mutex::new(std::collections::HashMap::new()),
             grant_digests: Mutex::new(std::collections::HashMap::new()),
-            bundled_ids: Mutex::new(None),
             #[cfg(test)]
-            test_bundled_dir: Mutex::new(None),
+            bundled_ids: Mutex::new(None),
+
             pipeline: Mutex::new(efto_core::plugins::pipeline::OfferBoard::new()),
             pipeline_take: Mutex::new(None),
             result_prefs: Mutex::new(efto_core::result_prefs::ResultPrefs::load(
@@ -446,18 +448,22 @@ impl AppData {
         digest
     }
 
-    /// 随 efto 附带的插件 id 集合（进程内缓存；内置目录不存在时为空）。
-    fn bundled_ids(&self) -> Vec<String> {
-        let mut guard = self.bundled_ids.lock();
-        guard
-            .get_or_insert_with(efto_core::plugins::PluginRegistry::bundled_plugin_ids)
-            .clone()
-    }
-
-    /// 该插件是否随 efto 附带（按 id 命中随附插件集合，默认开放其声明范围）。
-    pub fn is_bundled_plugin(&self, plugin: &str) -> bool {
-        let id = plugin.to_ascii_lowercase();
-        self.bundled_ids().iter().any(|b| *b == id)
+    pub(crate) fn permission_decision(&self,id:&str,root:&std::path::Path,digest:&str,
+        declared:&[efto_core::plugins::Permission],present:bool)->Result<crate::plugin_trust::Decision,String>{
+        if let Some(error)=&self.grant_load_error{return Err(error.clone());}
+        let grants=self.plugin_grants.lock().clone();
+        #[cfg(test)]
+        if self.bundled_ids.lock().as_ref().is_some_and(|ids|ids.iter().any(|s|s==id)){
+            return Ok(crate::plugin_trust::decide(id,digest,declared,present,&grants,"测试随附",None));
+        }
+        crate::plugin_trust::resolve_with(id,root,digest,declared,present,&grants,|path|{
+            if let Some((old,hash))=self.verified_trees.lock().get(id){
+                if old==path{return Ok(hash.clone());}
+            }
+            let hash=crate::plugin_tree::checksum(path)?;
+            self.verified_trees.lock().insert(id.to_owned(),(path.to_owned(),hash.clone()));
+            Ok(hash)
+        })
     }
 
     /// 判定某个插件的**一个**能力是否可用：声明 + 授权 + 内容摘要 + 随附默认开放。
@@ -484,36 +490,7 @@ impl AppData {
             }
         };
         let digest = self.grant_digest(plugin, &root);
-        let bundled = efto_core::config::Settings::bundled_plugin_dir();
-        #[cfg(test)]
-        let bundled = self.test_bundled_dir.lock().clone().or(bundled);
-        let default_open = self.is_bundled_plugin(plugin)
-            && bundled.is_some_and(|dir| {
-                let installed = dir.join(plugin);
-                !crate::update_apply::is_link(&dir) && !crate::update_apply::is_link(&installed)
-                    && installed.canonicalize().is_ok_and(|p| p == root)
-            });
-        // One receipt snapshot for both gates. Do not hold the grants lock during disk I/O.
-        let state = crate::official_update::read_state(&crate::official_update::root())?;
-        let receipt = state.receipts.iter().find(|r| r.id.eq_ignore_ascii_case(plugin)
-            && !crate::update_apply::is_link(std::path::Path::new(&r.installed_path))
-            && std::path::Path::new(&r.installed_path).canonicalize().is_ok_and(|p| p == root));
-        let pending = receipt.and_then(|r| r.pending_grant.as_ref().filter(|g| g.digest != r.digest));
-        let confirmed = receipt.and_then(|r| r.approved.as_ref().filter(|g| g.digest == r.digest));
-        let enum_strings = |xs: &[String]| xs.iter().filter_map(|p| efto_core::plugins::Permission::parse(p).ok()).collect::<Vec<_>>();
-        let pending_raw = pending.as_ref().map(|g| (g.digest.clone(), enum_strings(&g.declared)));
-        let confirmed_raw = confirmed.as_ref().map(|g| (g.digest.clone(), enum_strings(&g.declared), enum_strings(&g.granted)));
-        let pending_view = pending_raw.as_ref().map(|(d,p)| (d.as_str(), p.as_slice()));
-        let confirmed_view = confirmed_raw.as_ref().map(|(d,p,g)| (d.as_str(), p.as_slice(), g.as_slice()));
-        let grants = self.plugin_grants.lock();
-        let v = if receipt.is_some() {
-            grants.verdict_for_official(plugin, &digest, &declared, perm, pending_view, confirmed_view, default_open)
-        } else { grants.verdict_with_default(plugin, &digest, &declared, perm, default_open) };
-        if v.is_allowed() {
-            Ok(())
-        } else {
-            Err(v.message(perm))
-        }
+        self.permission_decision(plugin,&root,&digest,&declared,true)?.check(&declared,perm)
     }
 
     /// 测试用：直接指定随附插件集合（单测进程没有 exe 同级的 `plugins/`，
@@ -525,6 +502,9 @@ impl AppData {
 
     /// 根目录内容变化后清掉摘要缓存（插件重载 / 目录变更时调用）。
     pub fn invalidate_grant_digest(&self, plugin: Option<&str>) {
+        let mut trees=self.verified_trees.lock();
+        if let Some(id)=plugin{trees.remove(id);}else{trees.clear();}
+        drop(trees);
         let mut cache = self.grant_digests.lock();
         match plugin {
             Some(id) => {
@@ -539,8 +519,10 @@ impl AppData {
         &self,
         plugin: &str,
         root: &std::path::Path,
+        declared: &[efto_core::plugins::Permission],
         granted: &[efto_core::plugins::Permission],
     ) -> Result<(), String> {
+        if let Some(error)=&self.grant_load_error{return Err(error.clone());}
         // 复用摘要缓存（`grant_digest` 自己会按根目录命中 / 重算），不再重复哈希一遍
         let digest = self.grant_digest(plugin, root);
         let now = std::time::SystemTime::now()
@@ -550,26 +532,23 @@ impl AppData {
         // 落盘在锁外做：写盘慢（磁盘抖动 / 杀软）时不能卡住别的线程查权限
         let snapshot = {
             let mut grants = self.plugin_grants.lock();
-            grants.approve(plugin, &digest, granted, now)?;
+            grants.approve_scope(plugin, &digest, declared, granted, now)?;
             grants.clone()
         };
         snapshot.save(&Self::grants_path())
     }
 
     /// 撤销某插件的授权（整条删除并落盘）。
-    pub fn revoke_plugin_grants(&self, plugin: &str) -> bool {
+    pub fn revoke_plugin_grants(&self, plugin: &str) -> Result<bool,String> {
+        if let Some(error)=&self.grant_load_error{return Err(error.clone());}
         let changed = {
             let mut grants = self.plugin_grants.lock();
             let changed = grants.revoke(plugin);
-            if !changed {
-                return false;
-            }
+            if !changed { return Ok(false); }
             grants.clone()
         };
-        if let Err(e) = changed.save(&Self::grants_path()) {
-            tracing::warn!("权限授权表落盘失败: {e}");
-        }
-        true
+        changed.save(&Self::grants_path())?;
+        Ok(true)
     }
 
     /// 开关切换后重载/清空内存里的学习记录。

@@ -261,6 +261,17 @@ test('conversation × waits for confirmation, deletes by id and resets cancellat
   click('a');
   dialog.close();
   assert.equal(state.conversations.length,1);
+  state.conversations.unshift({id:'empty',title:'新对话',messages:[]});
+  state.currentId='empty';
+  click('empty');
+  dialog.close('delete');
+  assert.equal(state.currentId,'a');
+  assert.equal(state.conversations.length,1);
+  click('a');
+  dialog.close('delete');
+  assert.equal(state.conversations.length,1);
+  assert.equal(state.currentId,state.conversations[0].id);
+  assert.equal(state.conversations[0].messages.length,0);
 });
 
 test('local images and documents never enter cloud OCR, normal history or search sends',()=>{

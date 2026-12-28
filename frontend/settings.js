@@ -1229,7 +1229,7 @@
   }
 
   // 权限区块：展示声明范围、待确认提示，并给出"授权 / 撤销"按钮。
-  // 随附插件只有在从未留下记录时实际默认开放（default_open）；仍有「撤销授权」按钮。
+  // 可信插件按实际来源和用户限制显示默认开放状态；仍有「撤销授权」按钮。
   function grantsBlock(p) {
     var g = grantRows[p.id];
     if (!g) return '';
@@ -1250,6 +1250,7 @@
           esc(T('settings.plugins.grantDefaultOpen', '随附插件：默认开放它声明的全部能力，无需手动确认；仍可撤销。')) +
           '</div>'
         : '');
+    if (g.trust_source) review = '<div class="hint">' + esc(g.trust_source) + '</div>' + review;
     var actions = '';
     if (g.pending_review) {
       actions = '<button class="btn ghost plugin-grant-approve" data-plugin-grant="' + esc(p.id) + '">' +

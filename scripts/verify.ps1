@@ -354,6 +354,8 @@ if ($code -eq 0 -and $text -match '"ok":true') {
   Write-Host (([string]$text).Trim())
 }
 
+$env:EFTO_UPDATE_TEST_DATA_ROOT = $previousGrantRoot
+
 # everything: pure JS logic (CSV parsing, noise filter, es arg building) runs
 # Plugin scaffolding and dev mode: init produces a runnable TS plugin without
 # Node, refuses to overwrite a non-empty dir, check rejects enum, dev reloads
@@ -445,7 +447,10 @@ New-Item -ItemType Directory -Force -Path $grantDir | Out-Null
   $utf8NoBom)
 $env:EFTO_PLUGIN_DIRS = $env:EFTO_PLUGIN_DIRS + ';' + $grantDir
 # Make sure no stale grant from an earlier run is left behind.
-$grantsFile = Join-Path $env:USERPROFILE '.efto\plugin-grants.json'
+$previousGrantRoot = $env:EFTO_UPDATE_TEST_DATA_ROOT
+$env:EFTO_UPDATE_TEST_DATA_ROOT = Join-Path $work ('grants-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $env:EFTO_UPDATE_TEST_DATA_ROOT | Out-Null
+$grantsFile = Join-Path $env:EFTO_UPDATE_TEST_DATA_ROOT 'plugin-grants.json'
 $grantsBackup = ''
 if (Test-Path -LiteralPath $grantsFile) {
   $grantsBackup = [System.IO.File]::ReadAllText($grantsFile)
@@ -519,13 +524,9 @@ if ($code -eq 0 -and $text -match 'verify-grant' -and $text -match 'pending_revi
   Write-Host "  FAIL (exit $code)" -ForegroundColor Red
 }
 
-# Bundled plugins (ids discovered in the installed plugin dir next to the exe)
-# are open by default: no grant record is needed, the declared scope just works,
-# and a revoke keeps them off across restarts until they are approved again.
-# The probe reuses a bundled plugin id so the default-open rule applies, while
-# its body only calls the declared clipboard capability.
+# A same-name override must fail until its real directory is explicitly trusted.
 Write-Host '==> bundled plugin default grants'
-$bundledProbe = Join-Path $work 'bundled-probe'
+$bundledProbe = Join-Path $env:EFTO_UPDATE_TEST_DATA_ROOT 'text-beautify'
 if (Test-Path -LiteralPath $bundledProbe) { Remove-Item -Recurse -Force -LiteralPath $bundledProbe }
 New-Item -ItemType Directory -Force -Path $bundledProbe | Out-Null
 [System.IO.File]::WriteAllText(
@@ -540,17 +541,17 @@ $savedDirs = $env:EFTO_PLUGIN_DIRS
 $env:EFTO_PLUGIN_DIRS = $bundledProbe + ';' + $savedDirs
 # Start from an empty grants file so no record exists for the bundled id.
 if (Test-Path -LiteralPath $grantsFile) { Remove-Item -Force -LiteralPath $grantsFile }
-# 1) List mode marks the bundled plugin as default-granted and not pending.
 $f = Join-Path $work 'bundled-list.txt'
-$code = Run @('plugin-grant', '--json') $f
-$text = ReadOut $f
-if ($code -eq 0 -and $text -match '"default_granted":true' -and $text -match '"plugin":"text-beautify"') {
-  Write-Host '  OK (list marks bundled plugins default_granted)' -ForegroundColor Green
-} else {
+$code = Run @('plugin-run','text-beautify','go','x','--json') $f
+if ($code -ne 0 -or (ReadOut $f) -notmatch 'BUNDLED denied') {
   $fail++
-  Write-Host "  FAIL: bundled plugin not reported as default_granted (exit $code)" -ForegroundColor Red
-  Write-Host (([string]$text).Trim())
+  Write-Host 'FAIL: same-name override must not be trusted' -ForegroundColor Red
 }
+$code = Run @('plugin-trust','text-beautify',$bundledProbe,'--json') $f
+if ($code -ne 0) { $fail++; Write-Host (ReadOut $f) }
+$code = Run @('plugin-grant','--json') $f
+$row = ((ReadOut $f | ConvertFrom-Json).plugins | Where-Object { $_.plugin -eq 'text-beautify' })
+if ($code -ne 0 -or !$row.default_open) { $fail++; Write-Host 'FAIL: trusted development grant' }
 # 2) No grant record: the declared capability works right away.
 $f = Join-Path $work 'bundled-open.txt'
 $code = Run @('plugin-run', 'text-beautify', 'go', 'x', '--json') $f
@@ -562,6 +563,26 @@ if ($code -eq 0 -and $text -match 'BUNDLED copied' -and $text -notmatch 'BUNDLED
   Write-Host "  FAIL: bundled plugin was refused without a grant record (exit $code)" -ForegroundColor Red
   Write-Host (([string]$text).Trim())
 }
+# Explicit old approval + an added declaration. Trust is local to this exact directory.
+$code = Run @('plugin-grant','text-beautify','--permissions','clipboard','--json') $f
+if ($code -ne 0) { $fail++; Write-Host (ReadOut $f) }
+[System.IO.File]::WriteAllText(
+  (Join-Path $bundledProbe 'efto-plugin.json'),
+  '{"name":"text-beautify","version":"0.0.2","main":"main.js","permissions":["clipboard","file"]}',
+  $utf8NoBom)
+$code = Run @('plugin-grant','--json') $f
+$row = ((ReadOut $f | ConvertFrom-Json).plugins | Where-Object { $_.plugin -eq 'text-beautify' })
+if ($code -ne 0 -or !$row.default_open -or $row.granted -notcontains 'file') {
+  $fail++; Write-Host 'FAIL: trusted upgrade did not receive new declaration'
+}
+$code = Run @('plugin-trust','text-beautify','--revoke','--json') $f
+if ($code -ne 0) { $fail++; Write-Host (ReadOut $f) }
+$code = Run @('plugin-run','text-beautify','go','x','--json') $f
+if ($code -ne 0 -or (ReadOut $f) -notmatch 'BUNDLED denied') {
+  $fail++; Write-Host 'FAIL: removed directory trust still in effect'
+}
+$code = Run @('plugin-trust','text-beautify',$bundledProbe,'--json') $f
+if ($code -ne 0) { $fail++; Write-Host (ReadOut $f) }
 # 3) Revoke: the plugin must be refused in a fresh process (revoke wins over default-open).
 $f = Join-Path $work 'bundled-revoke.txt'
 $code = Run @('plugin-grant', 'text-beautify', '--revoke', '--json') $f

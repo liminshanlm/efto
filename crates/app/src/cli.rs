@@ -34,9 +34,7 @@ pub struct CliHost {
     /// 静音模式下仍需把回显留给 `--json`，避免 agent 只看到空事件数组
     lines: std::sync::Mutex<Vec<String>>,
     /// 权限授权表（与 GUI 共用 `~/.efto/plugin-grants.json`）
-    grants: efto_core::plugins::GrantsFile,
-    /// 随 efto 附带的插件 id 集合（默认开放其声明范围，见 spec 2026-12-26-bundled-plugin-default-grants）
-    bundled: std::sync::Mutex<Option<Vec<String>>>,
+    grants: Result<efto_core::plugins::GrantsFile,String>,
 }
 
 impl CliHost {
@@ -46,19 +44,10 @@ impl CliHost {
             roots: std::sync::Mutex::new(BTreeMap::new()),
             quiet,
             lines: std::sync::Mutex::new(Vec::new()),
-            grants: efto_core::plugins::GrantsFile::load(
+            grants: efto_core::plugins::GrantsFile::load_checked(
                 &efto_core::fsutil::data_root().join("plugin-grants.json"),
             ),
-            bundled: std::sync::Mutex::new(None),
         }
-    }
-
-    /// 该插件是否随 efto 附带（按 id 命中随附插件集合）。
-    fn is_bundled(&self, plugin: &str) -> bool {
-        let mut guard = self.bundled.lock().unwrap_or_else(|p| p.into_inner());
-        let ids = guard.get_or_insert_with(efto_core::plugins::PluginRegistry::bundled_plugin_ids);
-        let id = plugin.to_ascii_lowercase();
-        ids.iter().any(|b| *b == id)
     }
 
     fn add_root(&self, plugin: &str, root: PathBuf) {
@@ -122,18 +111,10 @@ impl CliHost {
         .map(|m| m.permissions)
         .unwrap_or_default();
         let digest = efto_core::plugins::grants::content_digest(&root);
-        let default_open = self.is_bundled(plugin);
-        let v = self
-            .grants
-            .verdict_with_default(plugin, &digest, &declared, perm, default_open);
-        if v.is_allowed() {
-            Ok(())
-        } else {
-            Err(format!(
-                "{}（cli 非交互，无法弹窗授权；请先在 设置 → 插件 里确认该插件，或写 ~/.efto/plugin-grants.json）",
-                v.message(perm)
-            ))
-        }
+        let grants = self.grants.as_ref().map_err(Clone::clone)?;
+        crate::plugin_trust::resolve(plugin, &root, &digest, &declared, true, grants)?
+            .check(&declared, perm)
+            .map_err(|e| format!("{e}（CLI 非交互，请在设置 → 插件确认权限）"))
     }
 }
 
@@ -655,6 +636,10 @@ pub fn main(args: &[String]) -> i32 {
         "plugin-init" => cmd_plugin_init(&flags),
         "plugin-check" => cmd_plugin_check(&settings, &flags),
         "plugin-dev" => cmd_plugin_dev(&settings, &flags),
+        "plugin-trust" => match crate::plugin_trust::register(&flags.positional,flags.revoke) {
+            Ok(message)=>{if flags.as_json {println!("{}",json!({"ok":true,"message":message}));}else{println!("{message}");} 0},
+            Err(e)=>report_error(flags.as_json,"trust_failed",e,1),
+        },
         "plugin-grant" => cmd_plugin_grant(&settings, &flags),
         "run-command" => cmd_run_command(&settings, &flags),
         "files" => cmd_files(&flags),
@@ -704,6 +689,7 @@ const USAGE: &str = r#"用法: efto-cli <子命令> [参数]   （efto-cli.exe�
   plugin-dev <目录> [--json] [--wait-ms N]
                                 开发模式：监听目录，校验通过才替换实例（失败保留最后可用版本），
                                 输出文件、阶段、报错定位与耗时；--wait-ms 只跑有限时长后退出
+  plugin-trust <id> <实际插件目录> | --revoke   登记或取消自带插件的开发目录信任
   plugin-grant [<插件id> --permissions a,b | --revoke] [--json]
                                 权限授权管理：不带参数列出各插件的声明与授权状态；
                                 --permissions 批准（必须在清单 permissions 内）；--revoke 撤销
@@ -1454,34 +1440,27 @@ fn cmd_plugin_init(f: &CliFlags) -> i32 {
 /// CLI 不做弹窗授权：没有授权就报明确错误，等用户在 GUI 或这里显式批准。
 fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
     let path = efto_core::fsutil::data_root().join("plugin-grants.json");
+    let mut grants=match efto_core::plugins::GrantsFile::load_checked(&path){
+        Ok(g)=>g,Err(e)=>return report_error(f.as_json,"grant_read_failed",e,1)
+    };
     let Some(id) = f.positional.first().cloned() else {
         // 列出全部
         let settings = Settings::load();
         let mut registry = PluginRegistry::discover(&settings.effective_plugin_dirs());
         registry.set_disabled(&settings.disabled_plugins);
-        let grants = efto_core::plugins::GrantsFile::load(&path);
-        let bundled = efto_core::plugins::PluginRegistry::bundled_plugin_ids();
         let rows: Vec<Value> = registry
             .plugins()
             .iter()
             .map(|d| {
                 let pid = d.id();
                 let digest = efto_core::plugins::grants::content_digest(&d.root);
-                let default_granted = bundled.iter().any(|b| *b == pid.to_ascii_lowercase());
-                let default_open = grants.uses_default_grant(&pid, default_granted);
-                let granted = grants.effective_granted(
-                    &pid,
-                    &digest,
-                    &d.manifest.permissions,
-                    default_granted,
-                );
-                let pending_review = grants.review(
-                    &pid,
-                    &digest,
-                    d.manifest.permissions_declared,
-                    &d.manifest.permissions,
-                    default_granted,
-                ) != efto_core::plugins::grants::GrantReview::None;
+                let decision = crate::plugin_trust::resolve(&pid,&d.root,&digest,&d.manifest.permissions,
+                    d.manifest.permissions_declared,&grants);
+                let (decision,failure)=crate::plugin_trust::Decision::for_display(decision);
+                let default_granted=decision.trusted();
+                let default_open=decision.default_open;
+                let granted=decision.granted;
+                let pending_review=decision.review != efto_core::plugins::grants::GrantReview::None;
                 json!({
                     "plugin": pid,
                     "declared": d.manifest.permissions.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
@@ -1489,6 +1468,7 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
                     "granted": granted.iter().map(|p| p.as_str()).collect::<Vec<_>>(),
                     "default_granted": default_granted,
                     "default_open": default_open,
+                    "trust_source":decision.source,"error":failure,
                     "revoked": grants.is_revoked(&pid),
                     "pending_review": pending_review,
                 })
@@ -1499,7 +1479,7 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
         } else {
             for r in &rows {
                 println!(
-                    "{}  declared=[{}]  granted=[{}]  {}",
+                    "{}  declared=[{}]  granted=[{}]  {} {}",
                     r["plugin"].as_str().unwrap_or("?"),
                     r["declared"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
                     r["granted"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(",")).unwrap_or_default(),
@@ -1511,7 +1491,7 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
                         "随附默认开放"
                     } else {
                         "已确认"
-                    },
+                    }, r["error"].as_str().or_else(||r["trust_source"].as_str()).unwrap_or(""),
                 );
             }
         }
@@ -1525,7 +1505,6 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
         return report_error(f.as_json, "unknown_plugin", format!("未知插件: {id}"), EXIT_NOT_FOUND);
     };
     let digest = efto_core::plugins::grants::content_digest(&desc.root);
-    let mut grants = efto_core::plugins::GrantsFile::load(&path);
     if f.revoke {
         let changed = grants.revoke(&id);
         if changed {
@@ -1586,7 +1565,7 @@ fn cmd_plugin_grant(_settings: &Settings, f: &CliFlags) -> i32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    if let Err(e) = grants.approve(&id, &digest, &perms, now) {
+    if let Err(e) = grants.approve_scope(&id, &digest, declared, &perms, now) {
         return report_error(f.as_json, "approve_failed", e, 1);
     }
     if let Err(e) = grants.save(&path) {
@@ -2266,13 +2245,13 @@ fn cmd_capabilities(settings: &Settings, f: &CliFlags) -> i32 {
         },
         "subcommands": [
             "search", "launch", "apps", "index", "plugins", "plugin-run",
-            "plugin-init", "plugin-check", "plugin-dev", "plugin-grant", "run-command",
+            "plugin-init", "plugin-check", "plugin-dev", "plugin-trust", "plugin-grant", "run-command",
             "files", "action", "bench", "ps", "focus", "tile-windows", "import-shortcuts",
             "capabilities", "version", "help"
         ],
         "exit_codes": { "ok": 0, "error": 1, "bad_args": 2, "not_found": 3, "timeout": 4 },
         "flags": {
-            "--json": ["search", "launch", "apps", "index", "plugins", "plugin-run", "plugin-init", "plugin-check", "plugin-dev", "plugin-grant", "run-command", "files", "action", "bench", "ps", "focus", "tile-windows", "import-shortcuts", "capabilities"],
+            "--json": ["search", "launch", "apps", "index", "plugins", "plugin-run", "plugin-init", "plugin-check", "plugin-dev", "plugin-trust", "plugin-grant", "run-command", "files", "action", "bench", "ps", "focus", "tile-windows", "import-shortcuts", "capabilities"],
             "--dry-run": ["launch", "files", "action", "focus", "tile-windows", "run-command", "import-shortcuts"],
             "--no-track": ["launch"],
             "--reveal": ["files"],
@@ -2294,7 +2273,7 @@ fn cmd_capabilities(settings: &Settings, f: &CliFlags) -> i32 {
             "--plugin": ["bench"],
             "--out": ["bench"],
             "--permissions": ["plugin-grant"],
-            "--revoke": ["plugin-grant"],
+            "--revoke": ["plugin-grant","plugin-trust"],
         },
         "actions": {
             "headless": ["reindex", "open_plugin_dir", "open_data_dir", "lock_screen"],

@@ -405,6 +405,7 @@ pub(crate) fn open_plugin(
         }
     };
 
+    data.invalidate_grant_digest(Some(plugin_id));
     if !snapshot.has_backend && !snapshot.has_ui {
         return Err(format!(
             "插件 {plugin_id} 无可执行入口：{}",
@@ -883,9 +884,10 @@ pub struct PluginGrantsView {
     pub declared: Vec<String>,
     /// 当前摘要下已批准的能力
     pub granted: Vec<String>,
-    /// 随 efto 附带、默认开放声明范围（无用户记录即放行）
+    pub trust_source: String,
+    /// 实际加载目录通过可信来源校验
     pub default_granted: bool,
-    /// 当前是否实际按随附默认开放生效（已确认、待重新确认或撤销后为 false）
+    /// 当前是否按可信默认范围开放全部声明权限
     pub default_open: bool,
     /// 用户显式撤销过（跨内容摘要保持，直到重新确认）
     pub revoked: bool,
@@ -924,15 +926,15 @@ fn plugin_grants_view(data: &Shared) -> Vec<PluginGrantsView> {
             .collect()
     };
     for (id, name, version, root, declared, declared_present) in descriptors {
+        data.invalidate_grant_digest(Some(&id));
         let digest = data.grant_digest(&id, &root);
-        let default_granted = data.is_bundled_plugin(&id);
-        let grants = data.plugin_grants.lock();
-        let granted = grants.effective_granted(&id, &digest, &declared, default_granted);
-        let default_open = grants.uses_default_grant(&id, default_granted);
-        let revoked = grants.is_revoked(&id);
-        // 与能力放行共用同一套判定：随附插件只有在从未留下记录时才默认开放；
-        // 已确认或撤销过的随附插件若只有旧摘要记录，同样进入待确认。
-        let (pending_review, reason) = match grants.review(&id, &digest, declared_present, &declared, default_granted) {
+        let revoked = data.plugin_grants.lock().is_revoked(&id);
+        let decision = data.permission_decision(&id,&root,&digest,&declared,declared_present);
+        let (decision,failure)=crate::plugin_trust::Decision::for_display(decision);
+        let default_granted=decision.trusted();
+        let default_open = decision.default_open;
+        let granted = decision.granted;
+        let (pending_review, reason) = match decision.review {
             efto_core::plugins::grants::GrantReview::None => (false, String::new()),
             efto_core::plugins::grants::GrantReview::Undeclared => (
                 true,
@@ -963,7 +965,8 @@ fn plugin_grants_view(data: &Shared) -> Vec<PluginGrantsView> {
             default_open,
             revoked,
             pending_review,
-            reason,
+            reason: failure.unwrap_or(reason),
+            trust_source: decision.source.to_string(),
             scope: declared
                 .iter()
                 .map(|p| (p.as_str().to_string(), p.describe().to_string()))
@@ -1028,7 +1031,7 @@ pub fn approve_plugin_grants(
             perms.push(p);
         }
     }
-    data.approve_plugin_grants(&plugin, &root, &perms)?;
+    data.approve_plugin_grants(&plugin, &root, &declared, &perms)?;
     // 授权变更后下次能力检查立即用新记录（摘要已按当前内容算好）
     Ok(())
 }
@@ -1041,7 +1044,7 @@ pub fn revoke_plugin_grants(
     data: State<'_, Shared>,
 ) -> Result<bool, String> {
     require_host_window(&window)?;
-    Ok(data.revoke_plugin_grants(plugin.trim()))
+    data.revoke_plugin_grants(plugin.trim())
 }
 
 /// 设置某个插件命令的自定义触发词（空字符串 = 删除，恢复清单原词）。
@@ -4914,7 +4917,7 @@ mod tests {
     /// 权限页需要区分「随附身份」与「此刻真的默认开放」：已有旧摘要记录的随附 ai-chat
     /// 必须显示为待确认，提供确认入口，而不是仅显示“默认开放 + 撤销授权”。
     #[test]
-    fn grants_view_marks_bundled_plugin_with_stale_record_pending_and_reopenable() {
+    fn grants_view_trusted_upgrade_and_revocation() {
         use efto_core::plugins::grants::{GrantsFile, Permission};
         use efto_core::plugins::PluginRegistry;
 
@@ -4947,17 +4950,17 @@ mod tests {
         assert!(v.default_granted && v.default_open && !v.pending_review);
         assert_eq!(v.granted.len(), 3);
 
-        // 有旧摘要记录：仍具随附身份，但不再实际默认开放，也不能继续显示全部已授权。
+        // 可信版本保留旧版全量决定，设置与实际调用一致。
         data.plugin_grants.lock().approve("ai-chat", "old-digest", &declared, 1).unwrap();
         let v = view();
-        assert!(v.default_granted && !v.default_open && v.pending_review && !v.revoked);
-        assert!(v.reason.contains("重新确认"), "{}", v.reason);
-        assert!(v.granted.is_empty());
+        assert!(v.default_granted && v.default_open && !v.pending_review && !v.revoked);
+        assert_eq!(v.granted.len(), 3);
+        assert!(data.check_permission("ai-chat",Permission::Network).is_ok());
 
-        // 以当前摘要确认后：按确认记录生效，页面回到非待审，仍可撤销。
+        // 可信版本的全量授权仍显示默认开放。
         data.plugin_grants.lock().approve("ai-chat", &digest, &declared, 2).unwrap();
         let v = view();
-        assert!(v.default_granted && !v.default_open && !v.pending_review);
+        assert!(v.default_granted && v.default_open && !v.pending_review);
         assert_eq!(v.granted.len(), 3);
 
         // 撤销后：保留待审原因与重新确认入口。

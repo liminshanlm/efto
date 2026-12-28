@@ -11,6 +11,8 @@
 //! 锁顺序约定：允许 `settings → registry → index`，禁止反向；
 //! 任何宿主能力都不得同步等待插件线程，插件线程也不得等待主线程（UI 类能力一律异步投递）。
 
+mod plugin_tree;
+mod plugin_trust;
 pub mod cli;
 mod actions;
 mod ai;

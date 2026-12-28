@@ -412,7 +412,9 @@
         confirmDeletion('删除会话「' + (conv.title || '新对话') + '」？', function () {
           if (state.streaming && state.streaming.convId === id) stopStreaming();
           state.conversations = state.conversations.filter(function (c) { return c.id !== id; });
-          if (state.currentId === id) state.currentId = '';
+          if (state.currentId === id) {
+            state.currentId = state.conversations.length ? state.conversations[0].id : '';
+          }
           ensureConversation();
           renderAll();
           saveSoon();

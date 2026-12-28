@@ -3940,7 +3940,7 @@ CLI 实跑（macOS）：
 - 未验证：运行中的 efto 是 release 构建，授权表只在宿主启动时载入，需重启 efto 后再在 GUI 里
   打开 / 拖入 md 文件确认。
 
-## 随附插件默认开放权限（2026-12-26）
+## 随附插件默认开放权限（2026-12-26，历史记录，现行规则见 2026-12-28 可信自带插件）
 
 需求：随 efto 一起附带的插件默认开放它声明的权限，不需要用户手动确认（spec
 `docs/specs/2026-12-26-bundled-plugin-default-grants.md`）。
@@ -4242,3 +4242,13 @@ CLI 实跑（macOS）：
 
 Windows 运行 `& ./scripts/cargo.ps1 -Cmd "test -p efto-core -p efto-app --lib agent -- --include-ignored"`，宿主 3 项、核心 4 项通过。包含 62 秒真实 PowerShell 命令、子进程标记、超量输出、非零退出、V8 轮询及模拟续时。常规测试跳过耗时探针。
 `node --test --test-isolation=none plugins/ai-chat/tests/agent.test.js` 26 项通过。真实 GUI 最小化、关窗、30 分钟弹窗和远端模型未实测。详见[验收记录](specs/2026-12-27-ai-chat-long-running-terminal.md)。
+
+### AI 对话删除当前会话
+
+运行 `node --test --test-isolation=none plugins/ai-chat/tests/agent.test.js`，26 项通过。删除选中的空会话后应选中剩余列表首项，计数减一。删除最后一项后保留一个空白会话。未在真实窗口删除历史。
+
+## 2026-12-28 可信自带插件
+
+在 PowerShell 运行 `powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test -p efto-app -p efto-core --lib --features official-update"`，665 项通过，3 项忽略。运行 `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` 返回 ALL CHECKS PASSED。权限探针使用独立调试数据目录，验证同名副本、显式登记、增量声明、移除信任、撤销和恢复。
+
+`target/release/efto-cli.exe plugin-grant --json` 检查 trust_source、default_open、granted、pending_review。Windows 隔离副本验证内置内容变更和开发联接改指均失去默认权限。签名更新使用测试夹具，未实测线上升级、macOS 或重启后的 GUI。详见[规格与验收记录](specs/2026-12-28-trusted-bundled-grants.md)。

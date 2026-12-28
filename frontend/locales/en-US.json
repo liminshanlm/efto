@@ -823,7 +823,7 @@
   "settings.update.noReceipt": "Unverified origin; listed only, not replaced automatically",
   "settings.update.grantOld": "Currently granted",
   "settings.update.grantNew": "Declared by new version",
-  "settings.update.newPerm": "Needs new approval",
+  "settings.update.newPerm": "New declarations (enabled by default, respecting user restrictions)",
   "settings.update.confirmDownloadShort": "Download",
   "settings.update.downloadOnly": "Download and verify only",
   "settings.update.nextStart": "Update on next launch",

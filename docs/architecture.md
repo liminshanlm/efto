@@ -902,33 +902,20 @@ spawn(plugin)
   显式写 `[]` = 声明「不需要任何受控能力」，不是待审。
 - **授权按 id + 内容摘要**（`GrantsFile`，落盘 `~/.efto/plugin-grants.json`）：摘要由
   `content_digest(root)` 算（清单与源文件的相对路径 + 内容 sha256，跳过隐藏文件与 `node_modules`）。
-  **同 id 换内容 → 摘要变化 → 旧授权不继承**（`Verdict::DigestChanged`），必须重新确认。
-- **随附插件默认开放**（`spec 2026-12-26-bundled-plugin-default-grants`）：安装包内置目录里
-  能发现的插件 id 集合（`PluginRegistry::bundled_plugin_ids()`，只看清单 `name`）构成
-  「随附集合」。命中的插件在**没有用户记录**时默认放行清单声明的范围
-  （`verdict_with_default(..., default_open=true)`），不需要用户在设置页手动确认；
-  未声明的能力仍是 `Undeclared`。用户一旦确认或撤销，就回到原有按 id + 摘要的判定 ——
-  已确认的随附插件只有旧摘要记录时（升级 / 被替换）按 `DigestChanged` 待重新确认，
-  不能回退到默认开放；用户以新摘要只确认子集时也不会自动补齐其余能力。
-  `GrantsFile::uses_default_grant` 区分「随附身份」与「此刻实际默认生效」，
-  `GrantsFile::review` 供设置页、CLI 与能力判定共用待审分类 ——
-  **撤销压过默认开放**（`GrantsFile.revoked` 单独记一份撤销标记，跨内容摘要保持，
-  `approve` 时清掉），所以撤销过的随附插件重启后仍保持撤销。
-  判定口径按 id，与根目录位置无关（开发机的 `~/.efto/plugins` 是指向仓库的目录联接、
-  用户覆盖副本、从官方 zip 导入的同 id 插件都命中）。
+  普通插件换摘要需重新确认。新授权记录保存用户排除的权限 `denied`，跨可信版本保留。
+- **可信自带插件**（[规格](specs/2026-12-28-trusted-bundled-grants.md)）由 `app/src/plugin_trust.rs` 判定。
+  构建时对随附目录生成完整 SHA-256 清单，包括依赖、隐藏文件。发布时必须使用相同目录打包。
+  运行时核对实际位置和内容。官方更新使用已验签解包目录的完整摘要，启动确认后才生效。
+  同名覆盖不获信。显式登记的开发插件绑定本机真实路径和 ID，联接改指不能继承。
+  可信版本默认开放新增声明，保留整体撤销与单项禁用。旧记录范围不明时仅保留原授权并提示复核。
+  GUI、CLI、设置页及 Agent 终端共用判定，终端逐条确认独立保留。
 - **三种拒绝各不相同**：`Undeclared`（未声明）/ `NotGranted`（未授权）/ `DigestChanged`（内容变了），
   消息分别指向「补清单」「去设置页确认」「重新授权」，插件侧拿到的都是 Err。
 - **CLI 非交互不挂起**：`CliHost::check_permission` 同样判定，但无弹窗通道 —— 未授权直接返回
   明确错误；`efto-cli plugin-grant <id> --permissions a,b` / `--revoke` 负责批准与撤销，
-  无参数列出全部状态（`pending_review` 标待确认，`default_granted` 标随附身份，
-  `default_open` 标此刻是否实际默认开放，`revoked` 标已撤销；已有旧摘要记录时
-  `pending_review: true`、`granted: []`）。
-- **设置页**：设置 → 插件 的「权限」区块（`list_plugin_grants` / `approve_plugin_grants` /
-  `revoke_plugin_grants`）展示来源、请求范围、待确认原因，逐项勾选后确认；只能批准清单里
-  声明过的能力（伪造的额外能力一律报错）。只在随附插件从未留下授权 / 撤销记录时
-  显示「默认开放」（非待审）；确认过、已撤销或只有旧摘要记录时按实际状态显示，
-  仍保留「撤销授权」按钮。待审时提供「确认授权所选范围」；撤销或随附插件内容变化后
-  重新勾选确认即恢复。
+  无参数列出 `trust_source`（来源）、`default_granted`（可信身份）、`default_open`（实际默认开放）、
+  `revoked` 和 `pending_review`。开发登记方法见[插件开发](plugin-development.md)。
+- **设置页**展示实际来源、声明与已授权范围，提供复核和撤销。只能批准声明过的能力。
 - **伪造来源无法绕过**：UI 侧的插件 id 从窗口 label 反查（`ui::plugin_of`），不接受前端传入；
   直接调用命令同样会过 `check_permission`，所以绕过前端也没用。
 
