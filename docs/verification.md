@@ -4252,3 +4252,13 @@ Windows 运行 `& ./scripts/cargo.ps1 -Cmd "test -p efto-core -p efto-app --lib 
 在 PowerShell 运行 `powershell -ExecutionPolicy Bypass -File scripts/cargo.ps1 -Cmd "test -p efto-app -p efto-core --lib --features official-update"`，665 项通过，3 项忽略。运行 `powershell -ExecutionPolicy Bypass -File scripts/verify.ps1` 返回 ALL CHECKS PASSED。权限探针使用独立调试数据目录，验证同名副本、显式登记、增量声明、移除信任、撤销和恢复。
 
 `target/release/efto-cli.exe plugin-grant --json` 检查 trust_source、default_open、granted、pending_review。Windows 隔离副本验证内置内容变更和开发联接改指均失去默认权限。签名更新使用测试夹具，未实测线上升级、macOS 或重启后的 GUI。详见[规格与验收记录](specs/2026-12-28-trusted-bundled-grants.md)。
+
+### 2026-12-30 截图弹窗与窗口识别
+Windows 主窗已隐藏时立即抓屏（取色共用），可见时仍等收窗。窗口识别按桌面顶层顺序查询。
+`test -p efto-app --lib detect::` 4 项通过，`node scripts/check-shot-detect.js` 验证限频补查与按下取消，`node scripts/check-shot-geom.js` 8 组通过。
+待实机验证：主窗隐藏时用快捷键截置顶对话框、右键菜单，快速从父窗移入弹窗停住后单击，核对底图和选框。覆盖层抢焦点后已关闭的菜单可能只留在底图中。
+
+### 2026-12-30 透明层与跨屏工具栏回归
+- 桌面中心只读检查发现两个覆盖工作区的分层穿透窗口。使用实际扩展样式验证排除，同时保留可交互分层置顶弹窗。PowerShell 经 scripts/cargo.ps1 执行 `test -p efto-app --lib detect:: --features official-update` 5 项通过。
+- `node scripts/check-shot-geom.js` 10 组通过，覆盖错位双屏、底部任务栏、跨屏选区和视口回退。check-shot-detect.js、check-frontend.js 和 screenshot.js 语法通过。
+- 未实测新版 GUI。复验时在双屏分别单击普通窗口、置顶弹窗及最大化窗口，确认高亮匹配、工具栏完整可点击、导出像素未改变。

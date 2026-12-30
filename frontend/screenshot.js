@@ -43,6 +43,7 @@
   // 覆盖层窗口在截图坐标系里的偏移与跨度（物理像素）——macOS 窗口会被菜单栏
   // 下推、跨屏摆放也未必对齐图原点，选区换算一律以这四个值为准
   var offX = 0, offY = 0, viewW = 0, viewH = 0;
+  var workAreas = [];
   var scale = 1;
   var dpr = window.devicePixelRatio || 1;
 
@@ -92,7 +93,8 @@
   var detectKind = ''; // 'window' | 'element'
   var detectMode = 'window'; // 设置里的 shot_detect_mode：off | window | smart
   var detectInFlight = false;
-  var detectLastAt = 0;
+  var detectLastAt = -Infinity;
+  var detectLatest = null, detectTimer = null, detectEpoch = 0;
   var detectPending = null; // pointerdown 命中高亮目标后的待定单击选中 { p0, rect }
   var detectNotice = ''; // 降级提示文案（3 秒后清空）
   var detectNoticeTimer = null;
@@ -147,6 +149,7 @@
     }
     bgVersion++;
     scale = viewW && window.innerWidth ? viewW / window.innerWidth : 1;
+    if (bar.style.display === 'flex' && !longMode) placeBar();
     layoutBg();
     draw();
   }
@@ -409,16 +412,38 @@
 
   function queryDetect(p) {
     if (detectMode === 'off' || longMode || !scale) return;
-    var now = (window.performance && performance.now) ? performance.now() : Date.now();
-    // 限频 80ms；上一次未返回直接跳过（不排队）
-    if (detectInFlight || now - detectLastAt < 80) return;
+    detectLatest = p;
+    flushDetect();
+  }
+
+  function cancelDetect() {
+    detectEpoch++;
+    detectLatest = null;
+    clearTimeout(detectTimer);
+    detectTimer = null;
+  }
+
+  function flushDetect() {
+    if (!detectLatest || detectInFlight || detectTimer !== null) return;
+    var now = performance.now();
+    var wait = detectLastAt + 80 - now;
+    if (wait > 0) {
+      detectTimer = setTimeout(function () {
+        detectTimer = null;
+        flushDetect();
+      }, Math.ceil(wait));
+      return;
+    }
+    var p = detectLatest, epoch = detectEpoch;
+    detectLatest = null;
+    if (dragging || moving || resizing || cur || tool || longMode || detectPending) return;
     detectLastAt = now;
     detectInFlight = true;
     var px = Math.round(p.x * scale + offX);
     var py = Math.round(p.y * scale + offY);
     invoke('shot_detect', { x: px, y: py, mode: detectMode })
       .then(function (res) {
-        detectInFlight = false;
+        if (epoch !== detectEpoch) return;
         // 拖拽/工具/长图期间到达的过期结果直接丢弃
         if (dragging || moving || resizing || cur || tool || longMode) return;
         if (res && res.degrade) showDetectDegrade(res.degrade);
@@ -441,7 +466,11 @@
         refreshHint();
       })
       .catch(function () {
+        if (epoch === detectEpoch && dropDetectRect(true)) refreshHint();
+      })
+      .finally(function () {
         detectInFlight = false;
+        flushDetect();
       });
   }
 
@@ -1163,17 +1192,17 @@
     btnUndo.disabled = undoStack.length === 0;
     btnRedo.disabled = redoStack.length === 0;
     btnLong.disabled = shapes.length > 0;
-    // 放在选区右下角内侧；贴边时翻到外侧
-    var bw = bar.offsetWidth || 560;
-    var bh = bar.offsetHeight || 40;
-    var x = sel.x + sel.w - bw;
-    var y = sel.y + sel.h + 6;
-    if (y + bh > window.innerHeight - 4) y = sel.y - bh - 6;
-    if (y < 4) y = sel.y + sel.h - bh - 6;
-    x = Math.max(4, Math.min(x, window.innerWidth - bw - 4));
-    y = Math.max(4, y);
-    bar.style.left = x + 'px';
-    bar.style.top = y + 'px';
+    var areas = workAreas.map(function (a) {
+      return { x: (a[0] - offX) / scale, y: (a[1] - offY) / scale,
+        w: a[2] / scale, h: a[3] / scale };
+    });
+    var area = geom.barArea(sel, areas,
+      { x: 0, y: 0, w: window.innerWidth, h: window.innerHeight });
+    bar.style.maxWidth = Math.max(1, area.w - 8) + 'px';
+    bar.style.maxHeight = Math.max(1, area.h - 8) + 'px';
+    var pos = geom.barPosition(sel, area, bar.offsetWidth, bar.offsetHeight);
+    bar.style.left = pos.x + 'px';
+    bar.style.top = pos.y + 'px';
   }
 
   function refreshWidthDot() {
@@ -1270,7 +1299,12 @@
     return c;
   }
 
+  canvas.addEventListener('pointerleave', function () {
+    cancelDetect();
+    if (dropDetectRect(true)) refreshHint();
+  });
   canvas.addEventListener('pointerdown', function (e) {
+    cancelDetect();
     if (e.button !== 0) return;
     if (textEditing) {
       commitText();
@@ -1606,6 +1640,7 @@
   invoke('screenshot_begin')
     .then(function (info) {
       shotW = info.width;
+      workAreas = info.work_areas || [];
       shotH = info.height;
       offX = info.off_x || 0;
       offY = info.off_y || 0;

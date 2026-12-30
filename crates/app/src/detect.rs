@@ -5,7 +5,7 @@
 //! 全局坐标（加上 `Shot` 原点）并在返回时再减回去。
 //!
 //! 分层：
-//! - 窗口识别：两端都必定可用，走 Win32 `WindowFromPoint` / `CGWindowListCopyWindowInfo`；
+//! - 窗口识别：两端都必定可用，走 Win32 `GetTopWindow` / `CGWindowListCopyWindowInfo`；
 //! - 控件识别（`smart`）：Windows 走 UIA `ElementFromPoint`，macOS 走 AX
 //!   `AXUIElementCopyElementAtPosition`；单次查询硬超时 [`ELEMENT_TIMEOUT_MS`]，失败/超时
 //!   后由 [`DetectSession`] 把本会话降级为 `window`，不反复卡住拖选。
@@ -405,12 +405,28 @@ mod worker {
 // ---------- Windows 后端（Win32 窗口 + UIA 控件） ----------
 
 #[cfg(windows)]
+fn click_through_layer(style: u32) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_LAYERED, WS_EX_TRANSPARENT};
+    let mask = WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    style & mask == mask
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn skip_click_through_overlays_but_keep_interactive_popups() {
+    assert!(click_through_layer(0x082800a8));
+    assert!(click_through_layer(0x080800a0));
+    assert!(!click_through_layer(0x00080008)); // layered + topmost
+    assert!(!click_through_layer(0x20));
+}
+
+#[cfg(windows)]
 fn platform_window(x: i32, y: i32, self_pid: usize) -> Option<Rect> {
     use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
     use windows_sys::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetClassNameW, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible,
-        WindowFromPoint, GW_HWNDNEXT,
+        GetTopWindow, GetWindowLongW, IsIconic, GWL_EXSTYLE, GW_HWNDNEXT,
     };
 
     unsafe fn window_class(hwnd: HWND) -> String {
@@ -469,7 +485,8 @@ fn platform_window(x: i32, y: i32, self_pid: usize) -> Option<Rect> {
         }
     }
 
-    let mut hwnd = unsafe { WindowFromPoint(POINT { x, y }) };
+    // 从桌面顶层开始，避免 WebView 子窗口把 GW_HWNDNEXT 限制在兄弟控件内。
+    let mut hwnd = unsafe { GetTopWindow(std::ptr::null_mut()) };
     if hwnd.is_null() {
         return unsafe { monitor_work_area(x, y) };
     }
@@ -481,12 +498,28 @@ fn platform_window(x: i32, y: i32, self_pid: usize) -> Option<Rect> {
         }
         let mut pid = 0u32;
         unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-        let visible = unsafe { IsWindowVisible(hwnd) } != 0;
-        let class = unsafe { window_class(hwnd) };
-        if visible && !matches!(class.as_str(), "Progman" | "WorkerW") {
+        let visible = pid != 0
+            && pid as usize != self_pid
+            && unsafe {
+                IsWindowVisible(hwnd) != 0
+                    && IsIconic(hwnd) == 0
+                    && !click_through_layer(GetWindowLongW(hwnd, GWL_EXSTYLE) as u32)
+            };
+        if visible && !matches!(unsafe { window_class(hwnd) }.as_str(), "Progman" | "WorkerW") {
             if let Some(rect) = unsafe { window_rect(hwnd) } {
                 if rect.contains(x, y) {
-                    candidates.push((pid as usize, rect));
+                    let mut cloaked = 0u32;
+                    let hr = unsafe {
+                        DwmGetWindowAttribute(
+                            hwnd,
+                            windows_sys::Win32::Graphics::Dwm::DWMWA_CLOAKED as u32,
+                            (&mut cloaked as *mut u32).cast(),
+                            std::mem::size_of::<u32>() as u32,
+                        )
+                    };
+                    if hr < 0 || cloaked == 0 {
+                        candidates.push((pid as usize, rect));
+                    }
                     if pick_foreign(&candidates, self_pid).is_some() {
                         break;
                     }

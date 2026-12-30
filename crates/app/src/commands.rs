@@ -755,6 +755,11 @@ pub(crate) fn run_action(app: &AppHandle, data: &Shared, name: &str) -> Result<S
 
 /// 收起搜索框并抓一张整屏图（截图与颜色提取器共用）。
 fn capture_after_hiding_main(app: &AppHandle) -> Result<crate::screenshot::Shot, String> {
+    // Windows 全局热键通常无需收起主窗，立即冻结，避免短暂弹窗在等待中消失。
+    #[cfg(windows)]
+    if !windows::main_visible(app) {
+        return crate::screenshot::capture_virtual_screen();
+    }
     // 先把搜索框收起来，否则它会被截进图里（拍进去就再也去不掉了）。
     //
     // 判据必须是**窗口服务器**，不是 `is_visible()`：后者在 `orderOut`
@@ -1351,6 +1356,9 @@ pub fn open_data_dir(app: AppHandle, data: State<'_, Shared>) -> Result<String, 
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct ShotInfo {
+    /// Windows 单个覆盖层跨屏，工作区按图内物理像素返回。
+    #[cfg(windows)]
+    pub work_areas: Vec<(i32, i32, u32, u32)>,
     /// 整屏 PNG 的 data URL，选区窗口用它当背景
     pub data_url: String,
     pub width: u32,
@@ -1375,6 +1383,12 @@ pub fn screenshot_begin(
     let shot = shot.as_ref().ok_or("没有待裁剪的截图")?;
     let (off_x, off_y, view_w, view_h) = overlay_mapping(&window, shot)?;
     Ok(ShotInfo {
+        #[cfg(windows)]
+        work_areas: window.available_monitors().unwrap_or_default().iter().map(|m| {
+            let a = m.work_area();
+            (a.position.x - shot.origin_x, a.position.y - shot.origin_y,
+             a.size.width, a.size.height)
+        }).collect(),
         data_url: crate::screenshot::data_url(&shot.to_image()?)?,
         width: shot.width,
         height: shot.height,

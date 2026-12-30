@@ -464,13 +464,14 @@ HTML5 dnd（WKWebView 里 `dragover` 不稳），6px 阈值区分点击与拖动
   交叉时翻转，全程不小于 3px），原点变化时已提交标注随选框平移；夹紧在窗口内。
   另有方向键（或 WASD）微调选区位置 1px、按 Shift 10px（`geom.nudge`）。
   改大小不平移标注内容（标注按选区裁剪显示，缩小就裁掉），也不进标注撤销栈；长图模式同样不参与。
-- **目标识别（窗口/控件）**：没有激活工具、不在拖拽/长图模式时，前端按 80ms 限频（上一次未返回就跳过、
-  不排队）调 `shot_detect(x, y, mode)`，传入图内物理坐标；宿主把坐标换算到虚拟桌面物理坐标后调
+- **目标识别（窗口/控件）**：没有激活工具、不在拖拽/长图模式时，前端按 80ms 限频（请求串行、只保留最新位置，
+  停下后补查）调 `shot_detect(x, y, mode)`，传入图内物理坐标；宿主把坐标换算到虚拟桌面物理坐标后调
   `detect.rs::detect_at`，返回 `{x, y, w, h, kind, degrade?}` 再由命令层减回覆盖层偏移，前端按
   `offX/offY/scale` 换算成 CSS 像素画 1px `#78a2ff` 虚线和「宽 × 高 · 窗口|元素」提示。高亮只画在临时层，
   不参与合成与撤销；位移 <3px 且命中高亮时单击选中该矩形，≥3px 放弃识别进入正常框选。
-  后端平台差异全在 `detect.rs`：Windows 用 `WindowFromPoint` + Z 序往下（`GetWindow(GW_HWNDNEXT)`）
-  跳过本进程与不可见窗口，矩形优先 `DWMWA_EXTENDED_FRAME_BOUNDS`；`smart` 用 UIA
+  Windows 跨屏覆盖层从 `screenshot_begin` 取得各屏工作区，工具栏按与选区重叠面积最大的一屏定位，优先下方、其次上方、最后内侧，限制在可见工作区内。窄屏允许换行。
+  后端平台差异全在 `detect.rs`：Windows 用 `GetTopWindow(NULL)` + Z 序往下（`GetWindow(GW_HWNDNEXT)`）
+  跳过本进程、最小化、DWM 隐藏、不可见及同时带有 WS_EX_LAYERED 和 WS_EX_TRANSPARENT 的鼠标穿透窗口（仅影响命中，不改变抓屏像素），矩形优先 `DWMWA_EXTENDED_FRAME_BOUNDS`；`smart` 用 UIA
   `IUIAutomation::ElementFromPoint` 并排除同 PID / <4×4 / 整屏结果。macOS 用
   `CGWindowListCopyWindowInfo` Z 序列表跳过本进程，矩形取 `kCGWindowBounds`；`smart` 用
   `AXUIElementCreateSystemWide` + `AXUIElementCopyElementAtPosition`，未授予辅助功能时直接按

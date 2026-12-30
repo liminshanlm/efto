@@ -161,4 +161,24 @@ ok('矩形并集/外扩/交集（脏矩形重绘）', () => {
   assert.strictEqual(g.intersectRect(null, { x: 0, y: 0, w: 1, h: 1 }), null);
 });
 
+ok('错位双屏：大选区工具栏留在所在屏工作区，避开任务栏', () => {
+  const view = { x: 0, y: 0, w: 3840, h: 1281 };
+  const left = { x: 0, y: 201, w: 1920, h: 1040 };
+  const right = { x: 1920, y: 0, w: 1920, h: 1040 };
+  const sel = { x: 0, y: 201, w: 1920, h: 1078 };
+  assert.deepStrictEqual(g.barArea(sel, [right, left], view), left);
+  assert.deepStrictEqual(g.barPosition(sel, left, 700, 44), { x: 1216, y: 1193 });
+  const across = { x: 1850, y: 0, w: 1990, h: 1080 };
+  assert.deepStrictEqual(g.barArea(across, [left, right], view), right);
+  assert.deepStrictEqual(g.barPosition(across, right, 700, 44), { x: 3136, y: 992 });
+});
+
+ok('工具栏依次放下方、上方、内侧，缺少屏幕信息时夹在视口内', () => {
+  const v = { x: 0, y: 0, w: 1000, h: 800 };
+  assert.deepStrictEqual(g.barArea(R, [], v), v);
+  assert.equal(g.barPosition(R, v, 600, 44).y, 206);
+  assert.equal(g.barPosition({ ...R, y: 670 }, v, 600, 44).y, 620);
+  assert.deepStrictEqual(g.barPosition(v, v, 992, 96), { x: 4, y: 698 });
+});
+
 console.log('截图选区几何检查通过（' + passed + ' 组）');

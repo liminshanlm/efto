@@ -95,3 +95,5 @@ Windows 侧新增或变更的、用户可感知的功能，在这里留一行待
 | Agent 长时终端、输出与续时 | `crates/core/src/exec.rs::execute_live`、`crates/app/src/agent.rs::monitor`、`plugins/ai-chat/agent.js` | 需适配验证，macOS 使用 bash 进程组 | 运行 agent_long_output，核对最小化、续时、关窗后子进程退出及宿主退出清理 | 待同步 | Windows 62 秒实测通过，macOS 未测 |
 | AI 对话删除当前会话 | plugins/ai-chat/ui.js bindConversationEvents | 共享脚本已具备 | 验证删除当前项后选中首项，仅删完才补空白会话 | 待同步 | Node 通过，macOS 未测 |
 | 可信自带插件默认开放新增声明、开发目录登记 | crates/app/src/plugin_trust.rs resolve、cli.rs plugin-trust、official_update.rs upgrade_scope | 共用实现，需验证 .app 资源目录和符号链接 | 比较打包前后完整摘要，测试开发目录改指、禁用权限保留及更新回滚 | 待同步 | Windows CLI 和更新夹具通过，macOS 未测 |
+| 截图弹窗与悬停识别修复 | commands.rs capture_after_hiding_main、detect.rs platform_window、screenshot.js flushDetect | 前端共享，原生需验证 | 保留 AppKit 收窗等待，检查弹窗 Z 序与快速移动后停留 | 待同步 | Node 通过，macOS 未测 |
+| 分层穿透窗口与大选区工具栏 | detect.rs click_through_layer、commands.rs screenshot_begin、screenshot.js placeBar | macOS 每屏独立覆盖层，复用视口夹紧，需验证 | 双屏最大化后验证上下翻转、内侧显示和窄屏换行 | 待同步 | Windows 样式及几何测试通过 |

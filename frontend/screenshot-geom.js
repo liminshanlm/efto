@@ -170,7 +170,33 @@
     return { number: c, note: raw, next: c + 1 };
   }
 
+  function barArea(sel, areas, view) {
+    var best = view, score = -1;
+    areas.forEach(function (area) {
+      var visible = intersectRect(area, view);
+      if (!visible) return;
+      var overlap = intersectRect(visible, sel);
+      var size = overlap ? overlap.w * overlap.h : 0;
+      if (size > score) { best = visible; score = size; }
+    });
+    return best;
+  }
+
+  function barPosition(sel, area, w, h) {
+    var right = area.x + area.w - 4, bottom = area.y + area.h - 4;
+    var x = Math.min(sel.x + sel.w - w, right - w);
+    var y = sel.y + sel.h + 6;
+    if (y + h > bottom) y = sel.y - h - 6;
+    if (y < area.y + 4) y = sel.y + sel.h - h - 6;
+    return {
+      x: Math.max(area.x + 4, x),
+      y: Math.max(area.y + 4, Math.min(y, bottom - h))
+    };
+  }
+
   return {
+    barArea: barArea,
+    barPosition: barPosition,
     MIN_SEL: MIN_SEL,
     hitHandle: hitHandle,
     resizeBox: resizeBox,
