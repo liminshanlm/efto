@@ -97,4 +97,6 @@ Windows 侧新增或变更的、用户可感知的功能，在这里留一行待
 | 可信自带插件默认开放新增声明、开发目录登记 | crates/app/src/plugin_trust.rs resolve、cli.rs plugin-trust、official_update.rs upgrade_scope | 共用实现，需验证 .app 资源目录和符号链接 | 比较打包前后完整摘要，测试开发目录改指、禁用权限保留及更新回滚 | 待同步 | Windows CLI 和更新夹具通过，macOS 未测 |
 | 截图弹窗与悬停识别修复 | commands.rs capture_after_hiding_main、detect.rs platform_window、screenshot.js flushDetect | 前端共享，原生需验证 | 保留 AppKit 收窗等待，检查弹窗 Z 序与快速移动后停留 | 待同步 | Node 通过，macOS 未测 |
 | 分层穿透窗口与大选区工具栏 | detect.rs click_through_layer、commands.rs screenshot_begin、screenshot.js placeBar | macOS 每屏独立覆盖层，复用视口夹紧，需验证 | 双屏最大化后验证上下翻转、内侧显示和窄屏换行 | 待同步 | Windows 样式及几何测试通过 |
+| AI 对话本轮执行校验 | plugins/ai-chat/agent.js run | 已具备共享逻辑，需验证 | 连续查两次磁盘，逐次确认，再追问历史 | 待同步 | Windows 模拟测试 30 项通过 |
+| AI 对话只读免确认 | exec/readonly.rs Query、agent.rs run | 需适配，当前仍逐条确认 | 原生系统查询与受限路径读取，验证越界回退、停止、续期 | 待同步 | Windows core 实测 |
 | 官方更新离线工具 verify 支持内联受信公钥（`--trusted-keys` 传 `id:base64` 直接验签；已存在文件仍按内容读取，路径不存在不误判为内联） | `crates/app/src/bin/efto-official-update.rs`（`read_trusted_keys`、verify 分支、单测 `trusted_keys_accept_inline_or_existing_file_only`） | 已具备（Rust 跨平台实现）：macOS 侧只需复跑该单测 | 用户不可见（维护者离线发布工具）；发布流程仍需在 macOS 复跑 `cargo test -p efto-app --offline --features official-update --bin efto-official-update` | 待同步 | 2026-12-31 Windows：工具单测 1 项通过，临时密钥实跑 keygen/manifest/sign/verify 与篡改拒绝均符合预期；macOS 未复跑 |

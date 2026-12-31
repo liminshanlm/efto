@@ -21,6 +21,8 @@ struct Running {
     result: mpsc::Receiver<Result<Value, String>>,
 }
 struct Turn {
+    request: String,
+    attachments: Vec<std::path::PathBuf>,
     running: Option<Running>,
     id: String,
     cancelled: Arc<AtomicBool>,
@@ -29,13 +31,15 @@ struct Turn {
 static ACTIVE: Mutex<Option<Turn>> = Mutex::new(None);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-pub fn begin() -> String {
+pub fn begin(request: &str, attachments: Vec<std::path::PathBuf>) -> String {
     let id = NEXT.fetch_add(1, Ordering::Relaxed).to_string();
     let mut active = ACTIVE.lock();
     if let Some(old) = active.take() {
         old.cancelled.store(true, Ordering::Release);
     }
     *active = Some(Turn {
+        request: request.to_owned(),
+        attachments,
         running: None,
         id: id.clone(),
         cancelled: Arc::default(),
@@ -91,13 +95,21 @@ pub fn run(app: &AppHandle, opts: &Value) -> Result<Value, String> {
         Some(paths) => serde_json::from_value(paths.clone()).map_err(|_| "附件路径格式错误")?,
         None => Vec::new(),
     };
-    let plan = AgentTerminal::prepare(
+    let request = {
+        let active = ACTIVE.lock();
+        let turn = active.as_ref().filter(|t| t.id == id && t.running.is_none())
+            .ok_or("任务已停止或忙碌")?;
+        (turn.attachments == attachments).then(|| turn.request.clone())
+    };
+    let mut plan = AgentTerminal::prepare(
         opts["command"].as_str().ok_or("缺少命令")?,
         dirs::home_dir().ok_or("无法获取主目录")?,
     )?
     .with_attachments(attachments)?;
     let preview = json!({"purpose":purpose,"plan":plan.preview()});
-    approve(app, id, preview.clone(), false, &AtomicBool::new(false))?;
+    if !request.is_some_and(|text| plan.select_readonly(&text)) {
+        approve(app, id, preview.clone(), false, &AtomicBool::new(false))?;
+    }
     let mut active = ACTIVE.lock();
     let turn = active
         .as_mut()
@@ -343,11 +355,11 @@ mod tests {
     #[test]
     fn agent_review_is_single_use_and_bound_to_window() {
         // Both window destruction and host exit call stop(None).
-        begin();
+        begin("", vec![]);
         let signal = ACTIVE.lock().as_ref().unwrap().cancelled.clone();
         stop(None);
         assert!(signal.load(Ordering::Acquire));
-        let old = begin();
+        let old = begin("", vec![]);
         let (tx, result) = mpsc::channel();
         ACTIVE.lock().as_mut().unwrap().running = Some(Running {
             key: "one".into(),
@@ -360,7 +372,7 @@ mod tests {
         tx.send(Ok(json!({"code":0}))).unwrap();
         assert_eq!(poll(&old, "one").unwrap()["code"], 0);
         assert!(poll(&old, "one").is_err());
-        let id = begin();
+        let id = begin("", vec![]);
         for allow in [false, true] {
             let (tx, rx) = mpsc::channel();
             ACTIVE.lock().as_mut().unwrap().review = Some(Review {

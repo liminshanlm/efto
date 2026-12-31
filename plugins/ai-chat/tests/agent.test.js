@@ -92,7 +92,7 @@ test('real plugin entry keeps streaming chat separate from agent requests',async
   global.efto = {
     onUiClosed:()=>{}, onPluginEnter:()=>{}, onMainMessage:fn=>{receive=fn;},
     ipcMessage:(name,payload)=>events.push([name,payload]),
-    terminal:{begin:()=>({id:'1'}),stop:()=>{}},
+    terminal:{begin:(text,files)=>{assert.equal(text,'test');assert.deepEqual(files,[]);return {id:'1'};},stop:()=>{}},
     ai:{chat:async opts=>{
       if (opts.onDelta) opts.onDelta({text:'普通'});
       return {content:opts.onDelta?'普通':JSON.stringify(answer)};
@@ -101,7 +101,7 @@ test('real plugin entry keeps streaming chat separate from agent requests',async
   try {
     require('../main');
     for (const agent of [false,true]) {
-      receive({name:'ask',data:{agent,id:'id',messages:[user('test')]}});
+      receive({name:'ask',data:{agent,id:'id',messages:[user('旧请求'),user('test')]}});
       await new Promise(resolve=>setImmediate(resolve));
     }
     assert.equal(events[0][1].text,'普通');
@@ -580,4 +580,41 @@ test('renewal only extends the current command on explicit approval', async () =
     nodes[choice].onclick();
     assert.deepEqual(decisions,[null,choice === 'allow']);
   }
+});
+
+test('fresh execution separates prior answers and retries only the decision',async()=>{
+  for (const q of ['再查一次','查询当前 IP 地址','重新运行测试','检查磁盘剩余空间','再来一遍']) {
+    const f = fixture([answer,command,answer],[user(q),{role:'assistant',content:'旧结果'}]);
+    f.data.messages.at(-1).content = q;
+    assert.equal(await f.start(),'完成');
+    assert.equal(f.commands.length,1);
+    assert.match(f.calls[1][0].content,/本轮尚未执行/);
+    assert.match(f.calls[2][0].content,/本轮已执行命令次数 1/);
+    assert.equal(f.data.messages.at(-1).content,q);
+  }
+});
+
+test('fresh execution blocks two unsupported answers including plain text',async()=>{
+  const f = fixture(['旧答案',answer]);
+  f.data.messages[0].content = '请帮我执行测试';
+  await assert.rejects(f.start(),/本轮任务未执行/);
+  assert.equal(f.calls.length,2);
+  assert.equal(f.commands.length,0);
+});
+
+test('history, instructions and no-execution requests allow direct answers',async()=>{
+  for (const q of ['解释一下上次的结果','上次查询的 IP 是多少','帮我写一个查询脚本','检查磁盘空间怎么做','不要执行，只给命令','运行时是什么']) {
+    const f = fixture([answer]);
+    f.data.messages[0].content = q;
+    assert.equal(await f.start(),'完成');
+    assert.equal(f.commands.length,0);
+  }
+});
+
+test('nonzero exit cannot be replaced by stale success',async()=>{
+  const f = fixture([command,answer]);
+  f.data.messages[0].content = '重新执行';
+  f.api.terminal.run = async opts => { f.commands.push(opts); return {code:1,stdout:'',stderr:'failed'}; };
+  await assert.rejects(f.start(),/退出码 1/);
+  assert.equal(f.commands.length,1);
 });

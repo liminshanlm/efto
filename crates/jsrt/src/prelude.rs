@@ -586,7 +586,7 @@ pub const PRELUDE: &str = r#"(function () {
 
     // efto 扩展能力
     terminal: {
-      begin: function () { return call('ai', 'beginTerminal', []); },
+      begin: function (request, files) { return call('ai', 'beginTerminal', [request || '', files || []]); },
       run: async function (opts, onProgress) {
         var result = await callAsync('ai', 'terminal', [opts]);
         while (result.running) {

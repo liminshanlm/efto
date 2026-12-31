@@ -229,7 +229,7 @@ impl Host for TauriHost {
             ("ai", "beginTerminal") if plugin == "ai-chat" => {
                 self.terminal_guard()?;
                 let s = data.settings.lock();
-                Ok(json!({"localAttachments":true,"id":crate::agent::begin(),"platform":std::env::consts::OS,
+                Ok(json!({"localAttachments":true,"id":crate::agent::begin(args.first().and_then(Value::as_str).unwrap_or(""), args.get(1).and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()),"platform":std::env::consts::OS,
                     "shell":if cfg!(windows) {"pwsh"} else {"bash"},
                     "node":s.node_path,"python":s.python_path}))
             }

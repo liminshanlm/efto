@@ -25,7 +25,8 @@ async function askAgent(data) {
   var turn = { stopped: false };
   try {
     if (activeTurn) throw Error('已有 Agent 正在运行');
-    turn.session = efto.terminal.begin();
+    var last = data.messages[data.messages.length - 1];
+    turn.session = efto.terminal.begin(last && last.role === 'user' ? last.content : '', data.localFiles || []);
     turn.id = data.id;
     activeTurn = turn;
     var content = await require('./agent').run(efto, data, turn);

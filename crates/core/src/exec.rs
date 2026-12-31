@@ -504,8 +504,11 @@ pub fn run(
     Ok(ok)
 }
 
-/// ai-chat 独立入口。宿主展示同一份不可变计划，确认后消费一次。
+mod readonly;
+
+/// ai-chat 独立入口。只读计划只执行内置操作，其余计划逐条确认。
 pub struct AgentTerminal {
+    readonly: Option<readonly::Query>,
     program: PathBuf,
     cwd: PathBuf,
     command: String,
@@ -532,6 +535,7 @@ impl AgentTerminal {
         Ok(Self {
             program,
             cwd,
+            readonly: None,
             command: command.into(),
             attachments: Vec::new(),
         })
@@ -562,6 +566,9 @@ impl AgentTerminal {
         cancel: &AtomicBool,
         output: AgentOutput,
     ) -> Result<RunOk, ExecError> {
+        if let Some(query) = self.readonly {
+            return query.execute(cancel, output);
+        }
         let mut cmd = Command::new(&self.program);
         cmd.current_dir(self.cwd);
         for i in 1..=7 {

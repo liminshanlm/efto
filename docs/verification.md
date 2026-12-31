@@ -4275,3 +4275,11 @@ Windows 主窗已隐藏时立即抓屏（取色共用），可见时仍等收窗
 - 桌面中心只读检查发现两个覆盖工作区的分层穿透窗口。使用实际扩展样式验证排除，同时保留可交互分层置顶弹窗。PowerShell 经 scripts/cargo.ps1 执行 `test -p efto-app --lib detect:: --features official-update` 5 项通过。
 - `node scripts/check-shot-geom.js` 10 组通过，覆盖错位双屏、底部任务栏、跨屏选区和视口回退。check-shot-detect.js、check-frontend.js 和 screenshot.js 语法通过。
 - 未实测新版 GUI。复验时在双屏分别单击普通窗口、置顶弹窗及最大化窗口，确认高亮匹配、工具栏完整可点击、导出像素未改变。
+
+### AI 对话重复执行（2026-12-30）
+
+运行 `node --test --test-isolation=none plugins/ai-chat/tests/agent.test.js`，30 项通过。新增四项覆盖重复请求、连续跳过终端、直接回答例外和非零退出。使用模拟模型及终端，未测真实 GUI 或远端模型。见 [本轮执行校验](specs/2026-12-30-ai-chat-fresh-execution.md)。
+
+### AI 对话 Windows 只读免确认（2026-12-30）
+
+通过 scripts/cargo.ps1 运行 `test -p efto-core readonly_` 2 项、`test -p efto-app --lib agent::tests` 2 项和 `test -p efto-app --lib ai_chat_v8_terminal_loop` 1 项均通过。Node 插件测试 30 项通过。Release GUI 与 CLI 构建成功，plugin-check 返回 ok，插件 ZIP 和发布目录的 7 个运行文件与源码哈希一致。未手测真实模型或 GUI。见[验收记录](specs/2026-12-30-ai-chat-readonly-approval.md)。

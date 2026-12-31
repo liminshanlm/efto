@@ -70,7 +70,7 @@
       <div id="empty" class="empty">
         <div class="empty-logo" aria-hidden="true">AI</div>
         <h2>问点什么？</h2>
-        <p>使用 <b>设置 → 模型</b> 里配置的模型。默认 Agent 在本机处理任务与附件，每条命令需确认；切回普通聊天可使用读图和文档 OCR。</p>
+        <p>使用 <b>设置 → 模型</b> 里配置的模型。默认 Agent 在本机处理任务与附件，部分系统查询及本轮指定的文本和目录可免确认，输出会发给模型；切回普通聊天可使用读图和文档 OCR。</p>
         <div class="empty-tips">
           <span><kbd>Enter</kbd> 发送</span>
           <span><kbd>Shift</kbd> + <kbd>Enter</kbd> 换行</span>
@@ -106,7 +106,7 @@
               文档
             </button>
             <button id="agent" class="ghost toggle on" type="button" aria-pressed="true"
-              title="仅文本，每条终端命令都需要确认">Agent</button>
+              title="支持部分只读查询免确认，其他命令逐条确认">Agent</button>
             <span id="model-state" class="muted small"></span>
           </div>
           <button id="send" class="primary" type="button">发送</button>

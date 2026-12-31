@@ -425,10 +425,11 @@ interface Efto {
   /** 受限外部程序执行（白名单，目前仅 es） */
   exec(opts: EftoExecOptions): Promise<EftoExecResult>;
 
-  /** 仅 GUI ai-chat 主线程可用。每次 run 都须在宿主窗口单独确认。 */
+  /** 仅 GUI ai-chat 主线程可用。Windows 内置只读查询可免确认，其他命令逐条确认。 */
   terminal: {
-    begin(): { localAttachments: true; id: string; platform: string; shell: 'pwsh' | 'bash'; node: string | null; python: string | null };
-    /** attachments 为本地绝对路径，最多 7 项，按顺序绑定到 EFTO_ATTACHMENT_1 等子进程环境变量。批准后输出自动回传。5 秒后 onProgress 收到累计秒数与两路输出快照（各最多 8000 字符），每 30 分钟由宿主确认续时。 */
+    /** 只传当前用户原文与本轮附件列表，供宿主匹配只读范围，不可混入历史、摘要或工具输出。 */
+    begin(request?: string, files?: string[]): { localAttachments: true; id: string; platform: string; shell: 'pwsh' | 'bash'; node: string | null; python: string | null };
+    /** attachments 为本地绝对路径，最多 7 项，按顺序绑定到 EFTO_ATTACHMENT_1 等子进程环境变量。执行输出自动回传模型，包括免确认的只读结果。5 秒后 onProgress 收到累计秒数与两路输出快照（各最多 8000 字符），每 30 分钟由宿主确认续时。 */
     run(opts: { id: string; command: string; purpose: string; attachments?: string[] }, onProgress?: (progress: { elapsed: number; stdout: string; stderr: string; truncated: boolean }) => void): Promise<{
       code: number; stdout: string; stderr: string; truncated: boolean;
     }>;
