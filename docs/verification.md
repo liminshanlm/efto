@@ -14,6 +14,13 @@
 
 未验证正式 Tauri NSIS 安装及其钩子、提权取消、真实 GUI 重启及延迟交接、断电与多实例竞态、正式签名、GitHub Actions 和公网 Release、macOS。上述临时安装不代表正式发布验收。
 
+### 官方更新 · 维护者离线工具（2026-12-31 本机复测）
+
+- `build -p efto-app --offline --features official-update --bin efto-official-update` 通过；`test -p efto-app --offline --features official-update --bin efto-official-update` 1 项通过（`trusted_keys_accept_inline_or_existing_file_only`）。
+- 用临时 Ed25519 密钥与 `dist/plugins` 的 `ai-chat-0.2.1.zip`、`markdown-0.3.0.zip` 实跑 `keygen → manifest → sign → verify`：生成的 `efto-update.json` 含 2 个 app 资产与 2 个 plugin 资产，`verify` 退出 0；篡改清单（改 notes）后 `verify` 退出 1「没有受信密钥的有效签名」；不存在的路径或不像公钥的串仍报错。
+- 修复：`verify --trusted-keys` 原先只把参数当文件路径读，然而提示写的是「id:base64 or a JSON array」；现在文件路径读内容，内联 `id:base64[,id2:base64]` 也能验签，且盘符路径与 `.json` 后缀不会被误当作内联公钥。
+- 公开 Release 侧仍未打通：最新稳定 Release v0.1.5 的 17 个资产里没有 `efto-update.json` / `.sig`，v0.1.6 的 release 工作流因 macOS 作业被取消而跳过 publish，仓库变量 `EFTO_UPDATE_PUBLIC_KEYS` 未配置导致「Generate unsigned update manifest」步骤被跳过；正式签名私钥与公钥尚未生成/配置，首次端到端发布未验证。
+
 ## 单元测试：203 通过 / 0 失败（编译告警 0 条）
 
 ```

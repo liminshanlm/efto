@@ -15,6 +15,22 @@ fn within(dir: &Path, p: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `--trusted-keys` 接受文件路径（内联 JSON 数组或 `id:base64[,id2:base64]`）或直接内联 `id:base64[,id2:base64]`。
+/// 路径不存在时保持报错，不把 Windows 盘符路径或 `.json` 误当内联公钥。
+fn read_trusted_keys(arg: &str) -> Result<String, String> {
+    match fs::read_to_string(arg) {
+        Ok(text) => Ok(text),
+        Err(read_err) => {
+            let b = arg.as_bytes();
+            let drive_path = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/');
+            let path_like = arg.contains('\\') || arg.starts_with('/') || arg.to_ascii_lowercase().ends_with(".json") || drive_path;
+            let inline = arg.split(',').all(|part| part.trim().split_once(':').is_some_and(|(id, key)| !id.is_empty() && !key.is_empty()));
+            if path_like || !inline { return Err(read_err.to_string()); }
+            Ok(arg.to_string())
+        }
+    }
+}
+
 /// Reproducible helper for permissions/content digest. No secrets; hardlinks and hidden files excluded like content_digest.
 fn main() {
     if let Err(e) = run() { eprintln!("{e}"); std::process::exit(1); }
@@ -54,8 +70,8 @@ fn run() -> Result<(), String> {
         "verify" => {
             let raw = fs::read(need(&args, "--manifest")?).map_err(|e| e.to_string())?;
             let sig = fs::read(need(&args, "--signatures")?).map_err(|e| e.to_string())?;
-            let keys_path = need(&args, "--trusted-keys")?;
-            let keytext = fs::read_to_string(&keys_path).map_err(|e| e.to_string())?;
+            let trusted_arg = need(&args, "--trusted-keys")?;
+            let keytext = read_trusted_keys(&trusted_arg)?;
             let keys: Vec<TrustedKey> = if keytext.trim_start().starts_with('[') {
                 serde_json::from_str(&keytext).map_err(|e| e.to_string())?
             } else {
@@ -139,4 +155,29 @@ fn make_asset(p: &Path, kind: &str, format: &str, version: &str, id: &str, permi
 fn tempfile_dir(tag: &str) -> Result<PathBuf,String> {
     let p = std::env::temp_dir().join(format!("{tag}-{}-{}", std::process::id(), chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()));
     fs::create_dir_all(&p).map_err(|e| e.to_string())?; Ok(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trusted_keys_accept_inline_or_existing_file_only() {
+        // 内联 `id:base64`：工具输出里说可用，验签必须真的走通
+        assert_eq!(read_trusted_keys("dev-test:AAAA").unwrap(), "dev-test:AAAA");
+        assert_eq!(read_trusted_keys("a:AAAA,b:BBBB").unwrap(), "a:AAAA,b:BBBB");
+        // 真实文件：读取其中内容（JSON 数组形式）
+        let dir = std::env::temp_dir().join(format!("efto-ou-keys-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file = dir.join("keys.json");
+        fs::write(&file, r#"[{"id":"dev-test","public_key":"AAAA"}]"#).unwrap();
+        let path = file.to_str().unwrap().to_string();
+        assert_eq!(read_trusted_keys(&path).unwrap(), r#"[{"id":"dev-test","public_key":"AAAA"}]"#);
+        // 不存在的路径与不像公钥的串仍然报错，不被当成内联
+        assert!(read_trusted_keys(&dir.join("missing.json").to_str().unwrap().to_string()).is_err());
+        assert!(read_trusted_keys(r"E:\nope\keys").is_err());
+        assert!(read_trusted_keys("notakey").is_err());
+        assert!(read_trusted_keys("id:").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

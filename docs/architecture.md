@@ -1182,3 +1182,5 @@ ai-chat 的 UI 用 local 标记在文件选择、拖放和粘贴时分流，保�
 `update_apply::prepare_plan` 冻结已确认项。立即更新先排空运行时，下次启动计划由 `claim_deferred` 在加载插件前一次性领取。协调器等待旧进程退出，记录原文件摘要和原先不存在的路径，先切换插件，最后替换便携程序或调用当前用户 NSIS 安装器。新进程以计划目标版本确认。确认前退出时协调器尝试恢复，仍在运行的进程不被强杀。缺失或篡改的备份禁止还原。
 
 发布作业设置 `EFTO_UPDATE_PUBLIC_KEYS` 后，在构建 GUI 前注入公钥。收集安装器后生成清单，创建草稿 Release。维护者在 CI 外用 `efto-official-update sign` 对该草稿的原始 `efto-update.json` 签名，使用 `verify` 复核后上传 `efto-update.json.sig`，再手动发布。
+
+`efto-official-update verify --trusted-keys` 接受文件路径（内含 JSON 数组或 `id:base64[,id2:base64]`），或直接内联 `id:base64[,id2:base64]`；路径不存在时按原错误返回，不把盘符路径或 `.json` 后缀误当作内联公钥。
