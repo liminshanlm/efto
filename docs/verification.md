@@ -4260,6 +4260,12 @@ Windows 运行 `& ./scripts/cargo.ps1 -Cmd "test -p efto-core -p efto-app --lib 
 
 `target/release/efto-cli.exe plugin-grant --json` 检查 trust_source、default_open、granted、pending_review。Windows 隔离副本验证内置内容变更和开发联接改指均失去默认权限。签名更新使用测试夹具，未实测线上升级、macOS 或重启后的 GUI。详见[规格与验收记录](specs/2026-12-28-trusted-bundled-grants.md)。
 
+## 2026-12-29 设置页模型配置示例文案
+
+- 设置 → 模型：新增模型表单的 Base URL 占位符改为 `https://api.deepseek.com`，模型占位符改为 `deepseek-flash`；中英文词典与 `settings.html` 兜底文案的 Base URL 说明改为填到 `/chat/completions` 之前（本地 Ollama 示例保留 `http://127.0.0.1:11434/v1`）。`efto-core` 校验与 `efto-app` 请求构造的「缺少模型名」错误示例同步为 `deepseek-flash`。未改动请求拼接逻辑。
+- 验证：`node scripts/check-i18n.js` OK（832 keys, 2 languages）；`node scripts/check-frontend.js` 通过；`node --check frontend/settings.js` 通过；`scripts/cargo.ps1 -Cmd "test -p efto-core config::tests"` 28 passed；`scripts/cargo.ps1 -Cmd "test -p efto-app --lib ai:: --features official-update"` 16 passed。
+- 未做：未重启桌面程序，也未在真实窗口复验。运行中的 `target/release/efto.exe` 内嵌的是改动前的前端资源，重新构建并重启后才会显示新文案。
+
 ### 2026-12-30 截图弹窗与窗口识别
 Windows 主窗已隐藏时立即抓屏（取色共用），可见时仍等收窗。窗口识别按桌面顶层顺序查询。
 `test -p efto-app --lib detect::` 4 项通过，`node scripts/check-shot-detect.js` 验证限频补查与按下取消，`node scripts/check-shot-geom.js` 8 组通过。

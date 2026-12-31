@@ -997,7 +997,7 @@ impl Settings {
                 return Err(format!("第 {n} 个模型缺少名称"));
             }
             if m.model.is_empty() {
-                return Err(format!("模型「{}」缺少模型名（例如 gpt-4o-mini）", m.name));
+                return Err(format!("模型「{}」缺少模型名（例如 deepseek-flash）", m.name));
             }
             if m.base_url.is_empty() {
                 return Err(format!("模型「{}」缺少 Base URL", m.name));

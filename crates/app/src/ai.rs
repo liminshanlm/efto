@@ -274,7 +274,7 @@ fn build_request_with_stream(
     let messages = parse_messages(opts)?;
     let model = cfg.model.trim();
     if model.is_empty() {
-        return Err("模型配置缺少模型名（例如 gpt-4o-mini）".into());
+        return Err("模型配置缺少模型名（例如 deepseek-flash）".into());
     }
     let mut body = json!({ "model": model, "messages": messages, "stream": stream });
 

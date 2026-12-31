@@ -1534,8 +1534,8 @@
         '<button class="btn ghost model-remove">' + esc(T('settings.models.remove', '删除')) + '</button>' +
         '</div>' +
         '<div class="model-fields">' +
-        '<label class="field"><span>Base URL</span><input class="text-input model-base" placeholder="' + esc(T('settings.models.url.placeholder', 'https://api.openai.com/v1')) + '" value="' + esc(m.base_url) + '" spellcheck="false" /></label>' +
-        '<label class="field"><span>' + esc(T('settings.models.model.label', '模型')) + '</span><input class="text-input model-model" placeholder="gpt-4o-mini" value="' + esc(m.model) + '" spellcheck="false" /></label>' +
+        '<label class="field"><span>Base URL</span><input class="text-input model-base" placeholder="' + esc(T('settings.models.url.placeholder', 'https://api.deepseek.com')) + '" value="' + esc(m.base_url) + '" spellcheck="false" /></label>' +
+        '<label class="field"><span>' + esc(T('settings.models.model.label', '模型')) + '</span><input class="text-input model-model" placeholder="deepseek-flash" value="' + esc(m.model) + '" spellcheck="false" /></label>' +
         '<label class="field"><span>API Key</span><input class="text-input model-key" type="password" placeholder="' + esc(T('settings.models.key.placeholder', '本地服务可留空')) + '" value="' + esc(m.api_key) + '" spellcheck="false" /></label>' +
         '</div></div>';
     }).join('');
