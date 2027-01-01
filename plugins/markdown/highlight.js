@@ -89,6 +89,8 @@
     if (!text) return [];
     var inFence = false;
     return text.split('\n').map(function (l) {
+      // 空 span 会让整行高度归零，交给 paintHighlight 统一补零宽空格。
+      if (!l) return '';
       if (/^ *(`{3,}|~{3,})/.test(l)) {
         inFence = !inFence;
         return line(l);

@@ -100,3 +100,4 @@ Windows 侧新增或变更的、用户可感知的功能，在这里留一行待
 | AI 对话本轮执行校验 | plugins/ai-chat/agent.js run | 已具备共享逻辑，需验证 | 连续查两次磁盘，逐次确认，再追问历史 | 待同步 | Windows 模拟测试 30 项通过 |
 | AI 对话只读免确认 | exec/readonly.rs Query、agent.rs run | 需适配，当前仍逐条确认 | 原生系统查询与受限路径读取，验证越界回退、停止、续期 | 待同步 | Windows core 实测 |
 | 官方更新离线工具 verify 支持内联受信公钥（`--trusted-keys` 传 `id:base64` 直接验签；已存在文件仍按内容读取，路径不存在不误判为内联） | `crates/app/src/bin/efto-official-update.rs`（`read_trusted_keys`、verify 分支、单测 `trusted_keys_accept_inline_or_existing_file_only`） | 已具备（Rust 跨平台实现）：macOS 侧只需复跑该单测 | 用户不可见（维护者离线发布工具）；发布流程仍需在 macOS 复跑 `cargo test -p efto-app --offline --features official-update --bin efto-official-update` | 待同步 | 2026-12-31 Windows：工具单测 1 项通过，临时密钥实跑 keygen/manifest/sign/verify 与篡改拒绝均符合预期；macOS 未复跑 |
+| Markdown 光标对齐 | plugins/markdown/style.css 双层布局、highlight.js highlightLines、ui.js sourceRawLines | 需验证 | WebKit 下分别用常显和自动隐藏滚动条，按 verification.md 检查两模式空行、折行后点击输入。 | 待同步 | Windows Chromium 两模式已验证 |

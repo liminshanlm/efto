@@ -4283,3 +4283,7 @@ Windows 主窗已隐藏时立即抓屏（取色共用），可见时仍等收窗
 ### AI 对话 Windows 只读免确认（2026-12-30）
 
 通过 scripts/cargo.ps1 运行 `test -p efto-core readonly_` 2 项、`test -p efto-app --lib agent::tests` 2 项和 `test -p efto-app --lib ai_chat_v8_terminal_loop` 1 项均通过。Node 插件测试 30 项通过。Release GUI 与 CLI 构建成功，plugin-check 返回 ok，插件 ZIP 和发布目录的 7 个运行文件与源码哈希一致。未手测真实模型或 GUI。见[验收记录](specs/2026-12-30-ai-chat-readonly-approval.md)。
+
+### Markdown 光标对齐回归
+
+分别在源码和编辑模式粘贴含多处代码块空行、长标题及连续英文的多屏文本，保留末尾换行。滚到底部点击末段行首输入，确认字符落在所点位置。检查 #editor 和 #highlight 的 clientWidth 与 scrollHeight 分别一致。源码高亮仅用颜色和装饰区分标记，保持字形度量一致。

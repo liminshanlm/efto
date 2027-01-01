@@ -93,5 +93,11 @@ let tildeOut = html(tildeSrc);
 ok('~~~ 围栏文本往返一致', plainNested(tildeOut) === tildeSrc, tildeOut);
 ok('~~~ 围栏内代码行代码色', tildeOut.includes('<span class="tok-block">print(1 &lt; 2)</span>'), tildeOut);
 
+for (const fence of ['~~~', '```']) {
+  const rows = hl.highlightLines(fence + '\na\n\n\nb\n' + fence + '\n');
+  ok(fence + ' 围栏空行使用编辑器占位，末尾换行只产生一行',
+    rows.length === 7 && rows[2] === '' && rows[3] === '' && rows[6] === '' &&
+    rows[4].includes('tok-block'));
+}
 console.log('\n' + pass + ' 项通过');
 if (process.exitCode) console.error('有用例失败');

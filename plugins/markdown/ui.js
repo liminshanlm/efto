@@ -345,8 +345,7 @@
   function sourceRawLines(src) {
     var text = String(src == null ? '' : src).replace(/\r\n?/g, '\n');
     var rows = text ? text.split('\n') : [];
-    // 与旧行为一致：末尾换行额外保留一行，保持与 textarea 行高对齐
-    if (src && /\n$/.test(src)) rows.push('');
+    // split 已保留末尾换行产生的空行。
     return rows;
   }
 

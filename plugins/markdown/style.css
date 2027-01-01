@@ -291,6 +291,8 @@ html[data-theme="light"] .tok-fence { color: #8aa0cc; }
   padding: 30px 40px 60px;
   border: 0;
   font: 13.5px/1.8 "Cascadia Code", "Consolas", "Microsoft YaHei UI", monospace;
+  /* hidden 的高亮层也要预留与输入框相同的滚动条宽度。 */
+  scrollbar-gutter: stable;
   tab-size: 2;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -328,9 +330,8 @@ html[data-theme="light"] .tok-fence { color: #8aa0cc; }
 
 /* 高亮令牌 */
 .tok-mark { color: var(--text-3); }
-.tok-heading { color: var(--accent-hover); font-weight: 600; }
-.tok-strong { color: var(--text); font-weight: 650; }
-.tok-em { color: var(--text); font-style: italic; }
+.tok-heading { color: var(--accent-hover); }
+.tok-strong, .tok-em { color: var(--text); }
 .tok-del { color: var(--text-3); text-decoration: line-through; }
 .tok-code { color: var(--ok); }
 .tok-block { color: var(--ok); }
