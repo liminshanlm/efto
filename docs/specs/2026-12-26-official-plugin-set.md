@@ -24,13 +24,13 @@
 
 ## 涉及文件
 
-- `docs/official-plugins.md`（**新建**：首批三件套目录页 —— 用途 / 入口 / 离线能力 / 依赖 / 支持平台 / 最小权限 / 打包与导入 / 检查清单 / 停用与升级）
-- `scripts/package-plugins.ps1`（**发布闸门**：缺图标或没有可运行入口就 throw 并指出插件 id；新增 `-PluginsRoot` 参数供夹具测试）
-- `plugins/markdown/efto-plugin.json`（补 `permissions: ["clipboard"]` —— 它的 UI 用了 `host.copyText`）
-- `docs/plugin-development.md`（首批三件套小节 + 指向目录页）
+- `docs/official-plugins.md`（新建：首批三件套目录页）
+- `scripts/package-plugins.ps1`（发布闸门：缺图标或入口即失败并指出插件 id；支持 `-PluginsRoot` 夹具）
+- `plugins/markdown/efto-plugin.json`（补 `permissions: ["clipboard"]`）
+- `docs/plugin-development.md`（首批三件套小节）
 - `docs/help.{zh-CN,en-US}.md`、`docs/architecture.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
-- `scripts/verify.ps1`（新增 6 条官方集合检查：三包各自打包、解压后逐个 plugin-check、缺图标报错并指出 id、三个插件的示例 plugin-run）
-- `crates/app/src/actions.rs`（`disabled_plugin_actions_are_not_listed` 测试）
+- `scripts/verify.ps1`（官方集合检查：打包、解压校验、缺图标报错、示例运行）
+- `crates/app/src/actions.rs`（停用插件不注册动作的测试）
 
 未改动：`plugins/timestamp-ts/`、`plugins/text-beautify/`（保留原 ID / 关键词 / 数据）。
 
@@ -68,4 +68,4 @@
 
 ## 开放问题
 
-首批限定三个，避免一次迁移所有插件。审批时可指定其他方案。
+首批限定三个，避免一次迁移所有插件。

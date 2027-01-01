@@ -26,17 +26,11 @@
 
 ## 涉及文件
 
-- `crates/jsrt/src/watchdog.rs`（**新建**：`WatchdogState` / `begin_exec` / `finish_exec` /
-  `arm_capability` / `capability_timeout` / 全局调度线程，5 个单测）
-- `crates/jsrt/src/lib.rs`（导出 `watchdog`、`TerminateHandle`）
-- `crates/jsrt/src/bridge.rs`（`PluginShared.watchdog` 字段与转发；异步调用处 `arm_capability`）
-- `crates/jsrt/src/engine.rs`（登记 `TerminateHandle`；`eval_guarded` / `dispatch_guarded`；
-  被终止后退出事件循环废弃实例；迟到结果按 id 丢弃）
-- `crates/jsrt/src/runtime.rs`（`pending_capabilities` / `set_exec_timeout_ms`；4 个集成测试）
-- `crates/app/src/cli.rs`（`plugin-run --json` 增加 `exec_timeout` / `capability_timeout`；
-  执行超时退出码 `4` 与 `capabilities.exit_codes.timeout`；`USAGE` 同步）
-- `crates/app/src/pump.rs`（`plugin:error` 增加 `timeout` 字段）
-- `frontend/app.js` + `frontend/locales/{zh-CN,en-US}.json`（超时专用提示 `main.plugin.timeout`）
+- `crates/jsrt/src/watchdog.rs`（新增：执行代次计时、能力超时与跨线程终止句柄）
+- `crates/jsrt/src/lib.rs`、`crates/jsrt/src/bridge.rs`、`crates/jsrt/src/engine.rs`、`crates/jsrt/src/runtime.rs`（看门狗转发、终止后废弃实例、迟到结果丢弃）
+- `crates/app/src/cli.rs`（`plugin-run --json` 增加 `exec_timeout` / `capability_timeout`，执行超时退出码 `4`）
+- `crates/app/src/pump.rs`、`frontend/app.js`（`plugin:error` 的 `timeout` 字段与超时专用提示）
+- `frontend/locales/{zh-CN,en-US}.json`（超时提示文案 key）
 - `scripts/verify.ps1`（死循环插件退出码 4 检查）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
@@ -67,8 +61,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：真实 GUI 里死循环插件的 toast 文案与主窗口仍可交互（需真 WebView2 手测）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-首版仅终止故障实例，自动停用与内存硬限制另议。审批时可指定其他方案。
+首版仅终止故障实例，自动停用与内存硬限制另议。

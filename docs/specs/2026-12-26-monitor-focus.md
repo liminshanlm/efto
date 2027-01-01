@@ -24,21 +24,13 @@
 
 ## 涉及文件
 
-- `crates/core/src/placement.rs`（**新建**：`MonitorPlacement` / `Monitor` / `physical_size` /
-  `clamp_into_work_area` / `pick_monitor` / `compute_placement` / `should_restore_focus`，8 个单测）
-- `crates/core/src/lib.rs`（导出 `placement`）
-- `crates/core/src/config.rs`（`monitor_placement` / `fixed_monitor` / `restore_focus_on_cancel`
-  与 `normalize_monitor_placement`）
-- `crates/app/src/mainplacement.rs`（**新建**：`collect_monitors` / `cursor_pos` / `foreground_target` /
-  `plan_main_placement` / `apply_placement` / `maybe_restore_focus`，2 个单测）
-- `crates/app/src/windows.rs`（`show_main` 唤起前记录前台并定位；`hide_main_with` 按动作来源恢复焦点；
-  `hide_main_cancelled`；`toggle_main` 再按热键算取消；2 个源码守卫测试）
-- `crates/app/src/winproc.rs`（`window_rect` / `info_by_pid`）
-- `crates/app/src/commands.rs`（`cancel_main` 命令；`SettingsPatch` 三个字段）
-- `crates/app/src/lib.rs`（注册 `cancel_main`、模块声明）
-- `frontend/app.js`（Esc 隐藏改调 `cancel_main`）
-- `frontend/settings.html` / `frontend/settings.js`（启动器分组：显示器下拉 + 固定屏编号 + 恢复焦点开关）
-- `frontend/locales/{zh-CN,en-US}.json`（9 个新 key）
+- `crates/core/src/placement.rs`（新增：显示器选择、工作区夹紧与焦点恢复判定）
+- `crates/core/src/lib.rs`、`crates/core/src/config.rs`（导出与三个设置项及归一）
+- `crates/app/src/mainplacement.rs`（新增：屏幕信息采集、定位计算与焦点恢复）
+- `crates/app/src/windows.rs`、`crates/app/src/winproc.rs`、`crates/app/src/commands.rs`、`crates/app/src/lib.rs`（唤起前记录前台、取消路径与 `cancel_main`）
+- `frontend/app.js`（Esc 走取消路径）
+- `frontend/settings.html`、`frontend/settings.js`（启动器分组：显示器下拉、固定屏编号、恢复焦点开关）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 ## 验收标准
@@ -67,8 +59,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：真实双屏 100%/150% 下的唤起位置与焦点恢复（需真 GUI 与多显示器环境手测）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-默认沿用现状，避免升级改变已有习惯。审批时可指定其他方案。
+默认沿用现状，避免升级改变已有习惯。

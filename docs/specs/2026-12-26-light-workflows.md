@@ -24,21 +24,13 @@
 
 ## 涉及文件
 
-- `crates/core/src/workflow.rs`（**新建**：`Transform`（固定可编排目录）、`Step`、`StepInput`、
-  `Workflow`、`WorkflowError`（12 类）、`validate`、`run`、`catalog`、`is_composable_action`，7 个单测）
-- `crates/core/src/lib.rs`（导出 `workflow`）、`crates/core/src/plugins/grants.rs`（`workflow.*` → `context` 权限）
-- `crates/app/src/workflow.rs`（**新建**：`WorkflowStore`（`~/.efto/workflows.json`）、`parse_workflow`、
-  `save_workflow`、`replace_workflow`、`remove_workflow`、`run_workflow`（逐步复核权限）、
-  `cancel_run`、`state`，4 个单测（含备份/还原真实文件 + 串行锁））
-- `crates/app/src/state.rs`（`workflows` + `workflow_cancel` 字段）
-- `crates/app/src/host.rs`（`workflow.{state,save,replace,remove,run,cancel}` 同步能力）
-- `crates/app/src/commands.rs`（`workflow_state` / `workflow_save` / `workflow_replace` /
-  `workflow_remove` / `workflow_run` / `workflow_cancel`）、`crates/app/src/lib.rs`（模块 + 命令注册）
-- `crates/app/src/cli.rs`（CliHost 实现同一套 workflow 能力，读盘上的同一份 `workflows.json`）
-- `crates/jsrt/src/prelude.rs`（`efto.workflow.{state,save,replace,remove,run,cancel}`）
-- `plugins/workflows/`（**新建**：`efto-plugin.json`（`permissions: ["context"]`、`main: main.ts`、
-  `cmds: 工作流 / wf`）、`main.ts`、`logo.png`）
-- `plugin-sdk/efto.d.ts`（`EftoWorkflow*` 类型 + `efto.workflow`）
+- `crates/core/src/workflow.rs`（新增：步骤模型、目录校验与执行）
+- `crates/core/src/lib.rs`、`crates/core/src/plugins/grants.rs`（导出与 `workflow.*` 的权限归属）
+- `crates/app/src/workflow.rs`（新增：落盘 `~/.efto/workflows.json`、逐步复核权限、取消与恢复）
+- `crates/app/src/state.rs`、`crates/app/src/host.rs`、`crates/app/src/commands.rs`、`crates/app/src/lib.rs`、`crates/app/src/cli.rs`（宿主能力、命令与 CLI 共用同一份存储）
+- `crates/jsrt/src/prelude.rs`（`efto.workflow.*`）
+- `plugins/workflows/`（新增官方插件：清单 `permissions: ["context"]`、入口 `main.ts`、`cmds: 工作流 / wf`、`logo.png`）
+- `plugin-sdk/efto.d.ts`（`efto.workflow` 类型）
 - `docs/architecture.md`、`docs/plugin-development.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 未改动（原计划列出但不需要）：`plugins/workflows/` 的额外 UI 页面（首版只做后端 + 列表式输出）。
@@ -85,8 +77,6 @@
    - 未验证：真实 GUI 下的工作流编辑界面（首版 plugin 只有后端 + 列表式输出，没有专门 UI 页面）；
      未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-先按关键词显式触发，专用热键复用既有机制。审批时可指定其他方案。
+先按关键词显式触发，专用热键复用既有机制。

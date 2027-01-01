@@ -24,20 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/plugins/pipeline.rs`（**新建**：`ContentKind`、`OfferBoard`、`Offer`、`TakeError`、
-  `parse_accepts`、`validate_offer`，9 个单测）
-- `crates/core/src/plugins/mod.rs`（导出 `pipeline`）、`crates/core/src/plugins/manifest.rs`（清单 `accepts`）
-- `crates/core/src/plugins/grants.rs`（`pipeline.offer`/`take` → `context` 权限 + 测试断言）
-- `crates/app/src/pipeline.rs`（**新建**：`offer`/`receivers_for`/`state`/`bind_receiver`/`begin_take`/
-  `cancel`/`expire_due`/`drop_plugin`，6 个单测）
-- `crates/app/src/state.rs`（`pipeline` + `pipeline_take` 字段）
-- `crates/app/src/host.rs`（`pipeline.offer` 同步、`pipeline.take` 异步挂起）
-- `crates/app/src/commands.rs`（`pipeline_state` / `pipeline_bind` / `pipeline_cancel`；
-  `set_plugin_enabled` 停用时 `drop_plugin`）
-- `crates/app/src/lib.rs`（模块 + 命令注册 + `spawn_pipeline_gc`）
-- `crates/app/src/cli.rs`（`USAGE`/`capabilities` 无需新增子命令，本次未改）
-- `crates/jsrt/src/prelude.rs`（`efto.pipeline.offer/take`）、`crates/jsrt/src/bridge.rs`（`pipeline` 归异步）
-- `plugin-sdk/efto.d.ts`（`EftoPipeline*` 四个接口 + `efto.pipeline`）
+- `crates/core/src/plugins/pipeline.rs`（新增：内容类型、单步投递与一次性领取校验）
+- `crates/core/src/plugins/mod.rs`、`crates/core/src/plugins/manifest.rs`、`crates/core/src/plugins/grants.rs`（清单 `accepts` 与 `pipeline.*` 的 `context` 权限）
+- `crates/app/src/pipeline.rs`（新增：投递、接收方绑定、领取、取消与过期）
+- `crates/app/src/state.rs`、`crates/app/src/host.rs`、`crates/app/src/commands.rs`、`crates/app/src/lib.rs`（宿主能力、命令与停用清理）
+- `crates/jsrt/src/prelude.rs`、`crates/jsrt/src/bridge.rs`（`efto.pipeline.offer/take` 与异步归属）
+- `plugin-sdk/efto.d.ts`（`efto.pipeline` 接口）
 - `docs/architecture.md`、`docs/plugin-development.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 未改动（原计划列出但不需要）：`crates/core/src/plugins/output.rs`（`efto.output` 保持原样，
@@ -82,8 +74,6 @@
      真实 V8 插件经 `efto.pipeline.offer/take` 的全链路（prelude 与 host 已接线，未有 jsrt 集成测试）；
      未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-建议引用有效期 60 秒，限制遗留数据。审批时可指定其他方案。
+建议引用有效期 60 秒，限制遗留数据。

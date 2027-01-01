@@ -24,11 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/plugins/distribution.rs`（**新建**：`InstallSource` / `InstallRecord` / `InstallLedger`、`RemoteSource` / `SourceConfig`（默认空 = 零请求）、`IndexEntry` / `SourceIndex`、`UpdateError`（12 类）、`parse_version` / `compare_version` / `check_source_url` / `sha256_hex`、`verify_index_signature`（Ed25519，`ring`）、`base64_{de,en}code`、`PendingUpdate` / `evaluate_update`、`generate_keypair` / `sign_bytes`，9 个单测）
-- `crates/core/src/plugins/mod.rs`（导出 distribution）、`crates/core/Cargo.toml`（加 `ring = "0.17"`，离线缓存已有）
-- `crates/app/src/source.rs`（**新建**：源配置与安装记录落盘、`record_local_install`、`check_updates`（只在启用源时联网、HTTPS + 验签 + 摘要）、`apply_update`（下载 → 摘要 → 暂存校验 → 备份 → 切换）、`switch_with_backup`、`installed_sources`，12 个单测）
-- `crates/app/src/commands.rs`（`import_plugin` 记录来源与摘要；`plugin_sources` / `plugin_sources_save` / `plugin_sources_check` / `plugin_sources_apply`）、`crates/app/src/lib.rs`（模块 + 命令注册）
-- `frontend/settings.html` + `frontend/settings.js`（插件页「来源与更新」分组：检查更新、来源/上一版本、逐项确认更新）、`frontend/locales/{zh-CN,en-US}.json`（10 个新 key）
+- `crates/core/src/plugins/distribution.rs`（新增：来源记录、版本比较、索引验签与更新判定）
+- `crates/core/src/plugins/mod.rs`、`crates/core/Cargo.toml`（导出与 `ring` 依赖）
+- `crates/app/src/source.rs`（新增：源配置与安装记录落盘、仅在启用源时检查、下载验签后暂存切换）
+- `crates/app/src/commands.rs`、`crates/app/src/lib.rs`（`import_plugin` 记录来源、`plugin_sources*` 命令）
+- `frontend/settings.html`、`frontend/settings.js`（插件页「来源与更新」分组）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 未改动：`scripts/package-plugins.ps1`（打包侧已在第 15 项加了发布闸门）；`plugin-sdk/efto.d.ts`（没有新增插件 API，源与更新是宿主侧能力）。
@@ -76,4 +77,4 @@
 
 ## 开放问题
 
-建议单一受信源起步，发布密钥由维护者离线管理。审批时可指定其他方案。
+建议单一受信源起步，发布密钥由维护者离线管理。

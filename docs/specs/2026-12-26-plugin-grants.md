@@ -28,27 +28,14 @@
 
 ## 涉及文件
 
-- `crates/core/src/plugins/grants.rs`（**新建**：`Permission` 六类、`permission_for` 唯一能力归属表、
-  `Verdict`（Allowed/Undeclared/NotGranted/DigestChanged）、`Grant`/`GrantsFile`（按 id+摘要存授权、
-  `approve`/`revoke`/`revoke_permission`/`granted_of`/`has_stale`）、`content_digest`（sha256），7 个单测）
-- `crates/core/src/plugins/mod.rs`（导出 `grants` 与类型）
-- `crates/core/src/plugins/manifest.rs`（`permissions` 解析 + 未知项拒绝；`permissions_declared`
-  区分「没写字段」与「显式写 `[]`」；+1 个单测）
-- `crates/app/src/state.rs`（`plugin_grants` / `grant_digests` 字段、`grants_path` / `grant_digest` /
-  `invalidate_grant_digest` / `approve_plugin_grants` / `revoke_plugin_grants`）
-- `crates/app/src/host.rs`（`permission_verdict` 纯函数 + `TauriHost::check_permission`；
-  `call` 与 `call_async` 入口统一校验；3 个单测）
-- `crates/app/src/fileapi.rs`（`plugin_file_read`/`write`/`save_as` 过同一张能力表）
-- `crates/app/src/commands.rs`（`list_plugin_grants` / `approve_plugin_grants` / `revoke_plugin_grants`
-  + `PluginGrantsView`）
-- `crates/app/src/cli.rs`（`CliHost::check_permission` + `call`/`call_async` 校验；
-  `plugin-grant` 子命令：列出 / `--permissions` / `--revoke`；`USAGE` 与 `capabilities`）
-- `crates/app/src/ui.rs`（`shared_view_capabilities_are_in_the_capability_table` 测试确认 UI 侧受限）
-- `crates/app/src/lib.rs`（命令注册）
-- `plugins/*/efto-plugin.json`（12 个仓库插件补 `permissions`）
-- `frontend/settings.js`（设置 → 插件的「权限」区块：请求范围、待确认原因、确认/撤销）
-- `frontend/locales/{zh-CN,en-US}.json`（7 个新 key）
-- `scripts/verify.ps1`（新增 6 条权限检查：拒绝 → 授权 → 放行 → 换内容失效 → 撤销 → 列表）
+- `crates/core/src/plugins/grants.rs`（新增：能力归属表、按 id + 内容摘要的授权判定与存取）
+- `crates/core/src/plugins/mod.rs`、`crates/core/src/plugins/manifest.rs`（导出与 `permissions` 解析、未知项拒绝）
+- `crates/app/src/state.rs`、`crates/app/src/host.rs`、`crates/app/src/fileapi.rs`（授权状态、宿主统一校验与文件能力）
+- `crates/app/src/commands.rs`、`crates/app/src/cli.rs`、`crates/app/src/lib.rs`（授权列表/批准/撤销命令与 `plugin-grant` 子命令）
+- `crates/app/src/ui.rs`（UI 侧同一能力表校验）
+- `plugins/*/efto-plugin.json`（仓库插件补 `permissions` 声明）
+- `frontend/settings.js`、`frontend/locales/{zh-CN,en-US}.json`（设置 → 插件的「权限」区块与文案 key）
+- `scripts/verify.ps1`（权限检查：拒绝 → 授权 → 放行 → 换内容失效 → 撤销 → 列表）
 - `docs/architecture.md`、`docs/plugin-development.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 未改动：`crates/jsrt/src/ipc.rs`（不需要：权限在宿主侧判定，jsrt 只负责把 Err 变成 Promise reject）；
@@ -82,8 +69,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：真实 GUI 下设置页权限区块的交互（需真 WebView2 手测）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-需重点确认旧插件升级策略，建议待审以免隐式授权。审批时可指定其他方案。
+需重点确认旧插件升级策略，建议待审以免隐式授权。

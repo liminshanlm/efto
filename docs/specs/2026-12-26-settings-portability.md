@@ -24,11 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/portable.rs`（**新建**：`PortableConfig`（白名单：外观 / 快捷键 / `cmd_aliases` / `result_prefs` / 界面偏好 / 插件清单）、`PortableAppearance` / `PortableHotkeys` / `PortableUi` / `PortablePlugin`、`FORMAT_VERSION`、`ImportError`（3 类）、`parse_import`、`NON_PORTABLE_FIELDS` / `non_portable_fields`、`PreviewAction` / `PreviewItem` / `ImportPreview`、`preview`、`apply`、`export` / `export_json`，7 个单测）
+- `crates/core/src/portable.rs`（新增：版本化白名单、解析、预览与导出/应用）
 - `crates/core/src/lib.rs`（导出 portable）
-- `crates/app/src/portable.rs`（**新建**：`apply_import` —— 备份 → 写设置 → 写结果偏好 → 重新应用热键，任一步失败回滚；4 个单测）、`crates/app/src/lib.rs`（模块 + 命令注册）
-- `crates/app/src/commands.rs`（`portable_export`（导出 + 保存对话框）、`portable_pick_file`、`portable_preview`（含非白名单字段列为不支持）、`portable_apply`）
-- `frontend/settings.html`（关于页「配置迁移」分组）+ `frontend/settings.js`（导出 / 导入 / 预览 / 应用 / 取消）、`frontend/settings.css`（`.row[hidden]` 规则）、`frontend/locales/{zh-CN,en-US}.json`（11 个新 key）
+- `crates/app/src/portable.rs`（新增：备份 → 写设置 → 写结果偏好 → 重新应用热键，任一步失败回滚）
+- `crates/app/src/commands.rs`、`crates/app/src/lib.rs`（导出/选文件/预览/应用命令）
+- `frontend/settings.html`、`frontend/settings.js`、`frontend/settings.css`（关于页「配置迁移」分组：导出 / 导入 / 预览 / 应用 / 取消）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 按 spec 涉及文件：`crates/core/src/config.rs`（**未改动** —— 白名单字段直接读 `Settings` 现有字段，没有新增设置项）、`scripts/package-plugins.ps1`（本项无涉及）；另按需求把白名单判定放在新模块 `portable.rs` 而不是塞进 `config.rs`。
@@ -78,4 +79,4 @@
 
 ## 开放问题
 
-默认合并且保留本机冲突项，用户逐项决定覆盖。审批时可指定其他方案。
+默认合并且保留本机冲突项，用户逐项决定覆盖。

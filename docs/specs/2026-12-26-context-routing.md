@@ -24,18 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/context.rs`（**新建**：`ContextKind` / `ContextSource` / `classify_text` /
-  `is_http_url` / `classify_file` / `recommended_actions` / `ContextRefs` / `SessionSummary`，8 个单测）
+- `crates/core/src/context.rs`（新增：上下文类型判定、推荐动作与不透明引用）
 - `crates/core/src/lib.rs`（导出 `context`）
-- `crates/app/src/state.rs`（`context_refs` 字段 + 2 个单测）
-- `crates/app/src/universal.rs`（`picked_selection` 判据；`capture`/`translate_selection` 共用；
-  `open` 建上下文会话，空选区释放旧引用 + 1 个单测）
-- `crates/app/src/commands.rs`（`actions_data` 增加 `context_kind`/`context_source`/`context_id`；
-  `actions_run` 增加 `context_id` 并按引用校验；`hide_actions` 释放引用；
-  `pick_context_files` + `ContextPick`；`copy_path`/`reveal`/`preview` 三个动作）
-- `crates/app/src/lib.rs`（注册 `pick_context_files`）
-- `frontend/actions.js`（传 `context_id`；新动作文案 `preview`/`copy_path`/`reveal`）
-- `frontend/locales/{zh-CN,en-US}.json`（6 个新 key）
+- `crates/app/src/state.rs`、`crates/app/src/universal.rs`（上下文会话引用与选区判据）
+- `crates/app/src/commands.rs`、`crates/app/src/lib.rs`（动作数据、上下文引用校验与文件选择入口）
+- `frontend/actions.js`（传递上下文引用与新增动作文案）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 ## 验收标准
@@ -65,8 +59,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：真实 GUI 的通用动作菜单逐类型渲染与点选（需真 WebView2 手测）；`pick_context_files` 的真实文件选择框交互；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-先开放五类，避免宽松识别产生误推荐。审批时可指定其他方案。
+先开放五类，避免宽松识别产生误推荐。

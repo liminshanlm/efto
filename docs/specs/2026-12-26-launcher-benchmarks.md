@@ -24,20 +24,14 @@
 
 ## 涉及文件
 
-- `crates/core/src/bench.rs`（新建：`Sample` / `percentile` / `summarize` / `SessionTracker` / `combine_pairs` / `BUDGETS` + 9 个单测）
-- `crates/core/src/lib.rs`（导出 `bench` 模块）
-- `crates/core/src/config.rs`（`Settings::perf_probe_enabled`，默认 false）
-- `crates/app/src/perf.rs`（新建：`PerfProbe`，写 `~/.efto/perf/samples.jsonl`，3 个单测）
-- `crates/app/src/state.rs`（`AppData.perf`）
-- `crates/app/src/lib.rs`（进程入口打点、队列装配后记 `cache_to_searchable`、注册 `perf_report`）
-- `crates/app/src/windows.rs`（`show_main` 分配匿名会话编号并随 `main:show` 下发、记 `wake_dispatch`）
-- `crates/app/src/commands.rs`（`perf_report` 命令、`SettingsPatch.perf_probe_enabled`）
-- `crates/app/src/cli.rs`（`bench` 子命令、`bench-cold-probe`、`USAGE` / `capabilities` 同步）
-- `frontend/app.js`（`main:show` 记 `wake_focus`、输入到渲染后下一帧记 `input_to_frame`）
-- `frontend/settings.html` / `frontend/settings.js`（关于页「性能探针」开关）
-- `frontend/locales/{zh-CN,en-US}.json`（3 个新 key）
-- `scripts/bench-launcher.ps1`（新建，纯 ASCII）
-- `scripts/verify.ps1`（`bench --probe off` 检查）
+- `crates/core/src/bench.rs`（新增：分段耗时、百分位汇总与预算）
+- `crates/core/src/lib.rs`、`crates/core/src/config.rs`（导出 `bench`；`perf_probe_enabled` 设置项）
+- `crates/app/src/perf.rs`（新增：性能样本写入 `~/.efto/perf/samples.jsonl`）
+- `crates/app/src/state.rs`、`crates/app/src/lib.rs`、`crates/app/src/windows.rs`、`crates/app/src/commands.rs`（打点、匿名会话编号与 `perf_report`）
+- `crates/app/src/cli.rs`（`bench` 子命令与 `bench-cold-probe`、能力声明）
+- `frontend/app.js`、`frontend/settings.html`、`frontend/settings.js`（前端打点与关于页「性能探针」开关）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
+- `scripts/bench-launcher.ps1`（新建，纯 ASCII）、`scripts/verify.ps1`（`bench --probe off` 不写样本检查）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 ## 验收标准
@@ -66,8 +60,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：`wake_to_focus` 与前端 `input_to_frame` 的真实 GUI 采样链路只在代码与单测层面确认（CLI 无 GUI，`untested` 字段如实标注 `wake_to_focus`）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-首版预算只告警，待同机基线稳定后再决定是否阻断。审批时可指定其他方案。
+首版预算只告警，待同机基线稳定后再决定是否阻断。

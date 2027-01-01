@@ -24,18 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/actions.rs`（**新建**：`TargetKind`、`ActionSource`、`Action`、`ActionRegistry`
-  （`register`/`get`/`for_target`/`from_manifest`/`builtin`）、`RegisterError`、`is_valid_action_id`、
-  `ExecCheck`、`check_execute`，9 个单测）
-- `crates/core/src/lib.rs`（导出 `actions`）
-- `crates/core/src/plugins/manifest.rs`（清单 `actions` 字段；`permissions_declared` 时同批加上）
-- `crates/app/src/actions.rs`（**新建**：`registry_of` / `actions_for` / `find_action` / `recheck`，
-  4 个单测）
-- `crates/app/src/commands.rs`（`result_actions` / `result_action_check` / `result_action_run`）
-- `crates/app/src/lib.rs`（模块声明 + 命令注册）
-- `frontend/app.js`（文件菜单走 `result_actions('file')` 并追插件动作；窗口行 `Tab` 展开菜单、
-  `Esc` 退一级并恢复原行；`placeMenu` 抽出）
-- `frontend/locales/{zh-CN,en-US}.json`（6 个新 key）
+- `crates/core/src/actions.rs`（新增：动作描述、注册表与执行前复查）
+- `crates/core/src/lib.rs`、`crates/core/src/plugins/manifest.rs`（导出与清单 `actions` 字段）
+- `crates/app/src/actions.rs`（新增：宿主动作装配、查询与权限/状态复查）
+- `crates/app/src/commands.rs`、`crates/app/src/lib.rs`（结果动作查询、检查与执行命令）
+- `frontend/app.js`（文件菜单与窗口行菜单改用统一结果动作表，Esc 恢复原行）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `plugin-sdk/efto.d.ts`（`EftoManifestAction` 清单动作类型）
 - `docs/architecture.md`、`docs/plugin-development.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
@@ -84,8 +78,6 @@
    - 未验证：真实 GUI 下文件 / 窗口行的菜单展开与 Esc 恢复（需真 WebView2 手测）；
      插件声明的动作在真实插件上点选（本轮用单测与纯数据解析覆盖）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-内置先行，插件接入依赖上下文和权限规格。审批时可指定其他方案。
+内置先行，插件接入依赖上下文和权限规格。

@@ -24,17 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/query_learning.rs`（**新建**：`normalize_word` / `QueryLearning`，7 个单测）
-- `crates/core/src/lib.rs`（导出模块）
-- `crates/core/src/config.rs`（`Settings::query_learning_enabled`，默认 false）
-- `crates/core/src/search/service.rs`（`apply_query_learning` + 5 个单测）
-- `crates/app/src/state.rs`（`query_learning` 字段、`record_query_success` / `clear_query_learning` / `apply_query_learning_enabled`，`AppData::search` 出口重排，2 个单测）
-- `crates/app/src/commands.rs`（`invoke_hit` 增加可选 `query`、启动成功分支记录；`clear_query_learning` / `query_learning_status` 命令；`SettingsPatch.query_learning_enabled`）
-- `crates/app/src/cli.rs`（`search` 出口同样重排，与 GUI 同一函数）
-- `crates/app/src/lib.rs`（注册新命令）
-- `frontend/app.js`（`invoke_hit` 带上传当前输入 `q.value`）
-- `frontend/settings.html` / `frontend/settings.js`（常规页「查询习惯」开关、清空按钮、词数展示）
-- `frontend/locales/{zh-CN,en-US}.json`（8 个新 key）
+- `crates/core/src/query_learning.rs`（新增：词归一、计数与淘汰）
+- `crates/core/src/lib.rs`、`crates/core/src/config.rs`（导出与默认关闭的开关）
+- `crates/core/src/search/service.rs`（学习后的同档重排）
+- `crates/app/src/state.rs`、`crates/app/src/commands.rs`、`crates/app/src/cli.rs`、`crates/app/src/lib.rs`（启动成功记录、清空/状态命令；CLI 与 GUI 同一出口）
+- `frontend/app.js`、`frontend/settings.html`、`frontend/settings.js`（启动时带上传当前输入；设置「查询习惯」开关、清空与词数展示）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 ## 验收标准
@@ -67,8 +62,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：真实 GUI 里「启动应用 → 下次搜索顺序变化」的手测（依赖真实启动与 30 天窗口）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-建议用户主动开启，降低本地输入留存风险。审批时可指定其他方案。
+建议用户主动开启，降低本地输入留存风险。

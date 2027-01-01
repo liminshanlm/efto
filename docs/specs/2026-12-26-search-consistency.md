@@ -24,13 +24,11 @@
 
 ## 涉及文件
 
-- `frontend/app.js`
-- `scripts/check-frontend.js`
+- `frontend/app.js`、`frontend/index.html`（接入查询代次闸门；执行前校验当前代次）
 - `frontend/query-consistency.js`（新增：查询代次闸门纯逻辑，UMD 便于 Node 断言）
-- `frontend/index.html`（在 `app.js` 之前引入 `query-consistency.js`）
-- `crates/app/src/windows.rs`（`hide_main` 隐藏前推 `main:hide`；`hide_main_notifies_page_before_hiding` 守卫测试）
-- `scripts/check-query-consistency.js`（新增：纯逻辑 8 项 + 真实 `app.js` 集成 8 项）
-- `scripts/verify.ps1` / `scripts/verify.sh`（接入新守卫）
+- `crates/app/src/windows.rs`（隐藏前通知页面 `main:hide`）
+- `scripts/check-query-consistency.js`（新增：纯逻辑 + `app.js` 集成断言）、`scripts/check-frontend.js`
+- `scripts/verify.ps1`、`scripts/verify.sh`（接入新守卫）
 - `docs/architecture.md`、`docs/help.zh-CN.md`、`docs/help.en-US.md`、`docs/macos-parity-todo.md`
 - `.agents/notes/implemented/feature/2026-12-26-search-consistency.md`
 
@@ -64,4 +62,4 @@
 
 ## 开放问题
 
-保留 40ms，先消除误执行，再按性能数据调参。审批时可指定其他方案。
+保留 40ms，先消除误执行，再按性能数据调参。

@@ -24,12 +24,10 @@
 
 ## 涉及文件
 
-- `crates/core/src/plugins/scaffold.rs`（**新建**：`plugin_name_from_dir` / `scaffold_files` /
-  `ensure_empty_target` / `write_scaffold`，4 个单测）
+- `crates/core/src/plugins/scaffold.rs`（新增：插件脚手架与图标生成）
 - `crates/core/src/plugins/mod.rs`（导出 `scaffold`）
-- `crates/app/src/cli.rs`（`plugin-init` / `plugin-check` / `plugin-dev` 三个子命令 +
-  `logo_png_bytes` / `dir_fingerprint` / `USAGE` / `capabilities` / 3 个单测）
-- `scripts/verify.ps1`（新增 plugin-init / plugin-check / plugin-dev 检查块）
+- `crates/app/src/cli.rs`（`plugin-init` / `plugin-check` / `plugin-dev` 子命令与用法、能力声明）
+- `scripts/verify.ps1`（plugin-init / plugin-check / plugin-dev 检查块）
 - `docs/architecture.md`、`docs/plugin-development.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 未改动（原计划里列出但不需要）：`crates/jsrt/src/ts.rs`（直接复用现有 `transpile_ts`）、
@@ -62,8 +60,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`（含新增的 6 条 plugin-init/check/dev 检查）。
    - 未验证：真实 GUI 下的插件开发体验（终端日志为本轮唯一通道，图形调试面板按 spec 开放问题后置）；macOS 未复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-先用终端日志，图形调试面板后置。审批时可指定其他方案。
+先用终端日志，图形调试面板后置。

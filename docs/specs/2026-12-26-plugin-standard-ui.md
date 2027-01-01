@@ -24,22 +24,14 @@
 
 ## 涉及文件
 
-- `crates/core/src/plugin_view.rs`（**新建**：`parse_list` / `parse_form` / `validate_form_submit` /
-  `validate_list_pick` / `ViewSpec` / `ViewResult`，5 个单测）
+- `crates/core/src/plugin_view.rs`（新增：列表/表单规格校验与结果模型）
 - `crates/core/src/lib.rs`（导出 `plugin_view`）
-- `crates/app/src/plugin_view.rs`（**新建**：`ViewState` / `PendingView` / `settle` / `begin_request` /
-  `submit` / `cancel` / `present` / `flush_ready` / `cancel_current`，4 个单测）
-- `crates/app/src/host.rs`（`call_async` 的 `ui.showList` / `ui.showForm`，自己接管 reply，校验失败回错误）
-- `crates/app/src/windows.rs`（`open_plugin_view_window`，独立线程建窗）
-- `crates/app/src/commands.rs`（`plugin_view_data` / `plugin_view_ready` / `plugin_view_submit` / `plugin_view_cancel`）
-- `crates/app/src/state.rs`（`plugin_view` 字段）
-- `crates/app/src/lib.rs`（模块声明、命令注册、`plugin-view` 窗口 CloseRequested → cancel_current）
-- `crates/jsrt/src/prelude.rs`（`efto.ui.showList` / `showForm`；`windowApi` 与 `eftoApi` 两侧）
-- `crates/jsrt/src/runtime.rs`（`declarative_view_apis_exist_and_resolve_promises` 测试）
-- `frontend/plugin-view.html` / `plugin-view.js` / `plugin-view.css`（**新建**，共享视图窗口）
-- `frontend/locales/{zh-CN,en-US}.json`（6 个新 key）
+- `crates/app/src/plugin_view.rs`、`crates/app/src/host.rs`、`crates/app/src/windows.rs`（新增请求结算状态机、异步能力接管与独立线程建窗）
+- `crates/app/src/commands.rs`、`crates/app/src/state.rs`、`crates/app/src/lib.rs`（视图命令、状态与窗口关闭清理）
+- `crates/jsrt/src/prelude.rs`、`crates/jsrt/src/runtime.rs`（`efto.ui.showList` / `showForm` 接线）
+- `frontend/plugin-view.html`、`frontend/plugin-view.js`、`frontend/plugin-view.css`（新增共享视图窗口）
 - `scripts/check-frontend.js`（plugin-view.js 不得用 innerHTML 的守卫）
-- `plugin-sdk/efto.d.ts`（`efto.ui`、`EftoListItem` / `EftoListOptions` / `EftoFormField` / `EftoFormOptions`）
+- `plugin-sdk/efto.d.ts`（`efto.ui` 与列表/表单类型）
 - `docs/architecture.md`、`docs/plugin-development.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 ## 验收标准
@@ -68,8 +60,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：真实 GUI 的共享视图窗口渲染与键盘交互（需真 WebView2 手测）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-先列表和表单，表格与 Markdown 延后。审批时可指定其他方案。
+先列表和表单，表格与 Markdown 延后。

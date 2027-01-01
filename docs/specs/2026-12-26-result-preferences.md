@@ -24,18 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/result_prefs.rs`（**新建**：`ResultPrefs`、`Alias`、`Pin`、`PrefError`、`normalize_word`、
-  `is_reserved_word`、`is_bindable_kind`、`apply_prefs`（隐藏 + 别名）、`apply_pin`（固定，学习之后）、
-  `raise_to_group_head`，10 个单测）
+- `crates/core/src/result_prefs.rs`（新增：别名、固定、隐藏的校验与排序应用）
 - `crates/core/src/lib.rs`（导出 `result_prefs`）
-- `crates/app/src/state.rs`（`result_prefs` 字段 + `search()` 出口接 `apply_prefs` / `apply_pin`；2 个单测）
-- `crates/app/src/commands.rs`（`result_prefs_state` / `result_pref_add_alias` / `result_pref_add_pin` /
-  `result_pref_hide` / `result_pref_unhide` / `result_pref_remove_alias` / `result_pref_remove_pin`
-  + `find_hit_for_pref` / `save_result_prefs`）
-- `crates/app/src/lib.rs`（命令注册）
-- `frontend/app.js`（结果行 `Tab` 菜单追加「设别名 / 固定首选 / 隐藏」；应用行也能 `Tab` 展开菜单）
-- `frontend/settings.html` + `frontend/settings.js`（常规页「结果偏好」区块：列出 / 解除 / 恢复）
-- `frontend/locales/{zh-CN,en-US}.json`（13 个新 key）
+- `crates/app/src/state.rs`、`crates/app/src/commands.rs`、`crates/app/src/lib.rs`（搜索出口应用偏好与增删查命令）
+- `frontend/app.js`（结果行 `Tab` 菜单追加「设别名 / 固定首选 / 隐藏」，应用行也可展开）
+- `frontend/settings.html`、`frontend/settings.js`（常规页「结果偏好」区块：列出 / 解除 / 恢复）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 未改动（原计划列出但不需要）：`crates/core/src/config.rs`（偏好单独落盘 `~/.efto/result-prefs.json`，
@@ -82,8 +76,6 @@
    - 未验证：真实 GUI 下 `Tab` 菜单的三项与设置页「结果偏好」的交互（需真 WebView2 手测）；
      跨重启的实机手测（以落盘 + 读回测试代替）；未在 macOS 复跑。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-仅精确词绑定，前缀扩展暂缓。审批时可指定其他方案。
+仅精确词绑定，前缀扩展暂缓。

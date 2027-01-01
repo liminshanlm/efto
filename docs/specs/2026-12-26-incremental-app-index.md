@@ -24,15 +24,12 @@
 
 ## 涉及文件
 
-- `crates/core/src/apps/watch.rs`（**新建**：`dir_fingerprint` / `scan_dir` / `IncrementalIndex` /
-  `GenerationBoard` / `merge_with_untouched_sources` / `registry_fingerprint` / `rescan_registry`，
-  11 个单测）
+- `crates/core/src/apps/watch.rs`（新增：目录变更监听、增量快照与代次合并）
 - `crates/core/src/apps/mod.rs`（导出 `watch`）
-- `crates/app/src/state.rs`（`index_generation` 代次门、`index_watch` 状态、`commit_index_snapshot`、`rebuild` 走代次门，3 个单测）
-- `crates/app/src/lib.rs`（`spawn_index_watch`：1 秒轮询 + 500ms 合并 + 按代次提交）
-- `crates/app/src/commands.rs`（`index_status` 增加 `watch` 字段）
-- `frontend/settings.html` / `frontend/settings.js`（索引页「变更监听」行，显示运行/回退原因）
-- `frontend/locales/{zh-CN,en-US}.json`（5 个新 key）
+- `crates/app/src/state.rs`、`crates/app/src/lib.rs`（索引代次提交与后台监听装配）
+- `crates/app/src/commands.rs`（`index_status` 增加监听状态）
+- `frontend/settings.html`、`frontend/settings.js`（索引页「变更监听」状态与回退原因）
+- `frontend/locales/{zh-CN,en-US}.json`（新增文案 key）
 - `docs/architecture.md`、`docs/help.{zh-CN,en-US}.md`、`docs/macos-parity-todo.md`、`docs/todo.md`、`docs/verification.md`
 
 ## 验收标准
@@ -64,8 +61,6 @@
    - `pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/verify.ps1`：`ALL CHECKS PASSED`。
    - 未验证：真实 GUI 下「新建开始菜单快捷方式 5 秒内搜到」与「监听失败回退提示」的可视手测；未在 macOS 复跑（无 Windows 注册表来源，mac 的 `.app` 目录同样走只按路径列目录的逻辑）。
 
-经 PowerShell 脚本跑适用测试和 scripts/verify.ps1，未验完不得标为 done。
-
 ## 开放问题
 
-建议刷新间隔为 0 时连同监听关闭，保留手动刷新。审批时可指定其他方案。
+建议刷新间隔为 0 时连同监听关闭，保留手动刷新。
